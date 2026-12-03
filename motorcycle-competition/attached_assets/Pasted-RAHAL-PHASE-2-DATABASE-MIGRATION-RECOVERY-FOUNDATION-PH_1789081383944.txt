@@ -1,0 +1,651 @@
+RAHAL PHASE 2 — DATABASE MIGRATION & RECOVERY FOUNDATION
+
+PHASE 1 IS OFFICIALLY PASS.
+
+Do NOT modify the Phase 1 synchronization architecture unless a change is absolutely required to support database migration/recovery safety.
+
+We are now starting PHASE 2.
+
+This is an IMPLEMENTATION phase.
+
+The goal of Phase 2 is to establish a safe, reproducible, production-ready database migration and recovery foundation for RAHAL.
+
+IMPORTANT
+
+This phase is ONLY about
+
+- database migration discipline
+- migration reproducibility
+- schema/version tracking
+- backup strategy
+- restore verification
+- recovery procedures
+- migration safety
+- database integrity verification
+- operational documentation
+
+Do NOT implement future product features.
+
+==================================================
+1. STRICT SCOPE
+==================================================
+
+Implement only the database migration and recovery foundation.
+
+DO NOT implement
+
+- Motorcycle Identity
+- Public Share ID
+- Ownership Transfer Credential
+- Ownership Transfer
+- Motorcycle Passport
+- Health Score
+- Manufacturer Knowledge
+- RAG
+- New AI features
+- Background GPS
+- Map features
+- Communities
+- Rider hotspots
+- Payments
+- Subscriptions
+- Partner/referral system
+- Admin roles
+- Storage provider abstraction
+- UI redesign
+- New monetization features
+
+Do not start Phase 3 or Phase 4.
+
+Stop after Phase 2.
+
+==================================================
+2. CURRENT DATABASE STATE
+==================================================
+
+Phase 1 created the first migration
+
+lib/db/migrations/0001_sync_foundation.sql
+
+with its corresponding
+
+- snapshot
+- journal
+
+Phase 1 was applied only to the development database.
+
+Production was NOT migrated.
+
+Preserve this history.
+
+Do not rewrite 0001 in a way that changes an already-applied migration.
+
+Do not delete migration history.
+
+Do not reset the development database.
+
+Do not create a fake migration system beside Drizzle.
+
+Use the existing Drizzle migration architecture.
+
+==================================================
+3. MIGRATION DISCIPLINE
+==================================================
+
+Establish a clear migration workflow.
+
+The repository must support
+
+Schema change
+→ generate migration
+→ inspect migration
+→ apply migration to development
+→ verify
+→ test
+→ prepare for production
+
+A developer must not need to manually edit production schema.
+
+Every schema change must be represented by a committed migration.
+
+Migration files must be reproducible.
+
+Migration ordering must be deterministic.
+
+Migration metadata must remain consistent.
+
+Document the exact commands.
+
+==================================================
+4. MIGRATION SAFETY
+==================================================
+
+Inspect the existing schema and migration.
+
+Identify whether future migrations could accidentally
+
+- drop user data
+- drop columns
+- truncate tables
+- recreate tables destructively
+- change incompatible types
+- break foreign keys
+- remove indexes
+- remove constraints
+- corrupt existing synchronization state
+
+Implement safeguards where practical.
+
+For potentially destructive operations
+
+- detect them
+- require explicit review/confirmation where appropriate
+- document the risk
+
+Do NOT silently automate destructive production changes.
+
+The system must favor additive and backward-compatible migrations.
+
+==================================================
+5. MIGRATION VALIDATION
+==================================================
+
+Create a reliable validation process.
+
+At minimum verify
+
+- migration files are syntactically valid
+- migration journal is consistent
+- schema snapshot is consistent
+- migrations can be applied to a clean database
+- migrations can be applied to a database containing existing RAHAL data
+- migrations do not remove existing data
+- expected tables exist afterward
+- expected indexes exist
+- expected constraints exist
+
+Use isolated test databases for destructive/rebuild testing.
+
+Do not use the production database for these tests.
+
+==================================================
+6. CLEAN DATABASE REBUILD TEST
+==================================================
+
+Create a test process proving that the current migration history can build the database from zero.
+
+Scenario
+
+Empty PostgreSQL database
+
+→ run all migrations in order
+
+Expected
+
+- all required RAHAL tables exist
+- all required columns exist
+- all required indexes exist
+- all required constraints exist
+- Phase 1 synchronization tables exist
+- no migration fails
+
+This is extremely important.
+
+The repository should be able to recreate the database from migration history rather than depending on the current development database having been manually modified.
+
+==================================================
+7. EXISTING DATA MIGRATION TEST
+==================================================
+
+Test migration against a database containing representative existing RAHAL data.
+
+Include at minimum
+
+- user
+- motorcycle
+- ride
+- maintenance schedule
+- maintenance record
+- fuel log
+- expense
+- part
+- document
+- synchronization records
+
+Apply the migration history.
+
+Verify that the data remains valid.
+
+Verify row counts and important relationships.
+
+Do not only test that PostgreSQL returns success.
+
+Verify actual data integrity.
+
+==================================================
+8. BACKUP STRATEGY
+==================================================
+
+Establish a practical PostgreSQL backup strategy suitable for future production.
+
+The exact provider can remain environment-specific.
+
+Do NOT hardcode Replit as the permanent production database strategy.
+
+Define
+
+- full backup
+- backup frequency recommendation
+- retention recommendation
+- encryption expectation
+- access control
+- backup naming/versioning
+- backup verification
+- restore procedure
+
+Do not pretend an automated cloud backup exists if it does not.
+
+If the current environment provides an actual database backup mechanism, inspect and document it.
+
+If it does not, create the application-independent procedure/documentation needed for future production.
+
+==================================================
+9. RESTORE TEST
+==================================================
+
+A backup strategy is not complete without restore verification.
+
+Create a reproducible restore test using an isolated PostgreSQL database.
+
+Scenario
+
+Create representative RAHAL data
+
+→ create database backup/dump
+
+→ destroy or reset isolated test database
+
+→ restore backup
+
+→ verify data
+
+Expected
+
+- users restored
+- motorcycles restored
+- rides restored
+- maintenance restored
+- synchronization tables restored
+- relationships preserved
+- important indexes/constraints preserved
+
+Do NOT perform this against production.
+
+Do NOT destroy the development database.
+
+==================================================
+10. POINT-IN-TIME / RECOVERY DOCUMENTATION
+==================================================
+
+Determine what recovery options are realistically available with the current database environment.
+
+Do not invent point-in-time recovery capabilities.
+
+Document clearly
+
+- what can currently be recovered
+- what cannot currently be recovered
+- what depends on the future database provider
+- recommended production setup
+
+The goal is honest operational readiness.
+
+==================================================
+11. DATA INTEGRITY CHECKS
+==================================================
+
+Create or document database integrity checks that can detect issues such as
+
+- orphaned child records
+- motorcycles pointing to missing users
+- sync records pointing to missing entities
+- invalid ownership relationships
+- unexpected duplicate identifiers
+- broken foreign-key relationships
+- impossible/null states where constraints should prevent them
+
+Use actual SQL checks or automated tests where practical.
+
+Do not create fake health checks that always return success.
+
+==================================================
+12. PHASE 1 COMPATIBILITY
+==================================================
+
+Verify that Phase 2 does not break Phase 1.
+
+After all migration work
+
+- Phase 1 sync tests must still pass
+- PostgreSQL concurrency tests must still pass
+- API integration tests must still pass
+- multi-device simulation must still pass
+- offline sync tests must still pass
+- ride exactly-once must still pass
+- maintenance exactly-once must still pass
+- tombstone behavior must still pass
+
+Do not modify Phase 1 behavior unnecessarily.
+
+==================================================
+13. DATABASE CONNECTION SAFETY
+==================================================
+
+Inspect database connection configuration.
+
+Verify that
+
+- credentials are not hardcoded
+- production and development environments can be separated
+- test databases can be isolated
+- connection strings are environment-driven
+- application startup does not accidentally run destructive migrations
+
+Do NOT put secrets into source code.
+
+Do NOT print database passwords or full DATABASE_URL values in logs or reports.
+
+==================================================
+14. PRODUCTION MIGRATION SAFETY
+==================================================
+
+Create a documented production migration procedure.
+
+It should include
+
+1. Confirm backup
+2. Verify migration
+3. Check migration status
+4. Apply migration
+5. Verify schema
+6. Verify application health
+7. Verify critical data
+8. Monitor errors
+9. Rollback/recovery procedure if required
+
+Be explicit about the difference between
+
+migration rollback
+
+and
+
+database restoration.
+
+Do not claim every migration can safely be rolled back automatically.
+
+==================================================
+15. MIGRATION LOCKING / CONCURRENCY
+==================================================
+
+Determine how Drizzle migration execution behaves if two application/deployment processes attempt to migrate simultaneously.
+
+If the current mechanism already protects against this, document the evidence.
+
+If not, implement a safe mechanism or provide an operational rule that guarantees migrations are run by exactly one controlled deployment process.
+
+Do not allow multiple app instances to independently race migrations.
+
+==================================================
+16. SCHEMA DRIFT
+==================================================
+
+Create a practical method for detecting schema drift.
+
+The goal is to detect cases where
+
+database schema != committed migration history/schema definition
+
+Examples
+
+- someone manually changed a database
+- a migration was applied but not committed
+- schema files changed without migration
+- migration metadata became inconsistent
+
+Do not build an unnecessarily complicated system.
+
+A simple reliable verification command/test is preferable.
+
+==================================================
+17. BACKUP AND MIGRATION DOCUMENTATION
+==================================================
+
+Create/update focused documentation.
+
+At minimum document
+
+- database architecture
+- migration workflow
+- migration commands
+- development migration process
+- production migration process
+- backup process
+- restore process
+- recovery limitations
+- integrity checks
+- schema drift detection
+- emergency response
+
+Do not rewrite unrelated documentation.
+
+==================================================
+18. TEST REQUIREMENTS
+==================================================
+
+This phase must have real tests.
+
+At minimum test
+
+TEST 1
+
+Clean database
+→ run all migrations
+→ success
+
+TEST 2
+
+Existing representative database
+→ run migrations
+→ data preserved
+
+TEST 3
+
+Backup
+→ restore into isolated database
+→ data preserved
+
+TEST 4
+
+Schema integrity
+→ expected tables/columns/indexes/constraints exist
+
+TEST 5
+
+Integrity checks
+→ valid database passes
+→ intentionally corrupted/invalid test fixture is detected where practical
+
+TEST 6
+
+Phase 1 regression suite
+
+TEST 7
+
+Migration metadata consistency
+
+TEST 8
+
+Schema drift detection
+
+TEST 9
+
+Database connection/environment separation
+
+TEST 10
+
+Migration concurrency behavior
+
+Do not claim a test passed unless it was actually executed.
+
+==================================================
+19. NO PRODUCTION CHANGES
+==================================================
+
+Do NOT migrate production.
+
+Do NOT reset production.
+
+Do NOT delete production data.
+
+Do NOT create test data in production.
+
+Phase 2 should leave production untouched.
+
+Report explicitly whether production was accessed or modified.
+
+==================================================
+20. MINIMAL CODE CHANGES
+==================================================
+
+Do not overengineer.
+
+Prefer
+
+- existing Drizzle tooling
+- PostgreSQL native capabilities
+- simple scripts
+- isolated test databases
+- clear documentation
+
+Do not introduce a large third-party migration framework unless absolutely necessary.
+
+==================================================
+21. FINAL VERIFICATION
+==================================================
+
+Run all relevant checks.
+
+At minimum
+
+- migration generation
+- migration validation
+- clean database migration
+- existing-data migration
+- backup/restore test
+- schema integrity tests
+- schema drift check
+- migration concurrency test
+- Phase 1 full regression suite
+- workspace typecheck
+- API tests
+- GPS regression tests
+- git diff --check
+- relevant build checks
+
+If the unrelated mockup PORT problem still exists, report it accurately.
+
+Do not modify unrelated mockup infrastructure solely to make the build green.
+
+==================================================
+22. REQUIRED FINAL REPORT
+==================================================
+
+Return the final report using exactly this structure
+
+A. Implementation Summary
+
+B. Files Changed
+
+C. Migration System
+
+D. Migration History
+
+E. Clean Database Rebuild
+
+F. Existing Data Migration
+
+G. Backup Strategy
+
+H. Backup Verification
+
+I. Restore Test
+
+J. Recovery Capabilities
+
+K. Data Integrity Checks
+
+L. Schema Drift Detection
+
+M. Migration Concurrency
+
+N. Environment / Database Connection Safety
+
+O. Production Migration Procedure
+
+P. Phase 1 Compatibility
+
+Q. Tests Added
+
+R. Tests Executed
+
+S. Exact Test Results
+
+T. Database State After Testing
+
+U. Production Impact
+
+V. Known Limitations
+
+W. Anything Not Implemented
+
+X. Exact Commands Run
+
+Y. Phase 2 PASS/FAIL Recommendation
+
+For every important claim provide
+
+- exact file path
+- migration name
+- test name
+- command
+- database table where relevant
+
+Do not give vague statements such as "backup works".
+
+Show actual evidence.
+
+==================================================
+23. FINAL STOP CONDITION
+==================================================
+
+Do NOT start Phase 3.
+
+Do NOT implement Motorcycle Identity.
+
+Do NOT implement Ownership Transfer.
+
+Do NOT implement Passport.
+
+Do NOT implement RAG.
+
+Do NOT implement Background GPS.
+
+Do NOT implement Maps.
+
+Do NOT implement Payments.
+
+Do NOT implement Communities.
+
+Stop after Phase 2.
+
+I will review your complete report before approving Phase 2.

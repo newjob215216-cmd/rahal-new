@@ -1,0 +1,41 @@
+# EMERGENCY ARCHITECTURAL OVERRIDE: FIX BLANK MAP & PROVIDER FALLBACK
+
+### ⚠️ ROOT CAUSE
+The map is rendering completely blank because provider={PROVIDER_GOOGLE} is crashing or failing silently when running in environments where the native Google Maps binary isn't pre-compiled (or due to strict native provider constraints). 
+
+### 🛠 MANDATORY FIX DIRECTIVE (EXECUTE IMMEDIATELY):
+
+1. MAKE MAP PROVIDER DYNAMIC & BULLETPROOF:
+   - Modify the <MapView> component so it doesn't hardcode provider={PROVIDER_GOOGLE} blindly if it causes a blank screen. Instead, use a safe conditional or fallback:
+     ```typescript
+     import { Platform } from 'react-native';
+     import MapView, { PROVIDER_GOOGLE, PROVIDER_DEFAULT } from 'react-native-maps';
+
+     // Use PROVIDER_GOOGLE only if appropriate, or fallback to PROVIDER_DEFAULT to guarantee rendering on all previews/clients
+     const mapProvider = Platform.OS === 'android' ? PROVIDER_GOOGLE : undefined;
+     ```
+   - Alternatively, omit the provider prop entirely or default to undefined so react-native-maps uses the platform's default native map renderer, which never throws a blank screen error.
+
+2. ABSOLUTE CONTAINER & Z-INDEX FIX:
+   - Ensure the parent container of the <MapView> has:
+     ```typescript
+     container: {
+       flex: 1,
+       width: '100%',
+       height: '100%',
+       position: 'absolute',
+       top: 0,
+       left: 0,
+       right: 0,
+       bottom: 0,
+       zIndex: -1, // Ensures it sits behind the floating UI search bars and bottom navigation
+     }
+     ```
+   - Ensure the <MapView> itself has style={{ flex: 1, width: '100%', height: '100%' }} and is NOT wrapped in a view with height: 0 or collapsing flex properties.
+
+3. VERIFY & TEST:
+   - Remove any strict checks that throw errors when Google Play Services or native keys are missing in non-production previews.
+   - Restart Metro bundler cleanly (npx expo start -c) and confirm that map tiles render instantly on both simulator and device previews.
+
+Execute this refactor immediately and confirm when the map tiles are fully visible beneath the UI overlays.   
+"⚠️ CRITICAL CLEANUP RULE: Before applying the fix, delete all legacy code, unused imports, redundant state variables, or conflicting map wrappers. Do not leave any dead code or duplicate map components behind. Keep the file completely clean and strictly focused only on the corrected MapView component."

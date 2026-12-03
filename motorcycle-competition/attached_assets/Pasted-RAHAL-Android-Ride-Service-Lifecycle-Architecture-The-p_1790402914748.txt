@@ -1,0 +1,275 @@
+RAHAL — Android Ride Service Lifecycle Architecture
+
+The previous Android notification-controls audit is ACCEPTED as a correct safety stop.
+
+No files were changed, and that is intentional.
+
+We have now confirmed the core architectural problem:
+
+The current Ride uses Expo Location's single foreground service.
+
+Calling stopLocationUpdatesAsync() during Pause removes the same foreground service and notification that would need to remain visible during the paused state.
+
+We therefore cannot safely add notification buttons without first fixing the Ride service lifecycle.
+
+IMPORTANT:
+
+THIS TASK IS ARCHITECTURE + IMPLEMENTATION-PLAN ONLY.
+
+Do NOT modify code yet.
+Do NOT modify android/.
+Do NOT add packages.
+Do NOT add notification buttons.
+Do NOT add a second service.
+Do NOT add a second GPS task.
+Do NOT change iOS.
+Do NOT change Health, Maintenance, Passport, QR, Subscription, AI, or unrelated systems.
+
+--------------------------------------------------
+1. INSPECT THE ACTUAL INSTALLED EXPO LOCATION CODE
+--------------------------------------------------
+
+Inspect the exact installed version:
+
+expo-location 57.0.19
+
+Trace the Android foreground-service implementation used by RAHAL.
+
+Identify the exact classes/files/functions responsible for:
+
+- creating the foreground service
+- starting the service
+- stopping the service
+- creating the notification
+- choosing the notification ID
+- choosing the notification channel
+- receiving location updates
+- reacting to stopLocationUpdatesAsync()
+- service lifecycle
+- service destruction
+
+Do not rely only on documentation.
+
+Inspect the actual installed source used by this project.
+
+--------------------------------------------------
+2. DEFINE THE REQUIRED RIDE LIFECYCLE
+--------------------------------------------------
+
+We need these states:
+
+RIDING
+
+- foreground service alive
+- GPS tracking active
+- Ride notification visible
+- notification actions can include Pause and Stop
+
+PAUSED
+
+- foreground service remains alive
+- GPS tracking MUST NOT continue collecting Ride points
+- Ride journal remains active
+- Ride timer remains based on authoritative timestamps/journal
+- notification remains visible
+- notification actions can include Resume and Stop
+
+STOPPED / COMPLETED / DISCARDED
+
+- no Ride tracking service
+- Ride notification removed according to existing rules
+
+The service lifecycle must not create a second GPS pipeline.
+
+--------------------------------------------------
+3. DETERMINE THE SAFEST IMPLEMENTATION STRATEGY
+--------------------------------------------------
+
+Evaluate these approaches against the actual Expo Location 57.0.19 source:
+
+A. Existing Expo Location API only
+
+B. Config plugin around Expo Location
+
+C. Project-local native patch/extension
+
+D. Maintained patch-package-style modification
+
+E. Controlled fork of Expo Location
+
+F. Another architecture supported by the actual project
+
+Do not choose based on convenience.
+
+Choose based on:
+
+- correctness
+- maintainability
+- EAS compatibility
+- prebuild compatibility
+- future Expo upgrades
+- ability to preserve ONE foreground service
+- ability to keep service alive while paused
+- ability to update notification state
+- ability to receive actions after process recreation
+- ability to reach the shared Ride Action Coordinator safely
+
+--------------------------------------------------
+4. VERY IMPORTANT — REGENERATION
+--------------------------------------------------
+
+The project has generated native directories and the previous audit indicates direct edits to android/ would not be a sufficient long-term solution because prebuild may regenerate the native project.
+
+Determine exactly how the chosen solution will persist across:
+
+- local development
+- npx expo prebuild
+- EAS development build
+- EAS preview build
+- future Expo upgrades
+
+If a config plugin is required, explain precisely what it must patch/configure.
+
+If a maintained patch/fork is required, explain how the project will pin the exact Expo Location version and prevent accidental incompatibility.
+
+--------------------------------------------------
+5. PAUSE WITHOUT GPS
+--------------------------------------------------
+
+Determine how the existing Expo Location architecture can keep the foreground service alive while preventing Ride GPS collection during PAUSED.
+
+We must avoid:
+
+- continuing GPS collection secretly
+- creating a second service
+- creating a second task
+- duplicating notifications
+- polling the location unnecessarily
+- wasting battery
+
+The paused state must remain honest.
+
+--------------------------------------------------
+6. NOTIFICATION REQUIREMENTS
+--------------------------------------------------
+
+The final architecture must eventually allow the SAME foreground-service notification to represent:
+
+RIDING:
+
+RAHAL
+Ride in progress
+distance/time
+Pause
+Stop
+
+PAUSED:
+
+RAHAL
+Ride paused
+distance/time
+Resume
+Stop
+
+Do not implement the notification actions yet.
+
+First determine how the underlying service can safely support these two notification states.
+
+--------------------------------------------------
+7. PROCESS RECREATION
+--------------------------------------------------
+
+Determine how the architecture will behave when:
+
+- the app UI is not mounted
+- the React process is recreated
+- Android recreates the service
+- the user taps Pause
+- the user taps Resume
+- the user taps Stop
+
+The action must eventually reach the existing Ride Action Coordinator.
+
+Do NOT store long-lived authentication credentials inside notification intents.
+
+--------------------------------------------------
+8. RIDE COORDINATOR INTEGRATION
+--------------------------------------------------
+
+Use the already implemented shared Ride Action Coordinator as the only Ride business-logic entry point.
+
+Do not create Android-specific Pause/Resume/Stop business logic.
+
+The native layer may only translate the operating-system event into the shared Ride action pathway.
+
+--------------------------------------------------
+9. SECURITY / DATA INTEGRITY
+--------------------------------------------------
+
+Confirm that the chosen lifecycle supports:
+
+- account scoping
+- motorcycle scoping
+- state validation
+- stable operation IDs
+- idempotent retries
+- durable journal/outbox
+- no false server success
+
+--------------------------------------------------
+10. BUILD AND DEPENDENCY IMPACT
+--------------------------------------------------
+
+Determine exactly:
+
+- whether package.json changes
+- whether lockfile changes
+- whether app.config/app.json changes
+- whether a config plugin is required
+- whether android source changes are required
+- whether EAS profiles change
+- whether a development build is required
+- whether a preview APK is sufficient for testing
+- whether this can be shipped through OTA update or requires native rebuild
+
+--------------------------------------------------
+11. OUTPUT ONLY A TECHNICAL PLAN
+--------------------------------------------------
+
+Do NOT implement.
+
+Return:
+
+### Exact Expo Location source path inspected
+
+### Current Android service lifecycle
+
+### Why Pause currently destroys the service/notification
+
+### Required lifecycle changes
+
+### Recommended implementation strategy
+
+### Why alternatives were rejected
+
+### Exact files that would need to change
+
+### Persistence across prebuild/EAS
+
+### Native dependencies
+
+### Coordinator integration
+
+### State transition diagram
+
+### Risks
+
+### Rollback strategy
+
+### Build/testing plan
+
+### Physical device tests required
+
+STOP HERE.
+
+Do not make any code changes until this architecture plan is reviewed and approved.

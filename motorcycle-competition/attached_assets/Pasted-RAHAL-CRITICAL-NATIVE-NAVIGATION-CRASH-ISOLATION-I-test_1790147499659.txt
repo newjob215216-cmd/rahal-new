@@ -1,0 +1,123 @@
+RAHAL — CRITICAL NATIVE NAVIGATION CRASH ISOLATION
+
+I tested the current mobile app and found a runtime crash before I can continue Garage validation.
+
+Primary error:
+
+TurboModuleRegistry.getEnforcing(...):
+'NavViewModule' could not be found.
+Verify that a module by this name is registered in the native binary.
+
+Source:
+RahalMapView.native.tsx
+
+The secondary error is:
+
+Cannot read property 'ErrorBoundary' of undefined
+
+The app then falls back to the generic Arabic error screen.
+
+IMPORTANT
+
+This is NOT a Garage bug.
+
+Do not modify Garage behavior.
+
+Do not modify Motorcycle Identity.
+
+Do not modify ownership transfer.
+
+Do not modify mileage authority.
+
+Do not modify AI.
+
+Do not modify billing.
+
+Do not modify the Google Navigation SDK implementation itself yet.
+
+The immediate goal is to isolate the native Navigation dependency so that absence of the native module cannot crash the entire RAHAL application.
+
+ARCHITECTURAL REQUIREMENT
+
+RAHAL must degrade gracefully when an optional/native feature is unavailable.
+
+The Navigation module must not be imported or instantiated in a way that causes the root application, root layout, or unrelated tabs/screens to crash when the native binary does not contain NavViewModule.
+
+Implement a safe platform/native capability boundary.
+
+Expected behavior:
+
+IF NavViewModule is available:
+- Navigation screen can use the native navigation implementation.
+
+IF NavViewModule is unavailable:
+- Navigation screen shows a clean RAHAL fallback/unavailable state.
+- No TurboModuleRegistry fatal crash.
+- No ErrorBoundary cascade.
+- No application-wide crash.
+- Other tabs/screens remain usable.
+
+Do not fake navigation functionality.
+
+Do not silently pretend Navigation is working.
+
+The fallback should clearly indicate that the current build does not include the required native navigation module and that a RAHAL development/native build is required.
+
+IMPORTANT:
+
+Do not simply catch the runtime error after the module has already been eagerly imported if that import itself causes the crash.
+
+Review the import boundary.
+
+If necessary, use platform-specific/lazy loading or another safe capability check so the native module is never evaluated on unsupported binaries.
+
+Also inspect whether the map route or navigation component is being imported from the root layout or another globally loaded module.
+
+The Map screen must be isolated from the rest of the application.
+
+VALIDATION
+
+After the fix:
+
+1. Start the current development environment.
+2. Confirm the app can launch without NavViewModule.
+3. Confirm Home loads.
+4. Confirm Garage loads.
+5. Confirm Garage → motorcycle → Details works.
+6. Confirm Edit works.
+7. Confirm AI screen can open.
+8. Confirm Ride screen can open.
+9. Open Map.
+10. Confirm Map shows the clean unavailable/native-build state instead of crashing.
+11. Confirm navigating away from Map continues to work.
+12. Confirm no ErrorBoundary cascade occurs.
+
+Run:
+- focused mobile tests
+- relevant Map/navigation tests
+- Garage tests
+- TypeScript
+- Expo/web export
+- API build if required
+- git diff --check
+
+Do NOT start Phase 3.
+
+Do NOT migrate the map provider in this task.
+
+Do NOT remove Google Navigation SDK yet.
+
+Do NOT add another map provider yet.
+
+This task is ONLY about preventing the missing native Navigation module from crashing the entire application.
+
+FINAL REPORT
+
+Return:
+- root cause
+- exact files changed
+- whether production behavior outside Map changed
+- tests passed
+- whether Garage is now accessible in the current development environment
+- whether Map correctly reports native-module unavailability
+- confirmation that Motorcycle Identity and all protected contracts remain untouched.

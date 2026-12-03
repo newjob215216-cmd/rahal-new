@@ -1,0 +1,653 @@
+RAHAL FINAL ANDROID AUTH + GUEST UX + UI STABILIZATION
+
+This is a stabilization task, not another experiment.
+
+Do NOT create another parallel auth architecture.
+Do NOT create another guest screen.
+Do NOT create another Home screen.
+Do NOT create another callback scheme.
+Do NOT keep patching the current Android browser Google OAuth flow.
+
+We need one clean architecture and one RAHAL experience.
+
+CRITICAL RULE
+
+Do not start EAS.
+Do not generate an APK.
+Do not change the server Ride state machine.
+Do not change Motorcycle Identity.
+Do not change Passport trust rules.
+Do not change Health Score.
+Do not change map provider architecture.
+Do not touch subscriptions or payments.
+
+First implement and validate everything locally.
+Only after all checks pass, report the exact single EAS command that I should run manually.
+
+==================================================
+PART 1 — GOOGLE ANDROID AUTH MUST BECOME NATIVE
+==================================================
+
+Current Android Google login opens the browser, reaches Google account selection, then fails and returns to RAHAL with:
+
+GOOGLE_REDIRECT_CONFIG_FAILED
+
+The physical device also showed an unexpected Android "Open with Gmail / Outlook" flow during the failed authentication journey.
+
+Stop trying to solve this by adding more custom redirect logic.
+
+Use Clerk's current native Google Sign-In architecture for Android.
+
+Use the current Clerk Expo native Google implementation compatible with this repository's installed Clerk/Expo versions.
+
+Requirements:
+
+1. Add the required native Google Sign-In dependency/plugin only if the installed Clerk version requires it.
+
+2. Use Clerk's native Google authentication hook for Android.
+
+3. Android Google sign-in must NOT use:
+   - startSSOFlow
+   - oauth_google browser redirect
+   - makeRedirectUri for Google
+   - rahal://auth for Google
+   - custom browser callback handling
+   - window.location.origin
+   - WebBrowser OAuth flow for the Android Google button
+
+4. The Android Google button must call the native Clerk Google authentication flow.
+
+5. The native Google flow must use the Android package:
+   com.rahal.app
+
+6. Do not invent a Google client ID.
+
+7. Inspect the repository and existing EAS/Clerk configuration for the required Google Android client ID environment variable.
+
+8. If the required Android Google client ID is missing, STOP and report exactly which credential is missing.
+Do not fake it.
+Do not insert a placeholder into production code.
+
+9. Inspect the actual EAS Android signing credentials and determine the SHA-1/SHA-256 fingerprints required by the current Clerk/Google configuration.
+
+10. Verify that the native Android application registration corresponds to:
+    package = com.rahal.app
+
+11. Verify that Google is enabled in Clerk.
+
+12. Verify that the native Google configuration is available to the preview-maplibre-beta build environment.
+
+13. The Google button UI stays inside the existing RAHAL authentication screen.
+
+DO NOT replace the whole RAHAL auth screen with Clerk's default AuthView.
+
+We already have a RAHAL-designed authentication screen.
+Keep it.
+
+Only replace the implementation behind:
+"المتابعة باستخدام Google"
+
+The user should see:
+
+المتابعة باستخدام Google
+
+Then the native Android Google account selector / Credential Manager.
+
+After successful authentication:
+
+Google
+→ Clerk session
+→ RAHAL account bootstrap
+→ existing RAHAL Home
+
+No intermediate Google browser page.
+No callback screen.
+No Gmail.
+No Outlook.
+No email application.
+No external mail intent.
+
+If Gmail/Outlook is ever launched by pressing the Google button, treat that as a regression and fail the test.
+
+IMPORTANT
+
+Do not remove email login.
+Do not remove Apple login.
+Do not change email verification.
+Do not weaken password security.
+
+Google is only being moved to native Android authentication.
+
+For iOS, do not break the existing flow.
+If native Google on iOS requires separate credentials that are not currently available, keep iOS behavior unchanged and document it.
+
+==================================================
+PART 2 — REMOVE THE GUEST "EXPLORE WITHOUT ACCOUNT" DEAD-END
+==================================================
+
+The current physical device shows a separate screen called:
+
+"استكشف بدون حساب"
+
+This is not the desired RAHAL product experience.
+
+Do not create a separate guest product.
+
+Guest must enter the SAME RAHAL APP SHELL and SAME HOME EXPERIENCE used by signed-in users.
+
+There should be ONE main RAHAL Home.
+
+Authentication state changes permissions, not the entire product interface.
+
+Guest flow:
+
+Login screen
+→ "استكشاف بدون حساب"
+→ RAHAL Home
+
+NOT:
+
+Login screen
+→ separate Explore page
+→ strange informational cards
+→ different product layout
+
+The guest should see the real RAHAL Home with the same bottom navigation and same visual hierarchy.
+
+==================================================
+PART 3 — GUEST CAPABILITIES
+==================================================
+
+Guest data is LOCAL ONLY unless explicitly calling public read-only APIs.
+
+Create/edit/delete a demo motorcycle locally on the device.
+
+Do NOT create an authenticated motorcycle on the server.
+
+Do NOT create a permanent Motorcycle Identity for a guest motorcycle.
+
+Do NOT consume AI credits.
+
+Do NOT create official rides.
+
+Do NOT create official maintenance records.
+
+Do NOT create Passport records.
+
+Do NOT create private history.
+
+Do NOT create ownership records.
+
+Do NOT create workshop verification records.
+
+Do NOT create sale records.
+
+Guest motorcycle should be clearly marked:
+
+"بيانات تجريبية محفوظة على هذا الجهاز فقط"
+
+Guest can:
+
+- open Home
+- create a local demo motorcycle
+- edit local motorcycle information
+- view the motorcycle UI
+- explore the public map
+- view published Golden Roads
+- view public Passport verification
+- browse public places when available
+
+Guest cannot:
+
+- save official rides
+- use private motorcycle history
+- create official maintenance
+- create Passport
+- transfer ownership
+- use private workshop features
+- consume paid/credit AI
+- access account-only services
+
+When the guest taps a protected feature, show ONE consistent RAHAL gate:
+
+"هذه الميزة تحتاج إلى حساب"
+
+Buttons:
+
+"تسجيل الدخول"
+"إنشاء حساب"
+
+Do not navigate to another guest product.
+
+==================================================
+PART 4 — GUEST GARAGE
+==================================================
+
+Guest must be allowed to create a local demo motorcycle.
+
+The Add Motorcycle screen should look exactly like the normal RAHAL Add Motorcycle screen.
+
+Do not create a second simplified guest Add Motorcycle screen.
+
+The only difference is the storage target.
+
+Signed-in:
+local UI → authenticated API → server motorcycle
+
+Guest:
+local UI → local device storage
+
+When the guest later signs in:
+
+show:
+
+"احفظ دراجتك في حسابك"
+
+Then migrate the local motorcycle to the authenticated account.
+
+Migration must be explicit.
+
+Never silently upload guest data.
+
+Migration must be idempotent.
+
+If migration fails, local data remains untouched.
+
+If migration succeeds, local data is cleared only after server identity mapping is confirmed.
+
+==================================================
+PART 5 — AUTH SCREEN NAVIGATION
+==================================================
+
+The screenshots show the RAHAL auth screen has an X at the top.
+
+The root login screen must NOT show an X.
+
+If the user opened login from a protected feature:
+
+show X.
+
+X means:
+
+"ارجع إلى المكان الذي طلب تسجيل الدخول"
+
+Examples:
+
+Ride gate
+→ login
+→ X
+→ Ride
+
+AI gate
+→ login
+→ X
+→ AI
+
+Garage protected action
+→ login
+→ X
+→ Garage
+
+If login was opened from Guest Home without a meaningful previous screen:
+
+X may return to Home.
+
+Never send X to a separate Explore page.
+
+Android hardware Back must use the same navigation behavior.
+
+No duplicated auth navigation stacks.
+
+==================================================
+PART 6 — ONE AUTH SCREEN ONLY
+==================================================
+
+Search the repository for all auth screens/routes/components.
+
+Identify every:
+
+- login screen
+- sign-in screen
+- guest auth screen
+- OAuth screen
+- Explore without account auth wrapper
+- duplicate Clerk auth wrapper
+
+Do NOT blindly delete files.
+
+Create one canonical RAHAL authentication entry point.
+
+Other routes should navigate to it.
+
+There must not be multiple competing RAHAL login implementations.
+
+Keep the existing RAHAL visual design.
+
+Do not introduce a new Clerk-looking UI.
+
+==================================================
+PART 7 — RAHAL UI ALIGNMENT
+==================================================
+
+The screenshots show several buttons and bottom navigation items are visually off-center / uneven.
+
+Fix the layout systematically.
+
+Do not manually nudge individual buttons with random margins.
+
+Use a consistent design system.
+
+Requirements:
+
+- all primary buttons centered
+- all bottom navigation icons vertically centered
+- labels centered under icons
+- equal tab widths
+- equal horizontal padding
+- consistent card padding
+- consistent button height
+- consistent corner radius
+- consistent icon size
+- no asymmetric empty space
+- no text touching card edges
+- no keyboard overlap
+- no clipped content
+- no button shifted because of RTL
+
+Arabic RTL must be real RTL.
+
+Do not solve RTL by negative margins.
+
+Do not use arbitrary left/right positioning.
+
+Use flexbox, direction, alignment, safe areas and proper RTL-aware spacing.
+
+The bottom navigation should look like one coherent component.
+
+==================================================
+PART 8 — MAP TAB
+==================================================
+
+The MapLibre beta map is working physically.
+
+Do NOT replace MapLibre.
+
+Do NOT reintroduce Google Maps as the beta renderer.
+
+Keep:
+
+MapLibre
+OpenFreeMap/OSM-compatible basemap
+provider-neutral routing architecture
+
+The map itself is accepted as working.
+
+Do not modify the map provider architecture during this auth task.
+
+Only fix obvious UI alignment if the bottom navigation or surrounding shell is shared.
+
+==================================================
+PART 9 — NO FAKE FEATURES
+==================================================
+
+Do not show buttons that do nothing.
+
+If a feature is not implemented:
+
+either implement it properly
+OR hide it
+OR clearly mark it "قريبًا"
+
+Never show a dead button.
+
+This applies especially to:
+
+- traffic
+- satellite
+- rider gatherings
+- unsupported navigation
+- microphone search
+- unfinished Golden Roads actions
+
+==================================================
+PART 10 — ARABIC-FIRST
+==================================================
+
+The RAHAL app is Arabic-first.
+
+No developer terminology should appear in the user interface.
+
+Remove user-visible English such as:
+
+- Ready to Ride
+- Bike Passport
+- Create Transfer Code
+- Share this code
+- Create Sale
+- Sale Page
+- Ride
+- AI
+- Full History
+- Complete History
+- Service Verification
+- Workshop Evidence
+- Mixed Evidence
+- Account Bootstrap
+- GOOGLE_REDIRECT_CONFIG_FAILED
+
+Use proper Arabic user-facing wording.
+
+Examples:
+
+Bike Passport
+→ جواز سفر الدراجة
+
+Ready to Ride
+→ جاهزة للانطلاق
+
+Create Transfer Code
+→ إنشاء رمز نقل الملكية
+
+Share this code
+→ مشاركة الرمز
+
+Full History
+→ السجل الكامل
+
+Sale Page
+→ صفحة البيع
+
+Service Verification
+→ توثيق الصيانة
+
+Internal diagnostic codes may exist in logs only.
+Never display them to users.
+
+==================================================
+PART 11 — EMAIL LOGIN
+==================================================
+
+Do not weaken password security.
+
+Keep the current password security warning.
+
+The current "password appeared in a public data breach" warning is useful and should remain.
+
+Do NOT arbitrarily lower the minimum password requirement just because the user complained about 15 characters.
+
+Instead:
+
+Check whether Clerk's current password policy requires 15 characters.
+
+If the policy is configurable and 15 is unnecessarily restrictive for the actual RAHAL security model, document the exact configuration before changing it.
+
+Do not weaken security by guesswork.
+
+Email login must remain:
+
+Email
+→ verification code
+→ authenticated Clerk session
+→ RAHAL account bootstrap
+→ Home
+
+Test this separately from Google.
+
+==================================================
+PART 12 — GOOGLE FAILURE DIAGNOSTICS
+==================================================
+
+Remove old Google browser diagnostic logic that is no longer relevant after native Google migration.
+
+Replace it with safe native diagnostics:
+
+GOOGLE_TAPPED
+GOOGLE_NATIVE_FLOW_STARTED
+GOOGLE_NATIVE_ACCOUNT_SELECTED
+GOOGLE_NATIVE_TOKEN_RECEIVED
+GOOGLE_CLERK_SESSION_CREATED
+GOOGLE_ACCOUNT_BOOTSTRAPPED
+GOOGLE_AUTH_FAILED
+
+Do not log:
+
+- ID tokens
+- access tokens
+- passwords
+- callback URLs containing sensitive parameters
+- authorization codes
+- user secrets
+
+The final user-facing error should be Arabic and useful.
+
+Example:
+
+"تعذر تسجيل الدخول باستخدام Google. تأكد من إعداد Google وحاول مرة أخرى."
+
+But only show technical detail in development logs.
+
+==================================================
+PART 13 — TESTS
+==================================================
+
+Before any EAS build, run all relevant tests.
+
+Add/verify tests for:
+
+1. Guest login entry
+2. Guest reaches canonical RAHAL Home
+3. Guest can create local motorcycle
+4. Guest motorcycle does not call authenticated motorcycle API
+5. Guest protected Ride gate
+6. Guest protected AI gate
+7. Guest protected Passport gate
+8. Guest local motorcycle migration
+9. Migration idempotency
+10. Migration failure preserves local data
+11. Root auth has no X
+12. Auth opened from Ride has X
+13. X returns to Ride
+14. Auth opened from AI has X
+15. X returns to AI
+16. Android Back follows same rule
+17. Google button uses native Android implementation
+18. Google button does not invoke startSSOFlow on Android
+19. Google button does not invoke makeRedirectUri on Android
+20. Google button does not invoke window.location.origin on Android
+21. No Gmail/Outlook intent can be triggered by Google auth code
+22. Arabic visible copy contains no developer diagnostic strings
+23. Bottom navigation alignment structure
+24. RTL layout structure
+25. Email login still works
+26. Google native config is present or build fails clearly with a missing credential report
+
+Run:
+
+- frozen install
+- TypeScript
+- API typecheck
+- focused auth tests
+- guest tests
+- migration tests
+- Arabic visible-copy tests
+- Android prebuild
+- Android release JS export
+- git diff --check
+
+Do NOT start EAS.
+
+==================================================
+PART 14 — CREDENTIAL REPORT
+==================================================
+
+Before EAS, report:
+
+Android package:
+com.rahal.app
+
+Current Clerk version:
+
+Current Expo SDK:
+
+Native Google package/plugin:
+
+Google Android client ID:
+PRESENT / MISSING
+
+Google Web client ID:
+PRESENT / MISSING
+
+Clerk Google connection:
+ENABLED / DISABLED / UNKNOWN
+
+Clerk Native Android application:
+PRESENT / MISSING / UNKNOWN
+
+Android signing fingerprint required for this EAS profile:
+VALUE OR UNKNOWN
+
+Clerk native Google configuration:
+READY / BLOCKED
+
+If any required credential is missing, STOP.
+
+Do not build an APK that is guaranteed to fail.
+
+==================================================
+PART 15 — FINAL OUTPUT
+==================================================
+
+After implementation, report only:
+
+1. What changed
+2. What was intentionally not changed
+3. Google native configuration status
+4. Guest UX status
+5. Auth navigation status
+6. Arabic/UI alignment status
+7. Tests passed
+8. Any remaining BLOCKER
+
+Do NOT say "production ready".
+
+Do NOT start EAS.
+
+Do NOT create another APK.
+
+Wait for my approval before giving me the build command.
+
+The goal is simple:
+
+ONE RAHAL APP.
+ONE RAHAL HOME.
+ONE AUTH ENTRY.
+ONE GOOGLE IMPLEMENTATION ON ANDROID.
+ONE GUEST EXPERIENCE.
+
+No duplicate screens.
+No duplicate auth flows.
+No browser Google callback on Android.
+No dead buttons.
+No fake features.
+No random UI patches.
+No more parallel implementations.

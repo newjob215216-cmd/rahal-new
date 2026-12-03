@@ -1,0 +1,404 @@
+RAHAL — Ride Reliability / Local-First Sync
+
+We have completed a real Android device test of the current Ride system.
+
+Important context:
+
+The GPS tracking itself is working well in the current build:
+- Map follows the user correctly.
+- Distance is being calculated.
+- Elapsed time is being calculated.
+- Speed is being calculated.
+- Ride continues while the app is in the background.
+- Pause/Resume generally work.
+
+Do NOT rebuild the Ride system.
+Do NOT change the GPS algorithm.
+Do NOT change the map tracking.
+Do NOT change the Android native lifecycle work that was already implemented.
+
+The current task is to fix Ride reliability, server synchronization, recovery, and UI responsiveness.
+
+==================================================
+1. CORE ARCHITECTURE: LOCAL-FIRST RIDE
+==================================================
+
+The Ride experience must be local-first.
+
+User actions must NOT wait for a server round trip before the UI updates.
+
+Desired flow:
+
+User Action
+→ Commit local state/journal immediately
+→ Update UI immediately
+→ Queue server synchronization in the background
+
+NOT:
+
+User Action
+→ Wait for server
+→ Update UI
+
+The device must be able to run a Ride even when:
+- internet is slow
+- internet is temporarily unavailable
+- server requests fail
+
+The server is for synchronization and persistence, not a hard dependency for real-time Ride controls.
+
+Reuse the existing Ride journal / command queue / outbox / sync architecture wherever possible.
+
+Do NOT create a second parallel offline architecture unless the existing implementation truly cannot support this.
+
+==================================================
+2. REAL DEVICE PROBLEMS OBSERVED
+==================================================
+
+During the Android test:
+
+1. Pause/Resume/Stop/Save buttons sometimes take a long time to respond.
+2. Some actions appear to wait for server reconciliation.
+3. Save can become unusable when server sync is stuck.
+4. Ignore/reconciliation can remain stuck indefinitely.
+5. The current Reset Ride button does not provide useful recovery.
+6. Background Ride continues working, but the Android Ride notification is not appearing correctly. Notification work is a separate task later, so do NOT modify notification architecture in this task.
+7. When Ride is paused, the displayed speed remains at the previous value instead of becoming 0.
+8. The Ride screen can temporarily lose its controls or appear stuck until the user leaves and re-enters the app.
+9. Debug/internal strings are visible in the production UI, such as:
+   ride.foregroundOnly
+
+The current GPS behavior itself should be preserved.
+
+==================================================
+3. FIRST: INSPECT THE EXISTING IMPLEMENTATION
+==================================================
+
+Before making changes, inspect the current implementation and identify the real root cause.
+
+Specifically inspect:
+
+- activeRide
+- rideActionCoordinator
+- Ride journal
+- pending command / outbox logic
+- server sync implementation
+- server reconciliation
+- Save flow
+- Ignore flow
+- Reset Ride
+- Ride UI state management
+- Ride persistence model
+- existing retry logic
+- existing tests
+
+Determine exactly why:
+- UI actions are delayed
+- Save can become blocked
+- Ignore can remain pending
+- Reset does not recover the Ride
+
+Do not guess.
+
+Do not rewrite working components unnecessarily.
+
+==================================================
+4. PAUSE
+==================================================
+
+When the user presses Pause:
+
+1. Update the Ride state locally immediately.
+2. Update the UI immediately.
+3. Display speed as:
+
+0 km/h
+
+4. Do NOT add a fake GPS point just to make the speed zero.
+5. Queue the server synchronization.
+6. If the server is unavailable, the Ride must remain in a valid local paused state.
+
+The user should never have to wait for the server just to see that Pause succeeded.
+
+==================================================
+5. RESUME
+==================================================
+
+Resume must be local-first as well.
+
+1. Update local Ride state immediately.
+2. Update UI immediately.
+3. Resume GPS according to the existing Ride architecture.
+4. Queue server sync in the background.
+
+Do not block Resume on server success.
+
+==================================================
+6. STOP
+==================================================
+
+Stop must also be local-first.
+
+The Ride must enter its stopped state locally immediately.
+
+Do not wait for the server before updating the UI.
+
+Preserve the existing distinction between:
+- stopping the active Ride
+- saving the Ride
+- discarding the Ride
+
+Do not collapse these concepts.
+
+==================================================
+7. SAVE
+==================================================
+
+Save must behave as:
+
+Local save
+→ UI success immediately
+→ background server sync
+
+If the server is unavailable:
+
+The Ride must still be saved locally.
+
+Show a clear user-facing message such as:
+
+"Ride saved on this device. It will sync when the connection is restored."
+
+Do not expose developer/debug terminology.
+
+Do not disable the Save button only because the server is temporarily unavailable.
+
+A failed server request must not mean that the Ride data is lost.
+
+==================================================
+8. OFFLINE + RECONNECT
+==================================================
+
+The Ride must work correctly with:
+
+- online
+- weak connection
+- offline
+- connection restored
+
+When offline:
+
+- Ride continues
+- Pause works
+- Resume works
+- Stop works
+- Save works
+- local Ride data remains safe
+
+When connection returns:
+
+- pending synchronization should retry automatically
+- successful operations become synced
+- failed operations remain pending for later retry
+- duplicate requests must not create duplicate Ride state or duplicate data
+
+Use idempotent operations where possible.
+
+==================================================
+9. SERVER SYNC FAILURE
+==================================================
+
+A server failure must NOT:
+
+- freeze the Ride UI
+- block Ride controls
+- destroy local Ride data
+- force the user to restart the application
+- leave the Ride permanently unusable
+
+A failed sync should result in a recoverable pending state.
+
+The local journal must remain authoritative for the immediate user experience.
+
+==================================================
+10. RESET RIDE
+==================================================
+
+Redefine Reset Ride as a RECOVERY action.
+
+It is NOT a destructive delete action.
+
+Reset should:
+
+1. Read the scoped Ride journal.
+2. Read pending commands / sync state.
+3. Determine the actual local Ride state.
+4. Attempt recovery of stale or inconsistent local state.
+5. Retry synchronization when appropriate.
+6. Preserve Ride data.
+7. Preserve GPS data.
+8. Avoid creating a duplicate Ride.
+9. Fail safely if the journal is unreadable or inconsistent.
+
+Reset must not depend on a successful server request to perform recovery.
+
+If the Ride is locally healthy but server sync is delayed, Reset should not destroy or recreate the Ride.
+
+==================================================
+11. RIDE TRASH
+==================================================
+
+Add a simple Ride-specific trash lifecycle.
+
+When a user deletes/discards a Ride:
+
+Days 0–7:
+- Ride is hidden from normal Ride history.
+- Ride is placed in Ride Trash.
+- User can restore it during this period.
+
+After 7 days:
+- Ride is removed from the user's visible Trash.
+- Keep the record as a soft-deleted/deleted record according to the project's existing data-retention architecture.
+
+IMPORTANT:
+
+Do NOT change the existing Motorcycle Trash behavior.
+
+Motorcycle Trash currently has its own lifecycle and must remain unchanged.
+
+Ride Trash and Motorcycle Trash are separate concepts.
+
+Keep the implementation simple and aligned with the existing data model.
+
+==================================================
+12. PRODUCTION UI CLEANUP
+==================================================
+
+Remove developer/debug strings from production UI.
+
+For example:
+
+ride.foregroundOnly
+
+must never be shown to end users.
+
+Replace technical information with human-readable status text.
+
+For example:
+
+"GPS tracking active • ±2 m accuracy"
+
+Only show values that are actually available and trustworthy.
+
+Do not replace one developer/debug string with another.
+
+Keep useful technical details in logs/debug tooling instead.
+
+==================================================
+13. PAUSED SPEED
+==================================================
+
+When Ride is paused:
+
+speed shown in the UI must become:
+
+0 km/h
+
+Do not inject fake GPS data.
+
+When Ride resumes, speed should come from real GPS data again.
+
+==================================================
+14. RIDE SCREEN RECOVERY
+==================================================
+
+Investigate the case where the Ride screen temporarily loses its controls or becomes visually stuck while the underlying Ride may still be active.
+
+Do not solve this by forcing a full application restart.
+
+The screen should reconcile itself with the authoritative local Ride journal/state.
+
+Preserve the existing Ride state machine.
+
+Do not introduce a second Ride state machine.
+
+==================================================
+15. NON-GOALS
+==================================================
+
+Do NOT modify:
+
+- GPS distance algorithm
+- GPS sampling strategy
+- Map tracking
+- Android foreground service architecture
+- Android notification action buttons
+- iOS Live Activities
+- Health Score
+- Passport
+- Maintenance
+- Motorcycle catalog
+
+These are separate tasks.
+
+==================================================
+16. TESTING
+==================================================
+
+Add or update focused tests for:
+
+- local-first Pause
+- local-first Resume
+- local-first Stop
+- local-first Save
+- offline Ride behavior
+- queued sync
+- retry after reconnect
+- idempotent sync behavior
+- Reset Ride recovery
+- Pause speed becomes 0
+- Ride Trash 7-day lifecycle
+- Motorcycle Trash remains unchanged
+- Ride screen state recovery
+
+Run:
+- TypeScript
+- existing focused Ride tests
+- new Ride reliability tests
+
+Do not claim completion if existing Ride tests regress.
+
+==================================================
+17. IMPLEMENTATION RULE
+==================================================
+
+Prefer the smallest safe change that fixes the actual root cause.
+
+Do not rewrite stable Ride infrastructure.
+
+Do not create unnecessary abstraction layers.
+
+Do not create duplicate persistence systems.
+
+Do not block UI actions on server requests.
+
+Do not delete working GPS behavior.
+
+==================================================
+18. FINAL REPORT
+==================================================
+
+After implementation, report only:
+
+1. Root cause
+2. Files changed
+3. What changed in each file
+4. Online behavior
+5. Offline behavior
+6. Reconnect behavior
+7. Reset recovery behavior
+8. Ride Trash behavior
+9. Test results
+10. Remaining risks that require physical Android validation
+
+Do not claim something is fully solved unless the code and tests support that conclusion.

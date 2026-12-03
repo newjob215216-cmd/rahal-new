@@ -1,0 +1,472 @@
+RAHAL — FINAL ANDROID AUTH + GUEST UX REWORK
+
+We physically tested the latest Android build.
+
+IMPORTANT:
+Do not assume the current hosted Google behavior is acceptable.
+The physical device test shows that Google still opens an external browser page at accounts.google.com and the Android "Open with Gmail / Outlook" chooser appears.
+
+We need to diagnose this from the actual Android runtime flow before making another build.
+
+PART 1 — GOOGLE ANDROID AUTH
+
+The current physical behavior is:
+
+RAHAL → Google
+→ external accounts.google.com browser
+→ Google account chooser
+→ Android "Open with Gmail / Outlook" chooser appears
+
+The old behavior was expected to feel like a normal mobile Google sign-in and return cleanly to RAHAL.
+
+Do NOT blindly change the auth architecture again.
+
+First inspect the exact implementation currently used by the Google button and determine:
+
+1. Which Clerk hook is actually being called.
+2. Whether it is useSSO(), useHostedAuth(), legacy useOAuth(), or another wrapper.
+3. The exact redirect/callback URL generated at runtime.
+4. The exact URL that Android receives when the Google flow completes.
+5. Whether any mailto:, intent://, https://accounts.google.com, or other external intent is being generated incorrectly.
+6. Whether the Gmail/Outlook chooser is caused by our app, Clerk, Google, Android intent resolution, or an accidental email/mailto action.
+7. Capture the runtime URL and intent destination in development diagnostics without exposing tokens, cookies, authorization codes, or private credentials.
+8. Verify Android intent filters for com.rahal.app.
+9. Verify the Clerk hosted callback is actually returning to the RAHAL Android package.
+10. Verify whether the current flow is using the default Clerk native callback based on the Android package or a manually supplied redirect.
+
+Do NOT create Google Cloud credentials.
+Do NOT create a new Clerk application.
+Do NOT add Google client IDs.
+Do NOT enable custom Google OAuth credentials.
+Do NOT reintroduce manual rahal://auth construction.
+Do NOT use window.location.origin.
+Do NOT use the deprecated useOAuth().
+Do NOT add another authentication architecture just to hide the problem.
+
+Use the currently supported Clerk Expo APIs appropriate for the Replit-managed Development environment.
+
+If the current hosted Development flow is inherently browser-based, state that clearly in the final report instead of pretending it is native Google Sign-In.
+
+If the Gmail/Outlook chooser is caused by our implementation, fix the implementation.
+
+If it is not caused by our implementation, identify the exact cause and the smallest supported fix.
+
+Most important:
+The final flow must either:
+A. return cleanly from Google/Clerk back into RAHAL Home, or
+B. clearly document that true native Google Sign-In requires Production/custom OAuth credentials and keep the supported Development hosted flow without introducing another broken workaround.
+
+Do not start another EAS build until the source/runtime diagnosis is complete.
+
+--------------------------------------------------
+PART 2 — GUEST EXPERIENCE MUST BE REDESIGNED
+
+The screenshots show that the current Guest experience is still a separate mini-app.
+
+This is NOT what we want.
+
+We want ONE RAHAL application UI.
+
+Guest mode must enter the exact same RAHAL main application shell that authenticated users use.
+
+There must not be a separate "guest app", separate guest home, or separate guest navigation design.
+
+Required behavior:
+
+User opens RAHAL without signing in.
+
+They enter:
+
+THE REAL RAHAL HOME
+
+Same:
+- header
+- typography
+- spacing
+- navigation
+- tabs
+- cards
+- garage
+- map
+- ride
+- AI
+- visual hierarchy
+- components
+- empty states
+- interaction patterns
+
+The only difference is permissions.
+
+Guest mode = real RAHAL UI with account-required capabilities locked.
+
+--------------------------------------------------
+PART 3 — GUEST DATA MUST NEVER BE PERSISTED
+
+This requirement is strict.
+
+Guest motorcycle data must NEVER be written to:
+
+- server database
+- Clerk metadata
+- API
+- cloud storage
+- image storage
+- AsyncStorage
+- persistent local storage
+- secure storage
+- analytics payloads
+- ride history
+- motorcycle history
+- Passport
+- Health Score server state
+- maintenance server state
+- account bootstrap
+- background sync
+
+Guest data may exist only as ephemeral in-memory session state while the guest is actively using the app.
+
+If the app is killed/restarted:
+guest motorcycle data disappears.
+
+If the guest leaves Guest mode:
+guest motorcycle data disappears.
+
+If the guest signs out or closes the app:
+guest motorcycle data disappears.
+
+Do not create a hidden local persistence layer just to make the UX convenient.
+
+--------------------------------------------------
+PART 4 — GUEST MOTORCYCLE FLOW
+
+The current screenshot shows a bad manual form:
+
+Manufacturer
+Model
+Year
+CC
+Nickname
+Mileage
+
+This is NOT the desired RAHAL motorcycle creation experience.
+
+Restore the previous RAHAL Add Motorcycle experience from the repository/git history if available.
+
+Do not invent a new form.
+
+Find the last good implementation of Add Motorcycle and reuse its actual components and interaction model.
+
+The desired experience should use controlled selections/options where the previous RAHAL flow used selections.
+
+Manufacturer → selectable options
+Model → selectable options based on manufacturer
+Year → selectable/controlled options
+Engine size and other fields → controlled where applicable
+
+Do not turn the main motorcycle identity flow into a plain free-text form.
+
+If a field truly requires free text, keep it free text.
+Otherwise use the existing controlled UI.
+
+The guest can create a temporary motorcycle.
+
+Example:
+
+Guest creates:
+CFMOTO
+250 CL-X
+2025
+250 cc
+
+That motorcycle is available throughout the current guest session inside the shared RAHAL UI.
+
+It is NOT saved anywhere persistently.
+
+--------------------------------------------------
+PART 5 — GUEST PERMISSIONS
+
+Guest should be allowed to explore the product.
+
+Do NOT make Guest mode useless.
+
+Guest can:
+
+- enter real RAHAL Home
+- browse the Garage UI
+- create an ephemeral demo motorcycle
+- edit the ephemeral motorcycle during the session
+- explore Map
+- search/explore public map content
+- view public Golden Roads
+- view public Rider Gatherings when implemented
+- browse UI and product capabilities
+- inspect non-account-required screens
+- see what RAHAL would look like with a motorcycle
+
+Guest should NOT be allowed to perform server-backed or account-backed actions.
+
+Lock/gate:
+
+- saving motorcycle to server
+- account history
+- Passport persistence
+- QR ownership features
+- ownership transfer
+- workshop records
+- marketplace/sale trust records
+- cloud photo upload
+- server maintenance history
+- server ride history
+- saved rides
+- server mileage updates
+- account sync
+- AI that consumes RAHAL credits or server resources
+- document analysis
+- image analysis
+- sound analysis
+- personalized server AI
+- account-specific services
+- payment/subscription features
+- anything that writes user data to the backend
+
+When a guest taps a locked feature:
+
+Use the existing RAHAL login/create-account UI.
+
+Do NOT navigate to a separate guest page.
+
+Do NOT replace the whole screen with a generic "guest app" screen.
+
+Show a clean RAHAL account-required sheet/modal/page consistent with the actual RAHAL design.
+
+--------------------------------------------------
+PART 6 — MAP FOR GUEST
+
+Map is an important public exploration feature.
+
+Guest can use the Map for public exploration.
+
+However:
+
+No guest-specific persistent location history.
+
+No ride recording.
+
+No server-side storage of guest location history.
+
+No background location tracking for Guest.
+
+No guest route history.
+
+No server persistence of searched locations.
+
+Current location may be used transiently for map rendering and nearby discovery when permission is granted, but it must not become a persistent user record.
+
+--------------------------------------------------
+PART 7 — AI FOR GUEST
+
+Do not silently spend RAHAL AI credits for Guest.
+
+For the beta:
+
+AI actions that consume server resources or credits must be locked for Guest.
+
+Use the normal RAHAL account-required UI.
+
+The guest can see the AI feature and understand what it does.
+
+The guest cannot consume AI credits without an authenticated account.
+
+--------------------------------------------------
+PART 8 — AUTH UI CONSISTENCY
+
+The login screen must feel like part of RAHAL.
+
+When login is opened from Guest mode or a locked feature:
+
+- contextual close X is allowed
+- Back returns exactly to the previous screen
+- no unnecessary standalone auth shell
+- no separate Guest app
+- no lost navigation state
+
+Root login behavior remains as previously defined.
+
+Do not break Email login.
+
+Do not break Apple configuration.
+
+Do not break Guest access.
+
+Do not break MapLibre.
+
+--------------------------------------------------
+PART 9 — REMOVE THE CURRENT BAD GUEST SCREENS
+
+The screenshots clearly show screens like:
+
+"هذه الميزة تحتاج إلى حساب"
+
+with the Guest app still underneath.
+
+This is acceptable only as a contextual permission gate.
+
+What is NOT acceptable is having the Guest experience behave like a different application.
+
+Replace the current guest-specific navigation/home implementation with the real shared RAHAL shell.
+
+There should be one source of truth for the main app shell.
+
+Authenticated and Guest should render the same shell.
+
+Only capability permissions differ.
+
+--------------------------------------------------
+PART 10 — ARCHITECTURE
+
+Implement a capability-based Guest permission layer.
+
+Conceptually:
+
+AuthState:
+AUTHENTICATED
+GUEST
+
+Capability examples:
+
+canCreatePersistentMotorcycle
+canSaveMotorcycle
+canUploadPhoto
+canTrackRide
+canSaveRide
+canUseAI
+canPersistHistory
+canUsePassport
+canTransferOwnership
+canUseWorkshopServices
+canUseMarketplace
+canUsePayments
+
+Guest capabilities should be explicitly false for server-backed features.
+
+Do not scatter dozens of ad-hoc isGuest checks across the application.
+
+Centralize permission decisions.
+
+But do not rewrite stable RAHAL architecture unnecessarily.
+
+--------------------------------------------------
+PART 11 — NO DATA LEAKAGE
+
+Add focused tests proving:
+
+Guest motorcycle creation:
+- does not call authenticated motorcycle API
+- does not call bootstrap
+- does not call sync
+- does not create permanent Motorcycle ID
+- does not upload photo
+- does not create Passport
+- does not create Health Score
+- does not create maintenance history
+- does not create ride history
+
+Guest session restart:
+- ephemeral motorcycle is gone
+
+Guest → login:
+- do NOT automatically persist guest motorcycle unless the user explicitly chooses:
+  "احفظ دراجتك في حسابك"
+
+If that migration is implemented, it must be explicit and authenticated.
+
+Otherwise guest data remains temporary.
+
+--------------------------------------------------
+PART 12 — UI QUALITY
+
+Arabic-first.
+
+True RTL.
+
+No English visible in normal Arabic UI.
+
+Buttons centered.
+
+No tilted/misaligned controls.
+
+Consistent spacing.
+
+No unnecessary explanatory technical text.
+
+Do not show developer/debug text.
+
+Do not create another temporary-looking Guest interface.
+
+The product must feel like one polished RAHAL app.
+
+--------------------------------------------------
+PART 13 — VALIDATION
+
+Before any APK:
+
+Run:
+- TypeScript
+- focused auth tests
+- focused guest capability tests
+- guest persistence tests
+- navigation tests
+- Add Motorcycle flow tests
+- Map guest tests
+- no-server-write guest tests
+- Android prebuild
+- release JS export
+- git diff check
+
+Then report:
+
+1. Exact Google runtime diagnosis.
+2. Whether Gmail/Outlook chooser is caused by RAHAL or external platform behavior.
+3. Exact Google flow currently used.
+4. Exact Guest architecture after the change.
+5. Proof that Guest data is ephemeral only.
+6. Proof that Guest cannot trigger server persistence.
+7. Proof that Add Motorcycle uses the previous controlled selection flow.
+8. Any remaining blocker.
+
+DO NOT start another EAS build automatically after these changes.
+
+We will review the report first.
+
+PRIORITY ORDER:
+
+P0:
+Google Android runtime diagnosis and clean callback.
+
+P0:
+One unified RAHAL Guest experience.
+
+P0:
+No persistent Guest data.
+
+P0:
+Restore the proper controlled Add Motorcycle flow.
+
+P1:
+Capability gates and UX polish.
+
+Do not touch unrelated RAHAL systems.
+Do not change payments.
+Do not change subscriptions.
+Do not change promotion codes.
+Do not change Control Center.
+Do not change Map provider architecture.
+Do not change permanent Motorcycle Identity.
+Do not change ownership transfer.
+Do not change Passport.
+Do not change Health Score.
+Do not change maintenance intelligence.
+Do not change Ride state machine.
+Do not change AI credit accounting.
+
+This is a focused auth + Guest UX correction.

@@ -1,0 +1,237 @@
+We have completed the first real Android physical-device acceptance test of RAHAL Motorcycle Companion using the development-maplibre-beta development build.
+
+Do NOT start an EAS build yet.
+
+Do NOT change working authentication, Garage, motorcycle photo/color handling, ride state machine, pause/resume, save/discard, or the 10-second discard undo behavior unless required by a verified root cause.
+
+The physical-device test confirmed:
+
+WORKING:
+- Google sign-in
+- session persistence after app close/reopen
+- authenticated account state
+- Garage
+- motorcycle creation
+- motorcycle editing
+- motorcycle image upload
+- canonical color selection
+- Garage capacity enforcement
+- Ride start
+- GPS startup
+- Pause/resume
+- Stop
+- Save Ride
+- Discard Ride
+- 10-second discard undo
+- Ride persistence after leaving/reopening the app
+
+ISSUES FOUND:
+
+1. CREATE ACCOUNT UX / PASSWORD VALIDATION
+
+Physical device showed raw Clerk-style validation errors:
+- "Passwords must be 15 characters or more."
+- then after a longer password:
+  "Password has been found in an online data breach."
+
+Do not weaken password security just to make signup pass.
+
+Instead:
+- inspect the current Clerk signup flow and password policy
+- make the UI clearly communicate the minimum password requirements before submission
+- handle the breached-password response with a clean RAHAL-localized user message
+- do not expose raw Clerk/provider technical errors to users
+- ensure Arabic, English, Turkish, and Saudi Arabic strings are appropriate
+- ensure the Create Account button has clear validation/loading/error states
+- verify that valid unique passwords can successfully create an account
+- keep existing Google login unchanged
+
+2. GARAGE SYNC ERROR
+
+The physical device briefly showed:
+"garage.syncError"
+
+Garage subsequently loaded and worked.
+
+Investigate the real root cause:
+- session restoration race
+- cloud hydration
+- API timing
+- auth bootstrap
+- sync initialization
+or another verified cause.
+
+Do not hide the error blindly.
+
+Make the first authenticated Garage load deterministic and resilient.
+
+3. SUBSCRIPTION / BILLING UX
+
+The physical device showed developer-facing billing diagnostics including environment-variable names such as:
+GOOGLE_PLAY_SERVICE_ACCOUNT_JSON
+GOOGLE_PLAY_PACKAGE_NAME
+GOOGLE_GARAGE_SLOT_PRODUCT_ID
+GOOGLE_PLUS_PRODUCT_ID
+etc.
+
+These must NEVER be shown to normal users.
+
+The current development state may legitimately have Google Play Billing unavailable.
+
+Create a clean user-facing state:
+- Free plan is displayed normally
+- paid plans can show "Coming soon" / "Unavailable during development" as appropriate
+- no raw environment variable names
+- no server secrets
+- no technical billing configuration
+- no scary yellow developer diagnostics
+- developer diagnostics remain available only to authorized developer/admin tooling if needed
+
+Do not enable real billing or invent products.
+
+4. RIDE ONGOING NOTIFICATION
+
+Physical test confirmed the Ride continues after leaving the app, but there is currently no persistent Android ongoing Ride notification.
+
+Implement/finish the planned platform-native Ride status UX:
+Android:
+- foreground/ongoing Ride notification
+- clearly shows Ride in progress
+- useful live summary such as elapsed time/distance where supported
+- Pause and Stop actions where technically appropriate
+- notification must remain synchronized with the server-backed Ride state
+- notification must disappear when Ride is saved/discarded/stopped
+
+iOS:
+- do not fake Android behavior
+- preserve the architecture for Live Activity / Dynamic Island implementation when iOS device validation is available
+
+Do not redesign the Ride state machine.
+
+5. MAPLIBRE BETA CRASH
+
+This is currently the highest-priority technical issue.
+
+The physical Android development build crashes with:
+
+java.lang.IllegalStateException: API key not found.
+Check that <meta-data
+android:name="com.google.android.geo.API_KEY"
+android:value="your API key" />
+
+The stack trace is coming from:
+com.google.android.libraries.navigation
+
+This means Google Navigation native code is being initialized in the MapLibre beta build even though the MapLibre beta should not require Google Maps as its map provider.
+
+Do NOT simply hardcode or expose a Google API key in the MapLibre beta just to hide the crash.
+
+Inspect the native dependency graph and Expo config plugins.
+
+Goal:
+
+development-maplibre-beta
+- MapLibre renderer
+- OpenFreeMap beta basemap
+- Valhalla routing
+- Photon search/geocoding
+- Google map renderer inactive
+- Google Navigation SDK must not initialize if it is not required by the beta profile
+- no Google Maps API key should be required merely to launch the MapLibre beta
+
+development-google-default
+- preserve the existing Google-dependent architecture
+- do not break the default Google profile
+
+If the Google Navigation SDK is intentionally required for a shared native guidance capability, make its initialization profile-aware and fail closed without crashing the whole app.
+
+Do not remove Google functionality globally.
+
+6. MAP SCREEN FAILURE STATE
+
+After fixing the native crash, verify the MapLibre beta map itself:
+- map opens without crashing
+- MapLibre renderer initializes
+- OpenFreeMap renders
+- location permission handling works
+- map/search failure states are graceful
+- no localhost URL is used by the physical device
+- no WebGL-specific web assumptions leak into native Android
+- existing Golden Roads architecture remains intact
+
+7. DEVELOPMENT-ONLY ACCESS
+
+The existing:
+"Continue to Garage (development only)"
+
+button is intentionally temporary.
+
+Keep it during Development / Device Acceptance.
+
+It MUST NOT ship in Beta or Public builds.
+
+Add/retain an explicit build-time guard so development-only bypasses cannot accidentally appear in beta/release builds.
+
+Do not remove it yet because we still need it during development testing.
+
+8. DATA RESET PLAN
+
+Do not delete any data now.
+
+We still need current test data for validation.
+
+Prepare a documented, controlled reset mechanism/plan for:
+- Development → Beta
+- Beta → Public
+
+Only test/user data intended for reset should be removed.
+
+Do not delete system/reference data such as manufacturer knowledge, Golden Roads, workshop data, configuration, or other production reference datasets.
+
+9. DO NOT CHANGE THESE WORKING AREAS
+
+Unless a verified root cause requires it:
+- Google authentication
+- session persistence
+- Garage data model
+- motorcycle permanent identity
+- motorcycle photo system
+- canonical color system
+- Ride state machine
+- Pause/Resume
+- Save Ride
+- Discard Ride
+- 10-second Undo
+- server-side RideAttempt behavior
+- ownership/history architecture
+- Passport architecture
+- Health Score
+- AI architecture
+- Golden Roads data model
+
+10. VALIDATION REQUIRED
+
+Before starting another EAS build:
+- run pnpm install --frozen-lockfile
+- run relevant API tests
+- run relevant mobile tests
+- run focused signup validation tests
+- run Garage sync tests
+- run billing UI tests
+- run Ride notification/state tests
+- run MapLibre/native profile/config tests
+- verify development-maplibre-beta does not require Google API key merely to launch
+- verify development-google-default configuration remains intact
+- verify development-only bypass is gated from beta/release builds
+- report exact files changed and why
+- do not start EAS automatically
+
+At the end, report:
+A. root cause of signup issue
+B. root cause of Garage sync error
+C. billing UX changes
+D. Ride notification implementation status
+E. exact root cause of Google Navigation API-key crash
+F. how MapLibre beta was isolated from Google dependency initialization
+G. tests passed/failed
+H. whether another EAS build is now safe to start

@@ -1,0 +1,4 @@
+CREATE UNIQUE INDEX "motorcycle_history_events_id_motorcycle_unique" ON "motorcycle_history_events" USING btree ("id","motorcycle_id");--> statement-breakpoint
+ALTER TABLE "motorcycle_history_events" ADD CONSTRAINT "motorcycle_history_events_correction_same_motorcycle_fk" FOREIGN KEY ("correction_of","motorcycle_id") REFERENCES "public"."motorcycle_history_events"("id","motorcycle_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "motorcycle_history_events" ADD CONSTRAINT "motorcycle_history_events_correction_reason_check" CHECK ("motorcycle_history_events"."correction_of" is null or length(trim(coalesce("motorcycle_history_events"."correction_reason", ''))) > 0);--> statement-breakpoint
+ALTER TABLE "motorcycle_history_events" ADD CONSTRAINT "motorcycle_history_events_tombstone_reason_check" CHECK ("motorcycle_history_events"."tombstone" = false or length(trim(coalesce("motorcycle_history_events"."correction_reason", ''))) > 0);

@@ -1,0 +1,396 @@
+RAHAL — Android Ride Service Lifecycle Implementation
+
+The Android lifecycle architecture plan is APPROVED for implementation.
+
+IMPORTANT:
+This task is ONLY the native Ride service lifecycle foundation.
+
+Do NOT implement notification action buttons yet.
+
+Do NOT implement Pause/Resume/Stop notification actions yet.
+
+Do NOT implement iOS changes.
+
+Do NOT modify:
+
+- Health
+- Maintenance
+- Passport
+- QR
+- Subscription
+- Payments
+- AI
+- Comprehensive History
+- Motorcycle Photo
+- unrelated Ride UI
+
+--------------------------------------------------
+1. APPROVED ARCHITECTURE
+--------------------------------------------------
+
+The authoritative Ride lifecycle must become:
+
+RIDING
+- One foreground service
+- GPS subscription active
+- Ride notification visible
+- Ride journal active
+
+PAUSED
+- SAME foreground service remains alive
+- GPS subscription is removed
+- NO Ride GPS points are collected
+- Ride journal remains active
+- Ride notification remains visible
+- Resume will restore the same task/service subscription
+
+STOPPED / TERMINAL
+- GPS subscription removed
+- Ride task unregistered
+- foreground service stopped
+- notification removed according to existing behavior
+
+There must still be exactly ONE Ride GPS pipeline.
+
+--------------------------------------------------
+2. FIRST — RECONFIRM CURRENT IMPLEMENTATION
+--------------------------------------------------
+
+Before changing anything, verify the exact inspected source and current project state:
+
+- expo-location 57.0.19
+- LocationModule.kt
+- LocationTaskConsumer.kt
+- LocationTaskService.kt
+- expo-task-manager receiver/dispatch
+- lib/rideActionCoordinator.ts
+- lib/rideLocationTask.ts
+- Android tracking adapter
+
+Confirm the architecture from the previous audit.
+
+If anything differs, stop and report before proceeding.
+
+--------------------------------------------------
+3. VERSION-PINNED WORKSPACE FORK
+--------------------------------------------------
+
+Create the smallest maintainable RAHAL-specific fork of Expo Location 57.0.19.
+
+Requirements:
+
+1. Pin the fork to the inspected upstream version.
+2. Do not silently upgrade Expo Location.
+3. Keep upstream behavior unchanged for non-Ride use cases.
+4. Make the custom lifecycle opt-in and Ride-specific.
+5. Do not introduce another GPS pipeline.
+6. Do not introduce another foreground service.
+7. Do not introduce another journal.
+8. Do not introduce another outbox.
+
+Inspect the current pnpm workspace and use the existing workspace structure.
+
+Before wiring it into RAHAL, verify that the fork can be resolved as the single expo-location dependency.
+
+--------------------------------------------------
+4. NATIVE PAUSE OPERATION
+--------------------------------------------------
+
+Implement a native Ride-specific operation equivalent to:
+
+pauseRideTracking()
+
+Its semantics:
+
+- remove the active fused-location subscription
+- keep the registered Ride task/service alive
+- keep the foreground service alive
+- keep the Ride notification alive
+- do not collect a "last location" as a substitute Ride point
+- do not generate a fake GPS sample
+- do not unregister the Ride task
+- do not stop the foreground service
+
+Do not make generic Expo Location pause behavior change globally.
+
+--------------------------------------------------
+5. NATIVE RESUME OPERATION
+--------------------------------------------------
+
+Implement:
+
+resumeRideTracking()
+
+Its semantics:
+
+- verify the Ride is actually PAUSED
+- restore the location subscription for the SAME Ride task/service
+- continue writing through the existing Ride GPS pipeline
+- do not create a second task
+- do not create a second service
+- do not create a second journal
+- do not create a new Ride
+
+--------------------------------------------------
+6. NATIVE STOP OPERATION
+--------------------------------------------------
+
+Preserve the existing terminal Stop behavior.
+
+STOP must:
+
+- stop GPS subscription
+- unregister the Ride task according to the existing lifecycle
+- stop the foreground service
+- remove the notification
+- preserve existing unsaved/save/discard semantics
+- never silently save a Ride
+
+Do not merge STOP with SAVE.
+
+--------------------------------------------------
+7. RESTORATION SAFETY — CRITICAL
+--------------------------------------------------
+
+When Android recreates the service:
+
+1. Read the authoritative scoped Ride journal/state first.
+2. Determine whether the Ride is RIDING or PAUSED.
+3. Only then decide whether GPS subscription should exist.
+
+Rules:
+
+RIDING
+→ restore GPS subscription.
+
+PAUSED
+→ service may remain alive if supported, but DO NOT restore GPS subscription.
+
+UNKNOWN / CORRUPT / UNRESOLVED
+→ fail closed.
+→ do NOT start collecting GPS.
+→ preserve recoverable state.
+→ do not claim Ride success.
+
+The service must never briefly subscribe to GPS before discovering that the authoritative Ride state is PAUSED.
+
+--------------------------------------------------
+8. JOURNAL IS STILL THE AUTHORITY
+--------------------------------------------------
+
+Do not create a second native Ride journal.
+
+The native service may only persist the minimum operational projection required for service lifecycle restoration.
+
+The authoritative Ride data remains the existing scoped journal and outbox.
+
+If native operational state and the journal disagree:
+
+- do not invent a new Ride state
+- reconcile safely
+- prefer the authoritative Ride journal
+- fail closed when confidence is insufficient
+
+--------------------------------------------------
+9. COORDINATOR INTEGRATION
+--------------------------------------------------
+
+The existing Ride Action Coordinator remains the business-logic authority.
+
+The native lifecycle layer must not create a second implementation of:
+
+- START
+- PAUSE
+- RESUME
+- STOP
+
+The native adapter should only provide the service-level lifecycle primitives needed by the coordinator.
+
+Keep:
+
+- account scoping
+- motorcycle scoping
+- stable operation IDs
+- idempotency
+- journal
+- outbox
+
+unchanged unless a minimal integration is necessary.
+
+--------------------------------------------------
+10. PREBUILD / EAS PERSISTENCE
+--------------------------------------------------
+
+The implementation must survive:
+
+- clean install
+- pnpm frozen install
+- Expo prebuild
+- EAS development build
+- EAS preview build
+
+Do not rely on manual changes to generated Android files.
+
+Document exactly how the fork is resolved and linked.
+
+Run a clean dependency/autolinking verification.
+
+--------------------------------------------------
+11. TESTING — NATIVE LIFECYCLE FIRST
+--------------------------------------------------
+
+Add focused tests for the lifecycle.
+
+At minimum:
+
+A. RIDING
+Start
+→ GPS active
+→ service active
+→ notification expected
+
+B. Pause
+RIDING
+→ PAUSED
+→ service remains alive
+→ GPS subscription removed
+→ no new GPS points
+
+C. Resume
+PAUSED
+→ RIDING
+→ same task/service
+→ GPS subscription restored
+→ GPS points resume
+
+D. Stop
+RIDING
+→ STOPPED
+→ GPS removed
+→ service stopped
+→ notification removed according to current behavior
+
+E. Pause then process/service recreation
+PAUSED
+→ Android/service recreation
+→ state is read first
+→ GPS MUST NOT start
+
+F. Riding then recreation
+RIDING
+→ recreation
+→ GPS may restore
+
+G. Unknown/corrupt state
+→ fail closed
+→ no GPS subscription
+
+H. Repeated Pause
+→ no duplicate service/task/subscription
+
+I. Repeated Resume
+→ no duplicate service/task/subscription
+
+J. Repeated Stop
+→ idempotent
+
+--------------------------------------------------
+12. PHYSICAL DEVICE TEST PLAN
+--------------------------------------------------
+
+After automated/native checks, produce exact physical Android validation steps.
+
+Required real-device scenarios:
+
+1. Start Ride.
+2. Lock phone.
+3. Verify notification remains.
+4. Pause.
+5. Keep phone locked.
+6. Confirm notification remains.
+7. Confirm no new Ride GPS points are collected during Pause.
+8. Resume.
+9. Confirm GPS resumes.
+10. Stop.
+11. Confirm notification disappears.
+12. Check journal.
+13. Check outbox.
+14. Check server state.
+15. Repeat with Ride UI not mounted.
+16. Repeat after process recreation if reproducible.
+17. Test offline conditions.
+18. Test notification permission denied.
+19. Test GPS permission changes.
+
+Do not claim device validation unless actually performed.
+
+--------------------------------------------------
+13. BATTERY / NETWORK
+--------------------------------------------------
+
+During PAUSED:
+
+- no GPS sampling
+- no location upload
+- no artificial polling
+- no second service
+- no second task
+
+Notification updates must not require high-frequency network polling.
+
+--------------------------------------------------
+14. NO NOTIFICATION ACTIONS YET
+--------------------------------------------------
+
+This task ends BEFORE notification action buttons.
+
+Do not add:
+
+- Pause button
+- Resume button
+- Stop button
+- notification receiver
+- PendingIntent actions
+
+The next phase will build those only after this lifecycle passes acceptance.
+
+--------------------------------------------------
+15. FINAL REPORT
+--------------------------------------------------
+
+Return:
+
+### Files changed
+
+### Fork structure
+
+### Exact upstream version pinned
+
+### RAHAL-specific changes
+
+### RIDING lifecycle
+
+### PAUSED lifecycle
+
+### STOP lifecycle
+
+### Restoration behavior
+
+### Prebuild/EAS behavior
+
+### Tests and exact results
+
+### TypeScript result
+
+### Native build result
+
+### Physical-device status
+
+### Remaining risks
+
+### Rollback procedure
+
+IMPORTANT:
+Do not continue to Android notification actions.
+
+STOP after the lifecycle implementation/report.

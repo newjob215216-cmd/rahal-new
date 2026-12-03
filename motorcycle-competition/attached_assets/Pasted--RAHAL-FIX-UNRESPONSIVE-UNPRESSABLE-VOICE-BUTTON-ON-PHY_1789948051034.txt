@@ -1,0 +1,27 @@
+# RAHAL — FIX UNRESPONSIVE / UNPRESSABLE VOICE BUTTON ON PHYSICAL IOS HARDWARE
+
+### ⚠️ CRITICAL ARCHITECTURAL DIRECTIVE (MUST FOLLOW)
+- **Safe Incremental Build vs. Clean Purge:**
+  - Check existing code first. If the component, helper, or API route already exists and is functioning, **build upon it incrementally and extend it safely** without breaking surrounding invariants.
+  - If existing logic is obsolete, conflicting, or improperly implemented, **purge the stale code entirely and rebuild cleanly from scratch** to keep the architecture minimal and robust.
+
+---
+
+### ISSUE DESCRIPTION:
+The voice recording button works in the simulator, but on a physical iPhone hardware device, the microphone button is completely **unpressable / unresponsive to touch events**. Tapping it does nothing.
+
+### REQUIRED DIAGNOSTIC & FIX STEPS:
+
+1. **INSPECT BUTTON COMPONENT & TOUCH HANDLERS (`ChatComposer` / Voice Component):**
+   - Inspect the `Pressable` / `TouchableOpacity` rendering the mic button.
+   - Check all `disabled` props evaluated on the button. Is `disabled` set to `true` when microphone permissions are uninitialized or pending?
+   - **Fix:** Tapping the button when permission is not granted MUST trigger `requestPermission()`, NOT remain disabled or ignore touches!
+   - Ensure no invisible overlay, `pointerEvents="none"`, or `z-index` stacking issue is intercepting touch events on physical iOS devices.
+
+2. **AUDIT PERMISSION & RECORDING STATE LIFECYCLE:**
+   - Ensure the iOS audio session initialization (`expo-audio` / `expo-av`) does not block the UI main thread or leave the recorder in a permanently locked/loading state.
+   - Provide clear visual feedback when pressed (e.g., touch opacity change or pulse animation) so the rider knows the touch was registered.
+
+3. **VERIFY VIA AUTOMATED TEST & BUILD CHECK:**
+   - Run a component test verifying that the mic button touch handler triggers `onPress` and initiates the permission/recording lifecycle across all permission states (unrequested, granted, denied).
+   - Ensure mobile TypeScript checks pass cleanly with zero errors or Expo warnings.

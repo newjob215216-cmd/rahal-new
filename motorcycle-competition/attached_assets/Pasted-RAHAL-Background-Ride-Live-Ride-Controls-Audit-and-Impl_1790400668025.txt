@@ -1,0 +1,365 @@
+RAHAL — Background Ride + Live Ride Controls Audit and Implementation
+
+IMPORTANT:
+Do NOT assume this feature is missing.
+Before changing any code, inspect the entire existing implementation and report what already exists.
+
+We have just completed Ride Reset / Recovery Hardening.
+
+The current Ride Reset work must remain intact.
+
+The next goal is to audit and implement the existing RAHAL Ride background behavior so an active ride can continue safely when the user leaves the app or locks the phone, with platform-appropriate live controls.
+
+CORE PRODUCT REQUIREMENT:
+
+RAHAL is a motorcycle ride application.
+
+When the user starts a Ride, the Ride must not depend on the Ride screen remaining open.
+
+The Ride engine/state must remain authoritative while the app is backgrounded, and the user must have an appropriate way to see the active Ride and control it from the operating system's supported background surfaces.
+
+IMPORTANT:
+Do not redesign the Ride screen.
+Do not modify Health Score.
+Do not modify Passport.
+Do not modify Maintenance.
+Do not modify subscriptions.
+Do not modify unrelated features.
+
+--------------------------------------------------
+STEP 1 — AUDIT EXISTING IMPLEMENTATION
+--------------------------------------------------
+
+Before making any changes, inspect and report:
+
+1. Current Ride state machine.
+2. Current activeRide implementation.
+3. Current ride journal.
+4. Current background execution logic.
+5. Current location/GPS handling.
+6. Current timer implementation.
+7. Current persistence/recovery logic.
+8. Current Android notification implementation, if any.
+9. Current Android foreground service implementation, if any.
+10. Current iOS background location implementation, if any.
+11. Current iOS Live Activity / ActivityKit implementation, if any.
+12. Current Dynamic Island implementation, if any.
+13. Current notification action handlers.
+14. Current app lifecycle listeners.
+15. Current behavior when the app goes to background.
+16. Current behavior when the screen is locked.
+17. Current behavior when the app is reopened.
+18. Existing tests related to background Ride behavior.
+
+Search the entire RAHAL project for existing implementations before creating new files.
+
+Do NOT create duplicate systems.
+
+Return a clear audit before implementation:
+
+### Existing
+What already exists and works.
+
+### Partial
+What exists but is incomplete.
+
+### Missing
+What does not exist.
+
+### Broken
+What exists but is incorrect or unsafe.
+
+### Recommended implementation
+What should be changed.
+
+STOP after the audit only if there is ambiguity that requires clarification.
+Otherwise continue with implementation.
+
+--------------------------------------------------
+STEP 2 — ARCHITECTURE
+--------------------------------------------------
+
+The architecture must preserve one authoritative Ride state.
+
+Use the existing Ride state/journal architecture if it is sound.
+
+The conceptual architecture should remain:
+
+Ride State
+↓
+Ride Engine
+↓
+Background Runtime
+↓
+Platform Adapter
+↓
+Android Foreground Notification / iOS Live Activity or supported background UI
+
+The operating-system notification or Live Activity must NOT become the source of truth.
+
+If the existing architecture already follows this model, preserve it.
+
+If it does not, make the smallest safe change required to achieve it.
+
+--------------------------------------------------
+STEP 3 — BACKGROUND RIDE
+--------------------------------------------------
+
+When a Ride is active:
+
+1. User can leave the app.
+2. User can lock the phone.
+3. Ride must continue according to platform capabilities and permissions.
+4. Timer must continue correctly.
+5. Location tracking must continue according to the existing Ride requirements.
+6. Distance must continue updating.
+7. Ride state must remain recoverable.
+8. Reopening RAHAL must restore the correct Ride state.
+9. The Ride must not restart from zero.
+10. The Ride must not duplicate.
+11. The Ride must not silently stop because the Ride screen was unmounted.
+
+If the operating system imposes restrictions, handle them explicitly and honestly.
+
+Do not fake background execution.
+
+--------------------------------------------------
+STEP 4 — ANDROID
+--------------------------------------------------
+
+Audit whether RAHAL already has:
+
+- Android notification channel
+- Foreground service
+- foreground-service permissions
+- location foreground service requirements
+- notification actions
+- pause/resume/stop actions
+- service lifecycle handling
+- recovery after app recreation
+
+If these already exist, reuse them.
+
+If incomplete, repair them.
+
+The Android active Ride notification should provide a persistent representation of the active Ride and appropriate controls based on the current Ride state.
+
+Example conceptual state:
+
+🏍️ RAHAL
+Ride in progress
+12.4 km
+00:42:18
+
+Actions should be appropriate for the current state, for example:
+
+Pause
+Stop
+
+When paused:
+
+Resume
+Stop
+
+Do not add controls that are invalid for the current state.
+
+--------------------------------------------------
+STEP 5 — iOS
+--------------------------------------------------
+
+Audit whether the project already uses:
+
+- ActivityKit
+- Live Activities
+- Dynamic Island support
+- background location capability
+- notification actions
+- app lifecycle handling
+
+If existing support exists, reuse it.
+
+If it is missing and the current Expo/native architecture supports it safely, implement the appropriate iOS mechanism.
+
+The desired user experience is conceptually similar to a music app:
+
+The user starts a Ride, leaves RAHAL, and can still see the active Ride from supported system surfaces.
+
+Where supported by iOS:
+
+- Lock Screen Live Activity
+- Dynamic Island
+- appropriate activity state
+- appropriate controls
+
+Do NOT claim that every control is possible from every iOS surface.
+
+Use only actions supported by the platform and the current implementation architecture.
+
+--------------------------------------------------
+STEP 6 — SHARED RIDE ACTIONS
+--------------------------------------------------
+
+Background actions must use the same authoritative Ride state and journal as the foreground Ride screen.
+
+For example:
+
+Notification Pause
+→ existing Ride pause command
+
+Notification Resume
+→ existing Ride resume command
+
+Notification Stop
+→ existing Ride stop command
+
+Do not create separate background-only Ride logic.
+
+Prevent duplicate commands.
+
+If the same action is triggered twice, the operation must remain idempotent.
+
+--------------------------------------------------
+STEP 7 — RESET COMPATIBILITY
+--------------------------------------------------
+
+The newly implemented Reset Ride feature must remain compatible with background Ride behavior.
+
+If a background Ride is active:
+
+Reset Ride must NOT:
+
+- delete the Ride
+- delete the journal
+- bypass pending commands
+- pretend synchronization succeeded
+
+If reconciliation is unresolved, preserve the state and recover safely.
+
+The existing Reset Ride tests must continue passing.
+
+--------------------------------------------------
+STEP 8 — PERMISSIONS
+--------------------------------------------------
+
+Audit all required Android/iOS permissions.
+
+Do not silently request unnecessary permissions.
+
+Explain the purpose of required permissions through the existing localized permission UX.
+
+If background location is required, make the reason clear to the user.
+
+Do not introduce unnecessary data collection.
+
+--------------------------------------------------
+STEP 9 — DATA AND BATTERY
+--------------------------------------------------
+
+The implementation must be designed to avoid unnecessary network traffic and battery usage.
+
+Do NOT continuously upload excessive telemetry.
+
+Reuse the existing Ride data/sync strategy where possible.
+
+Do not create a second telemetry pipeline.
+
+Identify:
+
+- location update strategy
+- persistence frequency
+- server synchronization frequency
+- retry behavior
+- offline behavior
+- battery considerations
+
+If current behavior is inefficient, report it before making unrelated architectural changes.
+
+--------------------------------------------------
+STEP 10 — TESTS
+--------------------------------------------------
+
+Add or update focused tests for:
+
+1. Start Ride.
+2. Ride enters active state.
+3. App moves to background.
+4. Ride state remains active.
+5. Timer remains correct.
+6. Location/distance behavior remains correct according to the existing architecture.
+7. Reopen app.
+8. Correct Ride state is restored.
+9. Pause from background control.
+10. Resume from background control.
+11. Stop from background control.
+12. Duplicate background action does not create duplicate Ride events.
+13. Background action while synchronization is pending is safe.
+14. Reset Ride remains safe.
+15. Existing Ride Reset tests continue passing.
+16. Arabic localization.
+17. English localization.
+18. Turkish localization.
+
+For iOS-specific functionality, add platform-appropriate tests or validation where possible.
+
+For Android-specific functionality, add platform-appropriate tests or validation where possible.
+
+--------------------------------------------------
+STEP 11 — NO FALSE CLAIMS
+--------------------------------------------------
+
+Do not report "background Ride works" merely because TypeScript compiles.
+
+Separate:
+
+- code-level verified
+- automated-test verified
+- emulator verified
+- physical Android verified
+- physical iPhone verified
+
+If physical-device testing was not possible, explicitly state that.
+
+--------------------------------------------------
+STEP 12 — FINAL REPORT
+--------------------------------------------------
+
+Return:
+
+### Existing implementation
+What was already present.
+
+### Root problems
+What was missing or broken.
+
+### Changes made
+Every file changed.
+
+### Architecture
+How foreground Ride, Ride Engine, background runtime, Android and iOS now interact.
+
+### Android
+What is implemented and what still requires physical-device validation.
+
+### iOS
+What is implemented and what still requires physical-device validation.
+
+### Tests
+Exact tests and results.
+
+### Permissions
+Required permissions and why.
+
+### Battery/network considerations
+What the implementation does to minimize unnecessary usage.
+
+### Remaining risks
+Anything that cannot be verified without a real device.
+
+IMPORTANT:
+Do not touch unrelated features.
+
+Do not duplicate existing Ride/background systems.
+
+Do not remove working functionality merely to replace it with a new implementation.
+
+STOP after this task and wait for the next instruction.

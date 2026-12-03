@@ -1,0 +1,375 @@
+RAHAL — Ride Action Coordinator Foundation
+
+We have completed the Native Ride Controls feasibility audit.
+
+The audit confirmed that before implementing Android notification actions or iOS Live Activity actions, RAHAL needs a shared, screen-independent Ride Action Coordinator.
+
+IMPORTANT:
+
+This task is ONLY for the shared Ride action architecture.
+
+Do NOT implement Android notification buttons yet.
+Do NOT implement iOS Live Activities yet.
+Do NOT implement Dynamic Island yet.
+Do NOT install expo-widgets yet.
+Do NOT modify Android native notification code yet.
+Do NOT modify iOS native code yet.
+
+Do NOT touch:
+
+- Health
+- Maintenance
+- Passport
+- QR
+- Subscription
+- Payments
+- Comprehensive History
+- Motorcycle Photo
+- AI
+- unrelated features
+
+--------------------------------------------------
+1. FIRST — INSPECT CURRENT IMPLEMENTATION
+--------------------------------------------------
+
+Before changing anything, inspect the current Ride implementation again.
+
+Confirm what already exists from the previous Ride Reset and Background Ride work.
+
+Specifically inspect:
+
+- lib/activeRide.ts
+- app/(tabs)/ride.tsx
+- ride journal implementation
+- command outbox
+- current Start logic
+- current Pause logic
+- current Resume logic
+- current Stop logic
+- current Discard logic
+- current Reset logic
+- synchronization logic
+- server Ride command endpoints/actions
+- operation IDs
+- account/motorcycle scoping
+
+Do not create duplicate logic if an existing abstraction can safely be extended.
+
+Report:
+
+### Existing
+### Partial
+### Missing
+### Unsafe
+
+Then proceed with implementation.
+
+--------------------------------------------------
+2. GOAL
+--------------------------------------------------
+
+Create a single authoritative, screen-independent Ride Action Coordinator.
+
+The coordinator must become the common path for:
+
+- Ride screen actions
+- future Android notification actions
+- future iOS Live Activity actions
+- recovery flows where appropriate
+
+The Ride screen should not contain the only implementation of Pause/Resume/Stop behavior.
+
+--------------------------------------------------
+3. REQUIRED ACTIONS
+--------------------------------------------------
+
+The coordinator should support the existing valid Ride actions:
+
+- START
+- PAUSE
+- RESUME
+- STOP
+- DISCARD
+- RESET
+
+Do NOT invent new Ride behavior.
+
+Preserve the existing product semantics.
+
+In particular:
+
+STOP is NOT SAVE.
+
+Discard/Undo/Save behavior must remain governed by the existing Ride rules.
+
+RESET must preserve the previously implemented safety behavior.
+
+--------------------------------------------------
+4. STATE VALIDATION
+--------------------------------------------------
+
+Every action must first re-read or safely obtain the current authoritative scoped Ride state.
+
+An action must be rejected if the current Ride state does not allow that transition.
+
+Examples:
+
+IDLE → PAUSE
+must be rejected.
+
+RIDING → RESUME
+must be rejected.
+
+PAUSED → PAUSE
+must be rejected.
+
+Do not blindly execute an action because a UI surface requested it.
+
+--------------------------------------------------
+5. OPERATION ID / IDEMPOTENCY
+--------------------------------------------------
+
+This is critical.
+
+An accepted Ride intent must have a stable operation identity.
+
+Do not generate a new operation ID every time the same intent is retried.
+
+The system must distinguish:
+
+- new user intent
+- retry of the same intent
+- duplicate callback
+- replay after process recreation
+
+For example:
+
+PAUSE intent
+→ stable operation ID
+→ journal/outbox
+→ retry
+→ same operation identity
+
+Do NOT create:
+
+PAUSE #1
+PAUSE #2
+
+just because the notification callback fired twice or the process restarted.
+
+Use the existing operation-ID architecture where possible.
+
+If the current operation ID implementation is insufficient, extend it minimally.
+
+--------------------------------------------------
+6. DURABLE INTENT
+--------------------------------------------------
+
+The coordinator must safely handle interruption between:
+
+1. accepting the action
+2. updating local state
+3. enqueueing the server command
+4. server acknowledgement
+
+The system must never falsely report success.
+
+If the command is pending:
+
+state it as pending/recoverable.
+
+If server acknowledgement is received:
+
+mark it acknowledged.
+
+If the process dies:
+
+the durable journal/outbox must allow recovery.
+
+Do not rely on React component memory.
+
+--------------------------------------------------
+7. ACCOUNT AND MOTORCYCLE SCOPE
+--------------------------------------------------
+
+Every action must be scoped to:
+
+- authenticated account
+- motorcycle
+
+Never trust a stale global pointer alone.
+
+Before committing an action:
+
+1. Confirm current authenticated account.
+2. Confirm current motorcycle.
+3. Confirm the Ride belongs to that account/motorcycle.
+4. Confirm valid state transition.
+
+A background/native callback must not be able to modify another motorcycle.
+
+--------------------------------------------------
+8. RIDE SCREEN MIGRATION
+--------------------------------------------------
+
+After creating the coordinator, migrate the existing Ride screen controls to use it.
+
+The visible Ride UI should continue to behave exactly as before.
+
+Do NOT redesign the UI.
+
+Do NOT change the wording.
+
+Do NOT change the existing countdown.
+
+Do NOT change discard behavior.
+
+Do NOT change Reset Ride semantics.
+
+The only intended architectural change is that the UI calls the shared coordinator rather than owning unique command logic inside component closures.
+
+--------------------------------------------------
+9. BACKGROUND COMPATIBILITY
+--------------------------------------------------
+
+The existing background GPS system must remain unchanged unless a minimal integration is required.
+
+Do NOT create:
+
+- another GPS task
+- another Ride service
+- another journal
+- another outbox
+- another synchronization pipeline
+
+The coordinator must integrate with the existing systems.
+
+--------------------------------------------------
+10. FUTURE PLATFORM ADAPTER CONTRACT
+--------------------------------------------------
+
+Define a clean interface that future platform adapters can call.
+
+Conceptually:
+
+platformAction
+→ coordinator
+→ journal/outbox
+→ server
+
+The interface should allow future sources such as:
+
+- Android notification
+- iOS Live Activity
+- deep link
+- Ride screen
+
+without duplicating business logic.
+
+Do not implement those platform adapters in this task.
+
+--------------------------------------------------
+11. RESET SAFETY
+--------------------------------------------------
+
+Preserve the previously implemented Reset Ride behavior.
+
+Reset must not:
+
+- delete server history
+- delete journal data
+- erase pending commands
+- falsely resolve pending synchronization
+- create a duplicate Ride
+
+If unresolved work exists, preserve and recover it.
+
+--------------------------------------------------
+12. TESTS
+--------------------------------------------------
+
+Add focused tests for the coordinator.
+
+At minimum:
+
+1. START from IDLE.
+2. PAUSE from RIDING.
+3. RESUME from PAUSED.
+4. STOP from RIDING.
+5. STOP from PAUSED if currently valid.
+6. Invalid transition rejection.
+7. Duplicate PAUSE callback.
+8. Duplicate RESUME callback.
+9. Duplicate STOP callback.
+10. Retry of the same operation ID.
+11. Process interruption before server acknowledgement.
+12. Recovery after process recreation.
+13. Account mismatch rejection.
+14. Motorcycle mismatch rejection.
+15. Reset with no pending work.
+16. Reset with pending work.
+17. Existing Ride Reset tests.
+18. Existing background Ride tests.
+
+Run the complete focused Ride test suite.
+
+Run TypeScript typecheck.
+
+--------------------------------------------------
+13. IMPORTANT — DO NOT OVER-ENGINEER
+--------------------------------------------------
+
+Do not rewrite the entire Ride architecture.
+
+Do not introduce a new state machine if the current state machine is correct.
+
+Do not introduce a new persistence system.
+
+Do not introduce another outbox.
+
+Do not introduce another API layer.
+
+Extend the existing architecture wherever possible.
+
+--------------------------------------------------
+14. REQUIRED FINAL REPORT
+--------------------------------------------------
+
+Return:
+
+### Existing implementation found
+
+### Root architectural problem
+
+### Coordinator design
+
+### Files changed
+
+### Existing files reused
+
+### Ride screen migration
+
+### Idempotency behavior
+
+### Account/motorcycle scoping
+
+### Recovery behavior
+
+### Tests
+Exact number passed/failed.
+
+### TypeScript
+
+### Remaining risks
+
+IMPORTANT:
+
+Do NOT implement Android notification actions.
+
+Do NOT implement iOS Live Activities.
+
+Do NOT install new packages.
+
+Do NOT modify native Android/iOS projects.
+
+STOP after this task.

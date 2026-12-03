@@ -1,0 +1,560 @@
+RAHAL — PHYSICAL DEVICE MAP + CORE UX BUG FIX PASS
+
+We have now completed a real Android physical-device acceptance pass on the new development-maplibre-beta build.
+
+The MapLibre crash is FIXED.
+The map now physically renders on Android.
+
+Do NOT replace MapLibre.
+Do NOT reintroduce Google Navigation into the MapLibre beta profile.
+Do NOT start an EAS build automatically.
+Do NOT reset any data.
+Do NOT work on iOS.
+Do NOT work on subscriptions, pricing, promotion codes, partners, communities, social profiles, or cosmetic features yet.
+
+This pass is ONLY for core functional bugs and production-critical UX problems found on the physical Android device.
+
+==================================================
+P0 — MAP FOUNDATION
+==================================================
+
+1. REMOVE ALL TECHNICAL DEBUG TEXT FROM USER UI
+
+The physical map currently exposes implementation/debug text such as:
+
+"maplibre • raster tiles • © OpenStreetMap contributors • search Nominatim • nearby Overpass • route OSRM • guidance Google Navigation..."
+
+This must NEVER be visible to normal users.
+
+Keep technical diagnostics available only to development/admin diagnostics.
+
+Do not expose provider names in the normal rider UI.
+
+==================================================
+2. REAL LIGHT + DARK MAP STYLES
+==================================================
+
+Implement actual map style switching.
+
+Requirements:
+
+- Light map style
+- Dark map style
+- RAHAL visual identity in both
+- roads, labels, water, land and POIs must remain readable
+- switching theme must actually reload/change the MapLibre style
+- map controls must remain functional after style switching
+- preserve camera position when changing style
+
+Use the existing MapLibre architecture.
+
+Use OpenFreeMap-compatible styles as the initial foundation if appropriate.
+
+Do not fake dark mode by placing a transparent dark overlay over the map.
+
+The map itself must switch style.
+
+Create a provider-neutral style abstraction so we can later use a custom RAHAL style JSON.
+
+Tests:
+- light style loads
+- dark style loads
+- switching light → dark → light
+- no blank map
+- no camera reset
+- no POI layer duplication
+- no memory/listener leak
+
+==================================================
+3. SATELLITE MODE
+==================================================
+
+Current satellite button reports that satellite imagery is unsupported.
+
+For Beta:
+
+If a real satellite provider is not configured and tested, REMOVE/HIDE the satellite button.
+
+Do NOT show a dead button.
+
+Do NOT show "unsupported" to normal users.
+
+Create a provider interface for future satellite imagery so this can be added later without rewriting the map.
+
+==================================================
+4. LIVE TRAFFIC
+==================================================
+
+Current traffic functionality is not actually implemented.
+
+For Beta:
+
+If there is no real traffic provider configured and tested, REMOVE/HIDE the traffic button.
+
+Do NOT display fake traffic.
+Do NOT infer live traffic from OSM.
+Do NOT call static road data "traffic".
+
+Keep a provider-neutral traffic adapter for future integration.
+
+Potential future providers may include TomTom or another licensed traffic source.
+
+==================================================
+5. USER LOCATION
+==================================================
+
+Keep the current location button.
+
+Requirements:
+
+- tapping it centers the camera on the user's actual current position
+- use the existing native location permission flow
+- handle denied permission gracefully
+- handle unavailable location gracefully
+- preserve the user's current zoom where appropriate
+- do not create duplicate location watchers
+- do not interfere with Ride GPS
+
+Add focused tests for the location button state and error states.
+
+==================================================
+6. MAP SEARCH
+==================================================
+
+The search field at the top must become a real functional map search.
+
+It should support:
+
+- city
+- address
+- landmark
+- POI name
+- fuel station
+- workshop
+- dealer
+- cafe
+- destination
+
+Search must return structured results.
+
+When the user selects a result:
+
+- move/fly camera to the result
+- show the selected place
+- preserve the map state
+- provide a useful result card
+
+Use the existing provider-neutral geocoding/search architecture.
+
+Do not expose provider names in UI.
+
+REMOVE the microphone button from map search for Beta.
+
+Voice search is not required for this release.
+
+==================================================
+7. NEARBY SERVICES / POI SEARCH
+==================================================
+
+This is a CORE BUG.
+
+Current behavior is poor:
+- fuel results are often several kilometers away
+- results appear biased toward famous chains
+- local stations are missing
+- some categories return no results
+
+Fix the actual server query.
+
+Nearby search MUST be based on the user's actual coordinates.
+
+The server contract should include:
+
+latitude
+longitude
+category
+radius
+
+Return:
+
+id
+name
+category
+latitude
+longitude
+address
+distanceMeters
+source
+optional brand
+
+Sort server-side by distanceMeters ascending.
+
+Initial radius strategy:
+
+- search 3 km
+- if fewer than the minimum useful results, expand to 5 km
+- if still insufficient, expand to 10 km
+- never silently jump directly to a city-wide search
+
+Do not prefer Shell, BP, Petrol Ofisi, Opet, etc.
+
+Use all available valid OSM/POI results.
+
+Fuel category should query fuel stations generically, not specific brands.
+
+Use Overpass around-coordinate queries or the existing server-side POI provider abstraction.
+
+Cache results carefully to avoid unnecessary repeated requests.
+
+Add tests for:
+- 500 m station
+- 2 km station
+- 8 km station
+- mixed brands
+- empty result
+- location denied
+- stale coordinates
+
+==================================================
+8. SERVICE CATEGORIES
+==================================================
+
+Fix the following categories:
+
+Fuel
+Maintenance
+Dealers
+Wash
+Cafes
+Rest Areas
+
+Each category must have a real server-side mapping.
+
+Do not hardcode a short list of famous businesses.
+
+If a category has no verified result in a geographic area, show:
+
+"لا توجد نتائج موثوقة قريبة حاليًا."
+
+Do not fabricate businesses.
+
+Do not return unrelated businesses.
+
+==================================================
+9. GOLDEN ROADS
+==================================================
+
+Current Beta UI exposes filters/input fields that are not useful when no Golden Roads are published.
+
+Change behavior.
+
+If there are no published Golden Roads:
+
+Show a clean empty state:
+
+"لا توجد طرق ذهبية منشورة في هذه المنطقة حاليًا."
+
+Optional secondary text:
+
+"نعمل على إضافة طرق موثقة قريبًا."
+
+Do NOT show unexplained input fields.
+
+Do NOT show "إيقاف الطرق الذهبية" as the primary state when the user has not enabled a meaningful filter mode.
+
+Preserve the admin/research workflow separately.
+
+Do not invent roads.
+
+==================================================
+10. RIDER GATHERINGS
+==================================================
+
+The Rider Gatherings button currently appears interactive but does nothing.
+
+For Beta:
+
+Either implement the existing feature completely if its backend already exists,
+
+OR hide it behind a clear "قريبًا" state.
+
+Do not leave a dead button.
+
+Do not create fake data.
+
+==================================================
+11. KEYBOARD / SEARCH INPUT UX
+==================================================
+
+Any map search/filter input must:
+
+- move above the keyboard
+- remain visible while typing
+- scroll appropriately
+- support Android keyboard insets
+- restore layout after keyboard closes
+
+Do not allow the keyboard to cover the active field or action buttons.
+
+==================================================
+P0 — RIDE FLOW
+==================================================
+
+12. START NEW RIDE AFTER SAVING/ENDING
+
+Physical test found that after finishing a Ride, the flow does not provide a clean "start another ride" reset.
+
+Fix the UI flow without changing the existing server Ride state machine.
+
+After Save Ride:
+
+show:
+- ride summary
+- Save confirmation
+- Share option if available
+- "ابدأ رحلة جديدة"
+
+After Discard:
+- show discarded state
+- allow returning to Ride idle state
+- preserve existing 10-second Undo behavior
+
+Do not create duplicate Ride IDs.
+
+Do not alter official mileage semantics.
+
+==================================================
+P1 — AI RESPONSE LATENCY
+==================================================
+
+13. MEASURE BEFORE OPTIMIZING
+
+Physical testing showed approximately 3–5 seconds before AI responses appear.
+
+Do NOT blindly change the model or reduce context.
+
+Add timing instrumentation around:
+
+request_start
+context_load_start
+context_loaded
+provider_start
+first_token
+response_complete
+
+Determine where latency is occurring.
+
+If the provider supports streaming and the existing architecture can safely support it, prepare a streaming path.
+
+Do not weaken grounding, citations, safety, or motorcycle context to make the response faster.
+
+AI must remain server-authoritative.
+
+==================================================
+P1 — MOTORCYCLE PHOTO
+==================================================
+
+14. MOTORCYCLE PHOTO UPLOAD IS STILL FAILING IN PHYSICAL TEST
+
+Treat this as a real bug.
+
+Do not simply change UI wording.
+
+Trace the entire flow:
+
+picker
+→ image URI
+→ MIME/content type
+→ upload initialization
+→ binary upload
+→ storage completion
+→ attachment
+→ motorcycle revision
+→ image resolver
+→ UI refresh
+
+Identify the exact failing stage.
+
+Add logging only in development/admin diagnostics.
+
+Preserve:
+- owner-only access
+- revision/CAS protection
+- storage authorization
+- fallback resolver
+
+Do not break the previously working photo replacement/removal behavior.
+
+==================================================
+P1 — QR / PASSPORT UI
+==================================================
+
+15. QR PRESENTATION
+
+The current QR UI is visually poor.
+
+Do not redesign the cryptographic/share mechanism.
+
+Improve only presentation:
+
+- centered QR
+- proper quiet zone
+- no text overlapping QR
+- no gray text inside QR area
+- RAHAL branding around QR, not inside the encoded area
+- large readable QR
+- clear "نسخ الرابط"
+- clear "مشاركة"
+- buttons large enough for touch
+- short readable URL presentation
+- no giant raw URL block
+
+The actual QR content and security must remain unchanged.
+
+The final public Passport web experience will eventually be the primary presentation layer.
+
+==================================================
+P1 — SERVICE LOCATION / GARAGE UI
+==================================================
+
+16. CLEAN UP SERVICE LOCATION AND GARAGE ACCESS UI
+
+Improve hierarchy and spacing.
+
+Do not change business logic.
+
+Make labels and values obvious.
+
+Ensure Arabic RTL layout is correct.
+
+No clipped text.
+No overlapping controls.
+No unexplained icons.
+
+==================================================
+ARCHITECTURE RULES
+==================================================
+
+Keep the map architecture provider-neutral:
+
+Renderer
+→ MapLibre
+
+Base map
+→ OpenFreeMap / OSM-compatible provider
+
+Search
+→ provider-neutral geocoding adapter
+
+POI
+→ RAHAL server API
+
+Routing
+→ existing routing adapter / Valhalla-compatible architecture
+
+Traffic
+→ separate provider adapter
+
+Satellite
+→ separate provider adapter
+
+Golden Roads
+→ RAHAL-owned verified data
+
+Rider Spots
+→ separate RAHAL-owned data
+
+User location
+→ native GPS / MapLibre location support
+
+Do not couple these systems together.
+
+==================================================
+IMPORTANT PRODUCT RULE
+==================================================
+
+A button that does not work is worse than a missing feature.
+
+For Beta:
+
+Working feature → show it.
+
+Incomplete feature → hide it or clearly label it "قريبًا".
+
+Never show fake data.
+
+Never show provider/debug information to normal users.
+
+Never claim live traffic without a live traffic source.
+
+Never invent nearby businesses.
+
+Never invent Golden Roads.
+
+==================================================
+DO NOT TOUCH
+==================================================
+
+Do not change:
+
+- permanent Motorcycle Identity
+- ownership transfer
+- Passport security
+- verified history
+- Health Score logic
+- maintenance engine
+- Ride server state machine
+- AI credit accounting
+- auth architecture
+- Google-default native profile
+- MapLibre beta native isolation
+- production security boundaries
+- payment architecture
+
+==================================================
+VALIDATION
+==================================================
+
+Before reporting completion:
+
+1. Run frozen install.
+2. Run mobile typecheck.
+3. Run focused map tests.
+4. Run POI/search tests.
+5. Run Ride UI/state tests.
+6. Run photo upload tests.
+7. Run QR/Passport tests.
+8. Run clean Android prebuild.
+9. Verify Google Navigation remains absent from MapLibre beta.
+10. Verify Google Navigation remains present in Google-default.
+11. Verify no debug map text appears in normal production UI.
+12. Verify no fake traffic/satellite behavior.
+13. Verify all hidden/unavailable features are correctly gated.
+14. Do NOT start EAS automatically.
+
+Report:
+
+- exact root cause for each bug
+- files changed
+- tests added
+- tests passed
+- tests failed
+- anything that still requires physical-device validation
+
+Do not claim the map is production-ready until the next physical-device test confirms:
+
+- Light style
+- Dark style
+- user location
+- search
+- nearby POIs
+- fuel
+- maintenance
+- dealers
+- wash
+- cafes
+- Golden Roads empty state
+- no dead buttons
+- keyboard behavior
+- route preview
+- no crash

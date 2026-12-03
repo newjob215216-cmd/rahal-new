@@ -1,0 +1,38 @@
+/**
+ * Public Ride Trash API. Storage operations share the active journal's
+ * serialization and persistence guarantees.
+ */
+export {
+  adoptConfirmedSavedRide,
+  acknowledgeSavedRideTrashDelete,
+  acknowledgeSavedRideTrashRestore,
+  acknowledgeRideTrashRestore,
+  cleanupExpiredLocalSavedRides,
+  listAccountSavedRideDeletionTombstones,
+  listLocalRideTrash,
+  listLocalSavedRides,
+  listLocalSavedRideTombstones,
+  listRideTrash,
+  listSavedRideDeletionTombstones,
+  markRideTrashServerDiscarded,
+  moveExpiredDiscardToTrash,
+  recoverLocalSavedRideCommands,
+  restoreLocalSavedRide,
+  readLocalSavedRide,
+  restoreRideFromTrash,
+  retireTrashedRideUndo,
+  RIDE_TRASH_RETENTION_MS,
+  RIDE_TRASH_REPLAY_GRACE_MS,
+  RIDE_SAVED_TOMBSTONE_PREFIX,
+  rideTrashKey,
+  rideSavedTombstoneKey,
+  sweepExpiredLocalSavedRides,
+  trashLocalSavedRide,
+  type LocalRideTrashEntry,
+  type PendingSavedRide,
+  type RideTrashEntry,
+  type SavedRideLocalState,
+  type SavedRideSyncStatus,
+  type SavedRideTrashEntry,
+  type SavedRideDeletionTombstone,
+} from './activeRide.ts';

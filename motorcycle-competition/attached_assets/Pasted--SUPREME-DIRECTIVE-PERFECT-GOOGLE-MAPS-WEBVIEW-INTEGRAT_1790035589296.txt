@@ -1,0 +1,52 @@
+# SUPREME DIRECTIVE: PERFECT GOOGLE MAPS WEBVIEW INTEGRATION
+
+### 🛑 CURRENT BUGS TO FIX IMMEDIATELY
+1. **Places API Failure (Empty Gas Stations):** The WebView is not receiving or using the user's live GPS coordinates correctly. When the user (currently in Izmir) clicks "Fuel", the map zooms out or fails because the center coordinates are out of sync.
+2. **Missing Golden Roads Geometry:** The user wants exact road-snapping lines (like Google Maps does in blue) but in Gold (`#FFD700`).
+3. **Missing Traffic & Routing:** Traffic layer is missing, and turn-by-turn/route preview logic is incomplete.
+
+### 🏗️ MANDATORY IMPLEMENTATION INSIDE `WebView` HTML/JS
+
+#### 1. INJECT LIVE GPS & FIX PLACES SEARCH
+- The React Native layer MUST pass the exact current device location (lat/lng) to the WebView via `postMessage` on load.
+- Inside the WebView, the `PlacesService` MUST use this exact location for `nearbySearch`.
+- **Add Error Handling:** If `placesService` returns `ZERO_RESULTS` or fails, console log the exact status (e.g., `REQUEST_DENIED` - likely an API key restriction issue) and send it back to React Native.
+
+#### 2. THE SAUDI "GOLDEN STREETS" DATABASE & RENDERER
+Create a comprehensive database of cruising streets. When the "Biker Hotspots" button is clicked, loop through this array and use `DirectionsService` to render the routes exactly along the road.
+
+```javascript
+const GOLDEN_STREETS_DB = [
+  // Riyadh
+  { origin: { lat: 24.8250, lng: 46.6150 }, destination: { lat: 24.8180, lng: 46.6450 }, name: "طريق أنس بن مالك" },
+  { origin: { lat: 24.7010, lng: 46.7050 }, destination: { lat: 24.6980, lng: 46.6850 }, name: "شارع التحلية" },
+  { origin: { lat: 24.8234, lng: 46.6024 }, destination: { lat: 24.8431, lng: 46.5912 }, name: "طريق تركي الأول" },
+  // Khobar & Dammam
+  { origin: { lat: 26.3000, lng: 50.2000 }, destination: { lat: 26.2700, lng: 50.2150 }, name: "طريق الأمير تركي" },
+  { origin: { lat: 26.3400, lng: 50.2100 }, destination: { lat: 26.3100, lng: 50.2200 }, name: "كورنيش الدمام" },
+  // Jeddah
+  { origin: { lat: 21.6200, lng: 39.1000 }, destination: { lat: 21.5800, lng: 39.1100 }, name: "الكورنيش الشمالي" },
+  { origin: { lat: 21.5500, lng: 39.1500 }, destination: { lat: 21.5200, lng: 39.1700 }, name: "طريق الملك عبدالعزيز" },
+  // Taif & Abha (Mountain Roads)
+  { origin: { lat: 21.3500, lng: 40.2800 }, destination: { lat: 21.3200, lng: 40.2500 }, name: "طريق الهدا" },
+  { origin: { lat: 18.2100, lng: 42.5000 }, destination: { lat: 18.1800, lng: 42.4800 }, name: "طريق السودة" }
+];
+
+function drawGoldenStreets() {
+  GOLDEN_STREETS_DB.forEach(street => {
+    directionsService.route({
+      origin: street.origin,
+      destination: street.destination,
+      travelMode: 'DRIVING'
+    }, (response, status) => {
+      if (status === 'OK') {
+        new google.maps.DirectionsRenderer({
+          map: map,
+          directions: response,
+          suppressMarkers: true,
+          polylineOptions: { strokeColor: '#FFD700', strokeOpacity: 0.8, strokeWeight: 6, zIndex: 100 }
+        });
+      }
+    });
+  });
+}

@@ -1,0 +1,171 @@
+RAHAL — FINAL CLEANUP OF THE 4 REMAINING FOCUSED TEST FAILURES
+
+We are now at the final cleanup stage after the fixture repairs.
+
+Current focused status:
+- Phase 6: 6 passed, 1 failed
+- Phase 9: 14 passed, 2 failed
+- Phase 11: 13 passed
+- Phase 16: 18 passed, 1 failed
+- Motorcycle Knowledge: 29 passed
+- Phase 7: 12 passed
+- Phase 12: 13 passed
+- Phase 1 evidence-constraint case: 1 passed
+- TypeScript checks: passed
+- API build: passed
+- git diff --check: passed
+
+There are exactly 4 remaining focused failures that need to be resolved and verified.
+
+IMPORTANT RULES
+
+1. Do NOT weaken assertions just to make tests pass.
+2. Do NOT change production behavior unless you prove that one of these failures is caused by an actual production defect.
+3. Do NOT modify database constraints, migrations, limiter settings, sync protection, authentication boundaries, privacy boundaries, or protected system contracts without explicit evidence that the production implementation is wrong.
+4. Do NOT start Phase 3.
+5. Do NOT refactor unrelated code.
+6. Keep all changes minimal, local, and directly justified by the failing test.
+7. If a failure is caused by test setup or a stale test contract, correct the test only.
+8. If a real production defect is found, stop and explain exactly why before making a broader production change.
+9. Do not create temporary diagnostics and leave them behind.
+10. Finish with a clean verification report showing exactly what changed.
+
+THE 4 FAILURES TO RESOLVE
+
+A. PHASE 6 — PROVIDER TIMEOUT ASSERTION
+
+Current failure:
+- The test expects provider-timeout behavior with HTTP 504.
+- The current implementation safely returns general guidance instead.
+
+Investigate the actual intended contract and determine whether:
+- the test fixture/provider simulation is incorrect or non-deterministic,
+- the provider-timeout path is not actually being triggered,
+- or production behavior is genuinely violating an established contract.
+
+Do NOT simply change 504 to another status code to make the test pass.
+
+The test must deterministically exercise the intended provider-timeout path if that path is part of the established contract.
+
+Preserve the existing AI safety behavior and fallback behavior.
+Do not weaken grounding, evidence, provider isolation, or error handling.
+
+B. PHASE 9 — 0 KM MAINTENANCE FACTOR ASSERTION
+
+Current failure:
+- The 0-km maintenance-factor assertion is failing.
+
+Trace the exact deterministic Health Score / maintenance logic and the fixture state that produces the result.
+
+Determine whether:
+- the fixture is missing a required maintenance/evidence/input state,
+- the assertion reflects an old contract,
+- or the production deterministic calculation is actually incorrect.
+
+Do not modify the Health Score algorithm merely to satisfy the fixture.
+
+The Health Score remains deterministic and server-authoritative.
+AI must not influence the score calculation.
+
+C. PHASE 9 — SNAPSHOT TEST USING REJECTED PROFILE MILEAGE PATCH
+
+Current failure:
+- The snapshot test still attempts to mutate mileage through the protected profile PATCH path.
+- That endpoint intentionally rejects this behavior.
+
+Replace the stale test setup with the existing authoritative mileage path already used elsewhere in the system, such as finalized ride/mileage flow.
+
+Then verify:
+- mileage changes correctly,
+- revision/state updates correctly,
+- the snapshot behavior remains meaningful,
+- no protected contract is weakened.
+
+Do not reopen direct client mileage mutation.
+
+D. PHASE 16 — /sync/pull STORAGE-UNAVAILABLE FAILURE
+
+Previous investigation showed:
+- rate limiter admitted the request,
+- response was 503 {"error":"Storage unavailable"},
+- no Retry-After,
+- database read-only probe worked,
+- disposable fixture did not contain the required rahal_users row for phase16-owner,
+- sync route attempts to create owner state under the rahal_users foreign key.
+
+Now fully verify this diagnosis.
+
+Check the Phase 16 fixture/setup lifecycle and determine whether phase16-owner is expected to be provisioned before /sync/pull.
+
+If the missing rahal_users row is the cause:
+- fix the test fixture/setup only,
+- do not change sync production behavior,
+- do not bypass foreign keys,
+- do not make sync auto-create invalid owner state,
+- do not change storage error handling just to make the test green.
+
+If the issue is not fixture-related, identify the actual production-level cause before making any change.
+
+RAHAL ARCHITECTURAL PRINCIPLE
+
+While doing this cleanup, preserve this permanent product principle:
+
+“Other apps know the rider.
+RAHAL knows the motorcycle.”
+
+RAHAL is not fundamentally built around a temporary user session.
+The motorcycle is the durable object.
+
+The Motorcycle Identity architecture must remain authoritative and protected:
+- permanent Motorcycle ID
+- immutable motorcycle identity
+- identity persists through ownership transfer
+- ownership credentials remain separate from public identifiers
+- history belongs to the motorcycle
+- maintenance belongs to the motorcycle
+- evidence belongs to the motorcycle history
+- Passport belongs to the motorcycle
+- QR/public sharing belongs to the motorcycle
+- workshop verification belongs to motorcycle history
+- ownership transfer changes the owner, not the motorcycle identity
+
+Do not introduce any shortcut that weakens this model.
+
+VERIFICATION REQUIRED AFTER FIXES
+
+Run at minimum:
+
+1. Phase 6
+2. Phase 9
+3. Phase 11
+4. Phase 16
+5. Motorcycle Knowledge
+6. Phase 7
+7. Phase 12
+8. Phase 1 evidence-constraint case
+9. TypeScript checks
+10. API build
+11. git diff --check
+
+Then run the relevant broader regression needed to confirm that these fixes did not break nearby protected contracts.
+
+FINAL REPORT MUST INCLUDE
+
+- Exact files changed
+- Exact reason for each change
+- Which failures were test setup issues
+- Which failures were stale test contracts
+- Whether any production behavior changed
+- Final pass/fail counts
+- Any remaining failures
+- Whether Phase 3 remains untouched
+
+Do not start any new feature work after this verification.
+
+The goal is not “make all tests green at any cost.”
+
+The goal is:
+correct tests,
+correct contracts,
+correct production behavior,
+and a clean baseline we can trust before moving forward.

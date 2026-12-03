@@ -1,0 +1,44 @@
+# RAHAL — STRICT OFFICIAL EXPO-AV STANDARD PATTERN IMPLEMENTATION
+
+### ⚠️ CRITICAL ARCHITECTURAL DIRECTIVE
+- **Use Standard Expo Documentation Pattern:** Completely remove any custom recording abstractions or non-standard wrappers. Re-implement the voice recording strictly following the official, battle-tested Expo `expo-av` physical device guidelines.
+
+---
+
+### REQUIRED IMPLEMENTATION (STRICT EXPO-AV LIFECYCLE):
+
+1. **PERMISSIONS & AUDIO MODE INITIALIZATION:**
+   - Request audio permissions cleanly: `await Audio.requestPermissionsAsync()`.
+   - Before starting any recording, ALWAYS configure the iOS & Android audio session explicitly:
+     ```ts
+     await Audio.setAudioModeAsync({
+       allowsRecordingIOS: true,
+       playsInSilentModeIOS: true,
+       staysActiveInBackground: false,
+       shouldDuckAndroid: true,
+     });
+     ```
+
+2. **STANDARD RECORDING CREATION & STOPPING:**
+   - Prepare and start recording using standard Expo presets:
+     `const { recording } = await Audio.Recording.createAsync(Audio.RecordingOptionsPresets.HIGH_QUALITY);`
+   - On stop, safely call `await recording.stopAndUnloadAsync()` and reset the audio mode (`allowsRecordingIOS: false`).
+   - Retrieve the file URI using `recording.getURI()`.
+
+3. **PHYSICAL DEVICE FORM-DATA UPLOAD:**
+   - Ensure the recorded file URI is validated before sending.
+   - Attach file to `FormData`:
+     ```ts
+     const formData = new FormData();
+     formData.append('audio', {
+       uri: Platform.OS === 'android' ? recordingUri : recordingUri.replace('file://', ''),
+       name: 'voice.m4a',
+       type: 'audio/m4a',
+     } as any);
+     ```
+   - POST directly to the active API endpoint (`/api/ai/media/transcribe`).
+
+4. **DETAILED DEV DIAGNOSTICS:**
+   - If any exception is thrown in dev mode, log `console.error('VOICE_RECORDING_ERROR:', error)` with full stack traces so physical device errors are immediately visible in Metro logs.
+
+Verify mobile TypeScript passes cleanly with zero errors.

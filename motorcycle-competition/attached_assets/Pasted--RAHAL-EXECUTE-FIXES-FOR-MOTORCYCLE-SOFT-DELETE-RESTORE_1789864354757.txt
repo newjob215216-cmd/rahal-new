@@ -1,0 +1,27 @@
+# RAHAL — EXECUTE FIXES FOR MOTORCYCLE SOFT-DELETE, RESTORE CAPACITY CHECK & TRASH RETENTION
+
+Based on the completed read-only audit, execute the necessary fixes to resolve the Delete button failure, enforce Garage capacity on restore, and align the Trash Bin lifecycle.
+
+Execution Directives:
+
+1. Fix Silent Failure in Garage Deletion (GarageContext.tsx & UI):
+   - In `artifacts/rahal/context/GarageContext.tsx` (`deleteMotorcycle`), eliminate the silent return behavior. Return explicit error states or handle sync identity cleanly so operations never silently skip API calls.
+   - Improve error handling in `artifacts/rahal/app/bike/[id].tsx` to display distinct error alerts for `409 REVISION_CONFLICT`, locked bikes, or network failures. On revision conflicts, automatically refresh local motorcycle state.
+
+2. Enforce Garage Capacity Check on Restoration (Backend):
+   - In `artifacts/api-server/src/routes/garage.ts` (`POST /api/motorcycles/:motorcycleId/restore`), enforce garage capacity checks (`assertGarageCapacity` or equivalent slot check) within the transaction before restoring a motorcycle.
+   - If the user's active garage is full / has no available slots, reject the restoration with HTTP 409 `GARAGE_CAPACITY_EXCEEDED` and a clear error message in English, Arabic, and Turkish.
+
+3. Background Expiry Cleanup (Auto-Purge):
+   - Ensure `purgeExpiredDeletedMotorcycles()` runs reliably on server startup or via a periodic background cleanup task, in addition to the opportunistic check on the Recently Deleted endpoint.
+
+4. OpenAPI Specification Alignment:
+   - Add missing endpoints (`GET /motorcycles/recently-deleted`, `POST /motorcycles/{id}/restore`, `DELETE /motorcycles/{id}/permanent`) to `lib/api-spec/openapi.yaml`.
+   - Regenerate the client and refactor `artifacts/rahal/app/recently-deleted.tsx` to use typed operations.
+
+5. Verification:
+   - Test deleting a motorcycle: confirm it disappears immediately from Garage and appears in Recently Deleted.
+   - Test restoring a motorcycle with an open slot (should succeed) vs when Garage capacity is full (should fail with capacity alert).
+   - Confirm TypeScript checks pass across workspaces.
+
+Execute these updates and report back with test results once complete.

@@ -1,0 +1,149 @@
+# RAHAL — Ride Reset / Recovery Hardening
+
+## Objective
+
+Fix the current Ride screen failure state where the ride UI can become stuck and the user loses the normal controls such as Start Ride / Start Again.
+
+We need a safe, deterministic recovery mechanism without redesigning the Ride feature or changing unrelated systems.
+
+## Important constraints
+
+1. Do NOT redesign the Ride screen.
+2. Do NOT modify the Health Score.
+3. Do NOT modify Passport, QR, Maintenance, Subscription, AI, or unrelated systems.
+4. Do NOT delete existing ride history.
+5. Do NOT silently discard server-side ride records.
+6. Preserve the existing 10-second cancel behavior.
+7. Preserve the existing 7-day discarded-ride retention behavior if already implemented.
+8. Preserve the existing "Start Ride Again" functionality.
+9. The new recovery control is only a UI/state recovery mechanism.
+10. Do not rewrite the entire Ride state system unless the existing implementation is proven to be the root cause.
+
+## Required behavior
+
+Add a small safety control below the current Ride Status area:
+
+**إعادة الضبط / Reset Ride**
+
+The exact displayed language must follow the app's existing localization system for Arabic, English, and Turkish.
+
+When the Ride screen enters an unrecoverable/stuck UI state, the Reset Ride control must remain available.
+
+When the user presses Reset Ride:
+
+1. Show a confirmation.
+2. Explain that this resets the current Ride screen/state.
+3. It must NOT delete saved Ride History.
+4. It must NOT delete the motorcycle.
+5. It must NOT modify Health.
+6. It must safely clear/reset only the current local Ride UI/state that is preventing the normal controls from appearing.
+7. After reset, the screen must return to the normal idle state.
+8. The user must be able to see and use **Start Ride** again.
+
+## State-machine requirement
+
+First inspect the current Ride state implementation.
+
+Identify the actual states used by the existing code, including any equivalents of:
+
+* idle
+* starting
+* active
+* paused
+* stopping
+* discard pending
+* discarded
+* completed
+* recovery
+* error
+
+Do NOT invent duplicate state systems if one already exists.
+
+If an existing state machine exists, extend/harden it rather than replacing it.
+
+## Failure handling
+
+If a server synchronization request fails or remains unresolved:
+
+* The UI must not become permanently stuck.
+* The user must still have a recovery path.
+* The app must distinguish between:
+
+  * local UI recovery
+  * server synchronization failure
+  * successfully completed ride
+  * intentionally discarded ride
+
+Do not falsely tell the user that the server operation succeeded if it did not.
+
+## Server integrity
+
+Inspect how the current Ride event is persisted.
+
+The Reset action must not corrupt the server-side ride history.
+
+If a ride was already created on the server, preserve it according to the existing audit/history rules.
+
+If the current ride has an unresolved synchronization state, preserve enough information for safe recovery and do not create duplicate rides when the user retries.
+
+## Testing required
+
+Test at minimum:
+
+1. Open Ride screen.
+2. Start Ride.
+3. Stop/Pause according to the existing flow.
+4. Trigger the existing discard/cancel flow.
+5. Allow the existing countdown to behave normally.
+6. Test the failure/stuck state that currently causes the missing controls.
+7. Confirm Reset Ride appears.
+8. Press Reset Ride.
+9. Confirm the screen returns to normal idle state.
+10. Confirm Start Ride is visible again.
+11. Confirm existing Ride History is unchanged.
+12. Confirm the motorcycle's mileage is not corrupted.
+13. Confirm Health Score is unchanged.
+14. Confirm no duplicate ride is created.
+15. Test Arabic, English, and Turkish labels.
+
+## Required report
+
+Before making changes, inspect and identify:
+
+* exact Ride screen/component
+* current Ride state implementation
+* current persistence/sync logic
+* exact root cause of the stuck state
+* why the normal recovery controls disappear
+
+Then implement the smallest safe fix.
+
+At the end report:
+
+### Diagnosis
+
+What caused the stuck state?
+
+### Files changed
+
+List every changed file.
+
+### What changed
+
+Short technical explanation.
+
+### Tests
+
+List tests executed and their results.
+
+### Remaining risks
+
+Anything that could not be verified.
+
+## STOP CONDITION
+
+After completing this scoped task, STOP.
+
+Do not modify Maintenance, Passport, Health, History, Photo Upload, QR, Subscription, AI, or any unrelated feature.
+
+Do not proceed to another task automatically.

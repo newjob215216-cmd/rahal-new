@@ -1,0 +1,66 @@
+We now have the exact EAS Gradle failure.
+
+The previous core library desugaring fix is correctly applied to the Android :app module, but the dependency flavor is wrong.
+
+EAS fails at:
+
+:app:checkDebugAarMetadata
+
+with:
+
+Dependency 'com.google.android.libraries.navigation:navigation:7.6.1' requires desugar_jdk_libs flavor to be at least desugar_jdk_libs_nio for :app, which is currently desugar_jdk_libs.
+
+Google Navigation SDK documentation requires the NIO desugaring artifact.
+
+Please make the smallest possible fix.
+
+1. Inspect the existing persistent Expo config plugin:
+   artifacts/rahal/plugins/withAndroidCoreLibraryDesugaring.js
+
+2. Keep core library desugaring enabled for :app.
+
+3. Replace ONLY the desugaring dependency:
+
+   FROM:
+   com.android.tools:desugar_jdk_libs:2.0.4
+
+   TO:
+   com.android.tools:desugar_jdk_libs_nio:2.0.4
+
+4. Do not remove or disable:
+   - Google Navigation SDK
+   - MapLibre
+   - development-maplibre-beta
+   - the profile-specific Expo config plugin
+   - native guidance architecture
+   - any existing Google-default configuration
+
+5. Do not downgrade unrelated dependencies.
+
+6. Do not modify package.json or pnpm-lock.yaml unless absolutely required by the dependency change.
+
+7. Regenerate a CLEAN Android prebuild for development-maplibre-beta and verify that android/app/build.gradle contains exactly:
+
+   coreLibraryDesugaringEnabled true
+
+   and:
+
+   coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs_nio:2.0.4'
+
+8. Verify the old dependency:
+   com.android.tools:desugar_jdk_libs:2.0.4
+   is no longer used by the app module.
+
+9. Run the relevant tests and frozen pnpm install validation.
+
+10. If local Gradle cannot run because Java is unavailable, do not treat that as a code failure. Clearly report it as an environment limitation.
+
+11. Do NOT start another EAS build yet.
+
+Report:
+- exact files changed
+- exact old/new dependency
+- generated Gradle verification
+- tests passed/failed
+- whether package.json or pnpm-lock.yaml changed
+- whether the project is ready for another EAS development-maplibre-beta build

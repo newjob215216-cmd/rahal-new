@@ -1,0 +1,33 @@
+# RAHAL — PURGE FORM-DATA FILE UPLOADS & IMPLEMENT BASE64 VOICE PAYLOAD
+
+### ⚠️ CRITICAL ARCHITECTURAL DIRECTIVE (PURGE & REPLACE)
+- **Purge Old Form-Data Upload Logic:** Completely remove the legacy `FormData` multipart audio uploading and file-path (`file://`) streaming logic inside `useVoiceTranscription`. Physical Android and iOS security sandboxes block native `FormData` file-reading in Expo Go.
+- **Implement Base64 Solution:** Replace file-path uploading with direct Base64 memory streaming using `expo-file-system`.
+- **Backend Preservation:** Keep all auth, credit deductions, and database operations untouched. Update only the audio payload handling in the transcribe endpoint.
+
+---
+
+### REQUIRED IMPLEMENTATION:
+
+1. **BACKEND UPDATES (`POST /api/ai/media/transcribe`):**
+   - Update the endpoint to handle a JSON request containing `{ audioBase64: string, mimeType?: string }` alongside existing file uploads.
+   - If `audioBase64` is received:
+     - Convert it directly to a NodeJS Buffer: `Buffer.from(audioBase64, 'base64')`.
+     - Pass the Buffer/File stream directly to OpenAI Whisper.
+   - Keep all credit logic, rate limiting, and response formats identical.
+
+2. **MOBILE CLIENT REPLACEMENTS (`useVoiceTranscription`):**
+   - Purge all `FormData` creation and `file://` URI manipulation.
+   - After stopping the recording, read the recorded file into Base64 using `expo-file-system`:
+     ```ts
+     import * as FileSystem from 'expo-file-system';
+     const audioBase64 = await FileSystem.readAsStringAsync(recordingUri, {
+       encoding: FileSystem.EncodingType.Base64,
+     });
+     ```
+   - Send `audioBase64` via standard JSON `POST` to `/api/ai/media/transcribe`.
+   - On success (HTTP 200), populate the transcript into the composer input and reset state cleanly to `idle`.
+   - If an error occurs, catch it cleanly, notify via localized alert, and set state to `idle`.
+
+3. **VERIFY:**
+   - Run mobile TypeScript checks and confirm zero compilation errors.

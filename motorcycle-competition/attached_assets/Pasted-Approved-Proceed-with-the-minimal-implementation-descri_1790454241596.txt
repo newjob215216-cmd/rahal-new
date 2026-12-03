@@ -1,0 +1,202 @@
+Approved. Proceed with the minimal implementation described in your audit.
+
+The goal is to allow a new Ride to start while an older completed Ride is safely stored locally and waiting for server synchronization.
+
+Keep the design simple and preserve the existing architecture.
+
+==================================================
+IMPLEMENTATION SCOPE
+==================================================
+
+1. Keep exactly ONE live Ride journal per account + motorcycle.
+
+2. Add a lightweight per-Ride recovery/archive record for completed Rides that:
+   - have a stable clientRideId
+   - are locally saved
+   - are waiting for server confirmation
+
+3. On Save:
+   - finalize the current Ride
+   - durably hand it off to the per-Ride recovery record
+   - preserve its full route and Ride identity
+   - keep its existing pending SAVE command
+   - only then release the live stopped journal
+   - allow a new Ride to start
+
+4. The handoff must be crash-safe.
+
+If the app crashes between:
+   a) creating the recovery record
+   b) releasing the stopped journal
+
+the system must recover the SAME Ride, not create a duplicate and not lose it.
+
+5. Start eligibility must distinguish:
+
+BLOCK:
+- active/live Ride
+- unresolved stopped Ride that has NOT been safely archived
+
+ALLOW:
+- older completed Rides that have been safely archived and are only waiting for sync
+
+6. A new Ride must never overwrite or delete an older archived pending Ride.
+
+7. Reconciliation must use clientRideId.
+
+A successful server confirmation for Ride A must only remove Ride A's recovery record.
+
+It must never clear:
+- the current live Ride
+- another pending Ride
+- another motorcycle's Ride
+
+==================================================
+IMPORTANT GPS SAFETY
+==================================================
+
+Before considering this complete, address the stale background callback risk identified in the audit.
+
+A late GPS callback from the previous Ride must not become the first GPS point of the new Ride.
+
+Use the smallest safe guard possible.
+
+Prefer an existing scoped journal / lifecycle mechanism if it can safely provide an epoch or Ride boundary.
+
+If a small timestamp/epoch admission guard is required, add it without changing:
+- GPS sampling strategy
+- distance algorithm
+- Android foreground service
+- background task architecture
+- map tracking
+
+The rule should be:
+
+Old Ride GPS callback
+→ must be rejected
+
+New Ride GPS callback
+→ accepted normally
+
+==================================================
+OUTBOX
+==================================================
+
+Keep the existing outbox.
+
+Do NOT build a new parallel synchronization architecture.
+
+It is acceptable for the current FIFO outbox to keep later server commands behind an older failed command for this implementation, as long as:
+
+- local Ride data remains safe
+- pending state is visible/recoverable
+- retries continue
+- no data is lost
+- no duplicate Ride is created
+
+Do not silently skip a failed command just to unblock later commands.
+
+==================================================
+ACCOUNT / MOTORCYCLE ISOLATION
+==================================================
+
+Recovery records must remain scoped to:
+
+accountId + motorcycleId + clientRideId
+
+A Ride from another account or motorcycle must never appear in the current Ride recovery scope.
+
+Account switching must not expose another account's unsynced Ride.
+
+==================================================
+UI
+==================================================
+
+The user should be able to:
+
+1. Finish Ride A while offline.
+2. Save Ride A locally.
+3. Leave Ride A waiting for sync.
+4. Start Ride B normally.
+5. Run Ride B normally.
+6. Save Ride B locally as well if necessary.
+
+The UI should clearly distinguish:
+
+"Saved on this device"
+from
+"Synced with server"
+
+Do not block Start simply because an older archived Ride is waiting for synchronization.
+
+==================================================
+RESET
+==================================================
+
+Make sure Reset Ride understands the difference between:
+
+- live Ride
+- unresolved stopped Ride
+- archived pending Save
+- server-confirmed Ride
+
+Reset must not delete or recreate archived pending Rides.
+
+==================================================
+TESTS
+==================================================
+
+Add focused tests for:
+
+1. Save Ride A offline.
+2. Archive Ride A safely.
+3. Start Ride B.
+4. Ride A remains pending.
+5. Ride B does not overwrite Ride A.
+6. Ride A confirmation removes only Ride A recovery state.
+7. Ride B remains intact.
+8. Crash/restart during Save handoff.
+9. Account switching does not leak pending Rides.
+10. Motorcycle switching does not leak pending Rides.
+11. Late GPS callback from Ride A is rejected after Ride B starts.
+12. First valid GPS callback from Ride B is accepted.
+13. Existing Ride tests continue to pass.
+
+Run:
+- focused Ride tests
+- server/state tests
+- TypeScript checks
+
+==================================================
+DO NOT CHANGE
+==================================================
+
+Do not modify:
+- GPS algorithm
+- GPS sampling strategy
+- Map tracking
+- Android foreground service architecture
+- notification implementation
+- iOS Live Activity
+- Health Score
+- Passport
+- Maintenance
+- Motorcycle Trash
+- Ride Trash rules already implemented
+
+==================================================
+FINAL REPORT
+==================================================
+
+Return:
+
+1. Root cause addressed
+2. Files changed
+3. Data model changes
+4. Save handoff flow
+5. How multiple pending completed Rides now work
+6. GPS stale-callback protection
+7. Tests passed
+8. Remaining risks requiring physical Android validation
+
+Do not claim physical Android behavior is verified unless it was actually tested on a real device.

@@ -1,0 +1,537 @@
+RAHAL PHASE 1 — CORRECTION PASS
+
+Your Phase 1 implementation is strong and the architecture is moving in the correct direction.
+
+However, your own report correctly marked Phase 1 as PARTIAL.
+
+Do NOT start Phase 2.
+
+Do NOT implement any new future feature.
+
+This is a CORRECTION PASS for Phase 1 only.
+
+We need to close the remaining data-integrity gaps before Phase 1 can receive PASS.
+
+==================================================
+1. REQUIRED FIX — LEGACY PATCH CONFLICT SAFETY
+==================================================
+
+Your report states
+
+"Legacy PATCH without expected revision remains compatibility last-write-wins"
+
+This is NOT acceptable for the final Phase 1 foundation.
+
+A stale client must not silently overwrite newer server data.
+
+Inspect every legacy mutation route that can modify synchronized entities.
+
+For example
+
+- motorcycle PATCH
+- ride-related mutations
+- maintenance mutations
+- fuel mutations
+- expense mutations
+- parts mutations
+- documents
+- any other mutation route that writes synchronized state
+
+For each route determine whether it is still used by the current application.
+
+If the route is still used
+
+- integrate expected revision / optimistic concurrency control
+- reject stale updates deterministically
+- preserve synchronization change records
+- do not silently overwrite newer server state
+
+If the route is obsolete and the application no longer needs it
+
+- do not blindly delete it
+- verify all callers first
+- document the decision
+- safely deprecate or route it through the authoritative sync mechanism
+
+The final system must not have a known mutation path that silently performs last-write-wins where synchronization integrity is required.
+
+==================================================
+2. REQUIRED TEST — POSTGRESQL CONCURRENCY
+==================================================
+
+Create a real PostgreSQL integration test.
+
+Do NOT replace this with a pure planning test.
+
+The test must use an actual PostgreSQL database or the project's real test database mechanism.
+
+Test this scenario
+
+Client A reads motorcycle revision N
+
+Client B updates motorcycle
+
+Client B commits successfully
+
+Client A attempts to update using revision N
+
+Expected result
+
+- Client A is rejected with a deterministic revision conflict
+- Client B's newer data remains intact
+- no partial mutation occurs
+- synchronization/change records remain consistent
+
+Also test concurrent delete/update where appropriate.
+
+The test must prove actual database behavior.
+
+Report
+
+- database setup
+- test isolation
+- transaction behavior
+- expected result
+- actual result
+
+Do not claim PostgreSQL concurrency testing unless it actually executed.
+
+==================================================
+3. REQUIRED TEST — ROUTE INTEGRATION
+==================================================
+
+Create integration tests that exercise the real API routes rather than only helper functions.
+
+At minimum test
+
+A. Create motorcycle through the actual API
+
+B. Read/pull motorcycle through the actual API
+
+C. Update motorcycle through the actual API
+
+D. Duplicate the same mutation request
+
+E. Delete motorcycle through the actual API
+
+F. Pull after deletion
+
+G. Attempt unauthorized access
+
+H. Attempt stale update
+
+I. Attempt stale delete
+
+The tests must verify both HTTP behavior and database state.
+
+Do not mock away the database for these tests.
+
+If Clerk authentication cannot be used directly in the test environment, create the safest supported authenticated test harness or test dependency injection mechanism.
+
+Do not weaken production authentication just to make tests pass.
+
+==================================================
+4. REQUIRED TEST — MULTI-DEVICE SIMULATION
+==================================================
+
+Create an actual integration test simulating two independent clients belonging to the same authenticated account.
+
+Client A
+
+- starts with empty local state
+- creates motorcycle
+- syncs to server
+
+Client B
+
+- starts with independent empty local state
+- pulls from server
+- sees the motorcycle
+
+Client B
+
+- updates mileage
+
+Client A
+
+- pulls latest server state
+- receives the updated mileage
+
+Then test stale state
+
+Client A intentionally keeps an old revision
+
+Client B updates the motorcycle
+
+Client A tries to update using the stale revision
+
+Expected
+
+- server rejects Client A
+- Client B data remains
+- no silent overwrite
+- change feed remains correct
+
+Then test deletion
+
+Client B deletes motorcycle
+
+Client A pulls changes
+
+Expected
+
+- Client A receives deletion/tombstone
+- motorcycle does not reappear from stale local state
+
+Use separate isolated client state objects/storage simulations.
+
+Do not claim physical Android/iPhone testing.
+
+==================================================
+5. REQUIRED TEST — OFFLINE RELOAD
+==================================================
+
+Add an integration-level test for the offline lifecycle.
+
+Scenario
+
+Client creates or updates supported data while offline
+
+→ operation enters outbox
+
+→ client state is reloaded
+
+→ pending operation still exists
+
+→ network becomes available
+
+→ operation is replayed
+
+→ server confirms it
+
+→ replaying again does not duplicate the mutation
+
+Also test offline delete.
+
+==================================================
+6. REQUIRED TEST — MIGRATION RETRY
+==================================================
+
+Test interrupted local-to-cloud migration.
+
+Scenario
+
+Local data contains multiple records.
+
+Migration begins.
+
+Simulate interruption after some operations have reached the server.
+
+Run migration again.
+
+Expected
+
+- no duplicate motorcycles
+- no duplicate history
+- newer cloud data is not overwritten incorrectly
+- completed operations are safely recognized
+- remaining operations complete
+- migration can be safely retried
+
+Use actual database integration where possible.
+
+==================================================
+7. REQUIRED TEST — ACCOUNT ISOLATION
+==================================================
+
+Test two independent authenticated accounts.
+
+Account A creates motorcycle A.
+
+Account B creates motorcycle B.
+
+Verify
+
+- A cannot read B
+- A cannot update B
+- A cannot delete B
+- B cannot read A
+- B cannot update A
+- B cannot delete A
+
+Test both normal routes and synchronization routes.
+
+Do not rely only on frontend hiding.
+
+==================================================
+8. REQUIRED TEST — RIDE EXACTLY ONCE
+==================================================
+
+Your report says ride mileage increments only after the first insert.
+
+Prove this through an actual database/API integration test.
+
+Scenario
+
+Same ride mutation is submitted twice.
+
+Expected
+
+- exactly one ride exists
+- mileage increments exactly once
+- second request returns/reuses the original receipt/result
+- no double mileage increment
+
+==================================================
+9. REQUIRED TEST — MAINTENANCE EXACTLY ONCE
+==================================================
+
+Do the same for maintenance records.
+
+Submit the same maintenance mutation twice.
+
+Expected
+
+- exactly one maintenance record
+- no duplicated completion
+- next maintenance state is consistent
+- retry is safe
+
+==================================================
+10. VERIFY CLEAR GARAGE
+==================================================
+
+Test the real clear operation.
+
+Scenario
+
+Account has multiple motorcycles and child history.
+
+Execute clear operation.
+
+Expected
+
+- server records the deletion/tombstone state
+- pull does not recreate deleted motorcycles
+- stale local state cannot resurrect them
+- repeating clear is safe
+- new valid data created after the clear epoch remains possible
+- unrelated account data is untouched
+
+Do not physically destroy test data outside the isolated test environment.
+
+==================================================
+11. VERIFY SYNC CURSOR
+==================================================
+
+Test incremental pull behavior.
+
+Scenario
+
+Initial pull
+
+→ cursor C1
+
+Create/update/delete records
+
+→ second pull using C1
+
+Expected
+
+- only relevant changes after C1 are returned
+- deletions are represented correctly
+- cursor advances deterministically
+- repeating the same pull does not corrupt state
+- stale/invalid cursor behavior is deterministic
+
+Test multiple changes in sequence.
+
+==================================================
+12. VERIFY RECEIPTS
+==================================================
+
+Test the receipt behavior directly.
+
+Same operation ID + same request
+
+Expected
+
+- no duplicate mutation
+- deterministic original result/receipt
+
+Same operation ID + different request
+
+Expected
+
+- deterministic conflict
+- original operation is not modified
+
+Do this against the actual database.
+
+==================================================
+13. DO NOT WEAKEN TESTS
+==================================================
+
+Do not solve these requirements by
+
+- mocking the database
+- mocking synchronization logic
+- testing only helper functions
+- deleting old routes without proving they are unused
+- disabling authentication
+- bypassing authorization
+- making production behavior different from test behavior
+- claiming tests passed without execution
+
+The objective is evidence, not test count.
+
+==================================================
+14. PRESERVE CURRENT WORK
+==================================================
+
+Do not undo the existing Phase 1 architecture.
+
+Preserve
+
+- sync_operations
+- sync_changes
+- sync_entities
+- sync_owner_state
+- revisions
+- tombstones
+- clear epochs
+- canonical request hashing
+- receipts
+- existing outbox behavior
+- owner scoping
+
+Only correct what is necessary.
+
+==================================================
+15. TEST ENVIRONMENT
+==================================================
+
+If the repository does not currently have a reliable PostgreSQL test database setup, create the minimum reusable test infrastructure required for Phase 1.
+
+Keep it isolated from development/production data.
+
+Do not reset the development database.
+
+Do not run destructive tests against production.
+
+Document exactly how the test database is created and destroyed.
+
+==================================================
+16. FINAL VERIFICATION
+==================================================
+
+After corrections run
+
+- full relevant API tests
+- PostgreSQL integration tests
+- concurrency tests
+- route integration tests
+- multi-device simulation
+- offline outbox tests
+- migration retry tests
+- account isolation tests
+- ride exactly-once tests
+- maintenance exactly-once tests
+- clear/tombstone tests
+- cursor tests
+- receipt tests
+- GPS regression tests
+- typechecks
+- git diff --check
+- relevant build checks
+
+If the full repository build still fails because of the unrelated mockup PORT issue, report it accurately.
+
+Do not modify unrelated mockup infrastructure just to make the Phase 1 report look green.
+
+==================================================
+17. REQUIRED FINAL REPORT
+==================================================
+
+Return a new report using exactly this structure
+
+A. Corrections Implemented
+
+B. Legacy Mutation Routes Reviewed
+
+C. Legacy Last-Write-Wins Status
+
+D. PostgreSQL Concurrency Tests
+
+E. Route Integration Tests
+
+F. Multi-Device Tests
+
+G. Offline Reload Tests
+
+H. Migration Retry Tests
+
+I. Account Isolation Tests
+
+J. Ride Exactly-Once Tests
+
+K. Maintenance Exactly-Once Tests
+
+L. Clear Garage Tests
+
+M. Cursor Tests
+
+N. Receipt Tests
+
+O. Files Changed
+
+P. Database Changes
+
+Q. Tests Executed
+
+R. Exact Test Results
+
+S. Existing Tests Before vs After
+
+T. Known Limitations
+
+U. Anything Not Implemented
+
+V. Exact Commands Run
+
+W. Phase 1 Final Recommendation
+
+For every important claim provide actual file paths, test names, route names, and database tables where applicable.
+
+Do not simply say "integration tests pass".
+
+Give concrete evidence.
+
+==================================================
+18. FINAL STOP CONDITION
+==================================================
+
+Do NOT start Phase 2.
+
+Do NOT implement
+
+- Motorcycle Identity
+- Ownership Transfer
+- Passport
+- RAG
+- Background GPS
+- Maps
+- Payments
+- Communities
+- Admin roles
+- Storage abstraction
+
+Stop after this correction pass.
+
+The goal is to make Phase 1 genuinely complete and evidence-backed.
+
+If any required test cannot be executed, explicitly state why.
+
+Do not call Phase 1 PASS yourself unless every required condition has actually been demonstrated.
+
+I will review your final report before approving Phase 1.

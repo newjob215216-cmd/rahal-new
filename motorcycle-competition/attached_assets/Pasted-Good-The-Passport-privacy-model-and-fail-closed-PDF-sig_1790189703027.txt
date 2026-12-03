@@ -1,0 +1,344 @@
+Good. The Passport privacy model and fail-closed PDF signing foundation are acceptable for this stage, and the separation between code-complete and device-verified is correct.
+
+Do not reopen or redesign the completed Passport work unless a focused security issue is found.
+
+The next priority is the RAHAL beta map transition.
+
+==================================================
+1. MAP TRANSITION IS NOW THE PRIORITY
+==================================================
+
+The current active server map stack is still:
+
+OSM raster
+Nominatim
+Overpass
+OSRM
+
+Photon and Valhalla are currently opt-in.
+
+MapLibre/OpenFreeMap are not active yet.
+
+We do NOT want this temporary stack to silently become the final RAHAL beta architecture.
+
+Move forward with the previously defined provider-neutral beta architecture:
+
+Renderer:
+MapLibre
+
+Basemap:
+OpenFreeMap or an equivalent provider-neutral vector tile source
+
+Search / Geocoding:
+Photon
+
+Routing:
+Valhalla
+
+Native Google guidance:
+KEEP ACTIVE TEMPORARILY
+
+Important:
+Do not remove native Google guidance yet.
+
+We want this staged migration:
+
+Stage A:
+Build and validate MapLibre + vector basemap + Photon + Valhalla.
+
+Stage B:
+Validate real map rendering, route geometry, motorcycle routing, ETA, distance, rerouting architecture, Golden Roads overlays, and endpoint navigation.
+
+Stage C:
+Only after the replacement routing/navigation path is proven on real devices should native Google guidance be removed.
+
+Do not leave the system permanently split between competing provider stacks without a clear active-provider configuration.
+
+==================================================
+2. PROVIDER ABSTRACTION
+==================================================
+
+The domain layer must remain provider-neutral.
+
+The RAHAL application must request capabilities such as:
+
+- map rendering
+- geocoding
+- search
+- reverse geocoding
+- route
+- route geometry
+- ETA
+- distance
+- turn-by-turn instructions
+- rerouting
+- map matching
+- nearest endpoint
+- waypoints
+
+through RAHAL interfaces/adapters.
+
+Do not let Golden Roads, rides, Passport, or motorcycle history depend directly on OSRM, Google, Photon, Valhalla, or another provider.
+
+A future provider replacement must be a configuration/adapter change, not a domain rewrite.
+
+==================================================
+3. MOTORCYCLE ROUTING
+==================================================
+
+Valhalla must be evaluated specifically for motorcycle routing.
+
+Verify the adapter supports the requirements we need for RAHAL:
+
+- motorcycle-compatible costing/profile
+- road-following route geometry
+- distance
+- ETA
+- turn-by-turn instructions
+- rerouting architecture
+- map matching
+- waypoints
+- nearest suitable endpoint
+- route cancellation/retry
+- graceful provider failure
+
+Do not claim motorcycle-aware routing is validated merely because a generic route was returned.
+
+==================================================
+4. MAP EXPERIENCE
+==================================================
+
+The map needs to support the existing RAHAL product architecture:
+
+- current GPS position
+- custom motorcycle marker
+- camera follow
+- route display
+- destination search
+- nearby search
+- workshops
+- fuel
+- rider places when available
+- Golden Roads
+- route preview
+- ETA
+- distance
+- navigation handoff
+- ride recording compatibility
+- background GPS compatibility
+- offline/recovery compatibility
+
+Do not build unrelated UI redesign.
+
+==================================================
+5. GOLDEN ROADS INTEGRATION
+==================================================
+
+Golden Roads must sit on top of the canonical RAHAL map layer.
+
+Keep:
+
+- zero published roads
+- current candidates unpublished
+- published-only rider API
+- no invented geometry
+- no invented motorcycle access
+- no invented popularity
+
+When test data is required, use explicitly marked development-only fixture data and make sure it can never enter the published rider API.
+
+The Golden Road line must render from the canonical LineString/GeoJSON geometry.
+
+Never interpolate a straight line between start/end points.
+
+The map layer must support:
+- activation/deactivation of Golden Roads mode
+- road selection
+- route detail
+- start/end
+- nearest endpoint
+- navigation preparation
+
+Golden Roads must remain independent from the underlying map provider.
+
+==================================================
+6. MAP SEARCH
+==================================================
+
+Do not expose unrestricted provider calls from the mobile client.
+
+Keep provider access behind the RAHAL API/provider abstraction where appropriate.
+
+Public/guest search must remain bounded and rate limited.
+
+Authenticated search can provide richer owner-aware functionality.
+
+The following must remain true:
+
+guest/public search:
+allowed within defined limits
+
+private owner-aware search:
+requires valid authentication
+
+No private motorcycle or owner data may be exposed through public search.
+
+==================================================
+7. COST AND BETA MODEL
+==================================================
+
+The beta objective is to minimize external map API cost.
+
+Do not introduce paid Google map APIs into the active beta map path.
+
+Google should remain only as a temporary native guidance dependency until the replacement is proven.
+
+Do not claim that public OSM-derived services have unlimited capacity or SLA.
+
+Keep the architecture ready for future:
+- self-hosting
+- paid routing
+- paid search
+- Google
+- TomTom
+- another provider
+
+without changing the RAHAL domain model.
+
+==================================================
+8. MAP FAILURE BEHAVIOR
+==================================================
+
+Implement deterministic provider failure states.
+
+Examples:
+
+basemap unavailable
+search unavailable
+routing unavailable
+navigation unavailable
+GPS unavailable
+
+The user must receive an understandable state.
+
+Do not silently fall back to a different provider and create inconsistent behavior unless that fallback is explicitly configured.
+
+Provider errors must be observable server-side where the request passes through the API.
+
+Do not expose provider credentials in client code.
+
+==================================================
+9. PHYSICAL DEVICE VALIDATION
+==================================================
+
+Do not claim the replacement map is validated until tested on real devices.
+
+Prepare the exact device validation checklist for:
+
+iOS:
+- MapLibre rendering
+- current GPS
+- map gestures
+- marker
+- Golden Roads overlay
+- route preview
+- Valhalla route
+- endpoint navigation preparation
+- background ride compatibility
+- app switching
+- screen lock
+
+Android:
+same validation set
+
+Apple authentication remains:
+code corrected, device unverified.
+
+Google authentication remains:
+working by user report, device retest pending.
+
+==================================================
+10. DO NOT BREAK CURRENT WORKING FLOWS
+==================================================
+
+While the beta map stack is being built:
+
+- keep current Google native guidance available
+- keep existing ride tracking intact
+- keep existing Golden Roads publication rules
+- keep Passport intact
+- keep Guest Mode intact
+- keep Control Center intact
+- keep server authorization intact
+
+Do not make a large-bang migration.
+
+Use an explicit provider configuration/feature flag so the beta map renderer/routing stack can be enabled and tested safely.
+
+==================================================
+11. TESTS
+==================================================
+
+Add focused tests for:
+
+- MapLibre integration boundary
+- provider selection
+- Photon adapter
+- Valhalla adapter
+- motorcycle route request
+- route normalization
+- route failure handling
+- search failure handling
+- Golden Roads rendering contract
+- published-only Golden Roads contract
+- guest search authorization boundary
+- authenticated owner-aware search
+- provider configuration
+- Google guidance remaining available during transition
+
+Then run:
+- API tests
+- mobile tests
+- typechecks
+- API build
+- Control Center build if touched
+- Expo web export
+- architecture checks
+
+Clearly report:
+
+A. Beta map stack implemented
+B. Beta map stack active
+C. Browser verified
+D. iOS verified
+E. Android verified
+F. Native navigation verified
+G. Remaining blockers
+
+Do not call the map transition complete until the new beta map stack is actually active and the remaining native/device limitations are explicitly listed.
+
+==================================================
+12. FINAL PRODUCT DIRECTION
+==================================================
+
+Do not let the map become the identity of RAHAL.
+
+The map is a major product layer, but the core remains:
+
+Motorcycle Identity
++
+Motorcycle Data
++
+Evidence
++
+Maintenance Intelligence
++
+AI
++
+Passport
++
+QR
++
+Future Workshop Verification Network
+
+The map should strengthen this system, not turn RAHAL into another generic navigation or rider map app.

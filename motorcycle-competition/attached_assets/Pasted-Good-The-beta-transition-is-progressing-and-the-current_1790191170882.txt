@@ -1,0 +1,332 @@
+Good. The beta transition is progressing, and the current report is precise.
+
+Do NOT switch the active native map away from Google yet.
+
+The next priority is to complete the native beta map foundation correctly, not add unrelated features.
+
+==================================================
+1. NATIVE MAPLIBRE IS THE NEXT BLOCKER
+==================================================
+
+The current blocker is:
+
+"Native MapLibre is not installed or linked. The package-install attempt was stopped by a monorepo workspace-targeting restriction."
+
+Do NOT bypass the workspace restriction.
+
+Do NOT force-install packages into the wrong workspace.
+
+Instead:
+
+- inspect the repository's actual package manager
+- inspect workspace configuration
+- identify the correct mobile/Expo workspace
+- identify how native dependencies are currently managed
+- install/link the MapLibre native dependency in the correct workspace using the repository's established conventions
+- ensure iOS and Android native projects receive the correct configuration
+- preserve the existing Google native guidance path
+
+Do not modify package structure just to make one package install work.
+
+If the current Expo architecture requires a development build or native prebuild for MapLibre, document and implement the correct path.
+
+Do not pretend the web MapLibre preview is equivalent to native MapLibre.
+
+==================================================
+2. NATIVE MAP PROVIDER ARCHITECTURE
+==================================================
+
+We need a single explicit provider configuration layer.
+
+The architecture should support:
+
+Current temporary native provider:
+Google
+
+Target beta provider:
+MapLibre + vector basemap
+
+Routing:
+Valhalla
+
+Search:
+Photon
+
+The provider selection must be explicit and observable.
+
+Do not leave multiple provider adapters as unrelated opt-ins with ambiguous precedence.
+
+Create/confirm a clear configuration model such as:
+
+MAP_RENDERER_PROVIDER
+MAP_BASEMAP_PROVIDER
+MAP_SEARCH_PROVIDER
+MAP_ROUTING_PROVIDER
+NATIVE_GUIDANCE_PROVIDER
+
+Use the repository's existing configuration conventions rather than inventing a second config system.
+
+The current production/native path must remain:
+
+Google guidance available.
+
+The beta replacement path must be able to be enabled independently for testing.
+
+==================================================
+3. WEBGL FAILURE IS NOT THE SAME AS MAPLIBRE FAILURE
+==================================================
+
+The browser preview reported:
+
+BASEMAP_UNAVAILABLE
+because the test browser had no WebGL context.
+
+Do not treat this as proof that MapLibre is broken.
+
+Add a deterministic capability/error state so the UI clearly distinguishes:
+
+- WebGL unavailable
+- map provider unavailable
+- vector tile unavailable
+- initialization failure
+- network failure
+
+Do not hide the real failure.
+
+The existing web default raster map must remain unaffected.
+
+==================================================
+4. VALHALLA MOTORCYCLE ROUTING
+==================================================
+
+The live motorcycle-costing request returned road geometry.
+
+Good, but one successful request is not enough to validate the routing stack.
+
+Add focused development/integration tests covering representative cases:
+
+- short urban route
+- longer intercity route
+- route with multiple turns
+- route with roundabouts if available
+- waypoint route
+- route near a suitable Golden Road endpoint
+- invalid/unroutable request
+- provider timeout/failure
+- malformed provider response
+
+Validate:
+- route geometry
+- distance
+- ETA
+- turn instruction structure
+- provider normalization
+- motorcycle costing/profile
+- errors
+
+Do not claim real-world routing quality from fixture tests alone.
+
+==================================================
+5. ROUTING CAPABILITIES
+==================================================
+
+The provider abstraction must expose the RAHAL capabilities we actually need:
+
+- route
+- route geometry
+- distance
+- ETA
+- turn-by-turn instructions
+- rerouting capability
+- map matching capability
+- waypoints
+- nearest endpoint
+- cancellation/timeout
+
+If a current provider does not support one of these yet, expose a capability flag instead of inventing support.
+
+The application must know what is actually supported.
+
+==================================================
+6. GOLDEN ROADS
+==================================================
+
+Keep:
+
+0 published Golden Roads.
+
+Do not publish any candidate.
+
+Do not invent geometry.
+
+The canonical Golden Road geometry remains RAHAL-owned GeoJSON/LineString data.
+
+Once the native beta map is available, validate that a development-only fixture Golden Road:
+
+- follows the actual LineString
+- preserves curves
+- preserves turns
+- renders only when Golden Roads mode is enabled
+- disappears when disabled
+- can be selected
+- exposes start/end
+- can request routing to an endpoint
+- can request nearest suitable endpoint
+
+Use a clearly marked development fixture.
+
+Never insert it into the published rider API.
+
+==================================================
+7. MAP SEARCH
+==================================================
+
+Keep Photon behind the RAHAL provider abstraction.
+
+Validate:
+
+- forward geocoding
+- reverse geocoding
+- multilingual search
+- bounded result count
+- timeout/failure handling
+
+Guest search remains bounded and rate-limited.
+
+Owner-aware/private search remains authenticated.
+
+Do not expose private location/history data through public search.
+
+==================================================
+8. NATIVE DEVICE VALIDATION PREPARATION
+==================================================
+
+Prepare a real-device validation checklist for:
+
+iOS:
+- MapLibre native renderer
+- vector basemap
+- current GPS
+- motorcycle marker
+- pan/zoom/gesture
+- Golden Roads overlay
+- route preview
+- Valhalla route
+- endpoint navigation preparation
+- background GPS compatibility
+- app switching
+- screen lock
+
+Android:
+same checklist
+
+Do not claim completion until real devices have been exercised.
+
+==================================================
+9. GOOGLE GUIDANCE TRANSITION
+==================================================
+
+Keep native Google guidance active.
+
+Do NOT remove it yet.
+
+The transition should be:
+
+Google native guidance
+        |
+        v
+MapLibre native rendering validated
+        |
+        v
+Valhalla routing validated
+        |
+        v
+Native route/navigation behavior validated
+        |
+        v
+iOS validation
+        |
+        v
+Android validation
+        |
+        v
+Only then evaluate disabling Google
+
+Do not create a situation where users lose navigation before the replacement is proven.
+
+==================================================
+10. BETA COST GOAL
+==================================================
+
+The target remains a low-cost beta map stack.
+
+Target:
+
+MapLibre
++
+OpenFreeMap or equivalent vector basemap
++
+Photon
++
+Valhalla
+
+Google is temporary during the transition.
+
+Do not add paid Google map API usage to the active beta map path.
+
+Keep the architecture portable to future providers such as:
+- Google
+- TomTom
+- self-hosted services
+- another routing/search provider
+
+without changing the RAHAL domain model.
+
+==================================================
+11. TESTING
+==================================================
+
+After the native MapLibre integration work:
+
+Run:
+- provider adapter tests
+- map integration tests
+- Golden Roads tests
+- mobile tests
+- API typecheck/build
+- mobile typecheck
+- Expo web export
+- architecture checks
+- workspace/package integrity checks
+
+Report separately:
+
+A. Native MapLibre code integrated
+B. Native MapLibre build succeeds
+C. Web MapLibre verified
+D. iOS MapLibre verified
+E. Android MapLibre verified
+F. Valhalla routing verified
+G. Native guidance verified
+H. Google fallback still available
+I. Golden Roads verified
+J. Remaining blockers
+
+==================================================
+12. SCOPE PROTECTION
+==================================================
+
+Do NOT:
+- publish current Golden Road candidates
+- implement Rider Spots
+- migrate to Google permanently
+- redesign the whole map UI
+- add unrelated social/community features
+- remove Google guidance prematurely
+- weaken authentication
+- create a second map architecture
+- create duplicate routing engines
+
+The goal of this pass is to make the beta map stack technically real and testable on native devices.
+
+Keep the current Passport, Guest Mode, Apple auth fix, Control Center, and Motorcycle Identity systems intact.

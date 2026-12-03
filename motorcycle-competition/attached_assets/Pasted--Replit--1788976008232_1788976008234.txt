@@ -1,0 +1,2434 @@
+أكيد. هذا النص هو اللي أنصحك ترسله لـReplit كما هو، كامل في رسالة واحدة.
+
+الفكرة فيه أني حطيت له قواعد صارمة حتى ما يركز على CLX فقط، ولا يعيد بناء الأشياء اللي شغالة، ولا يستهلك Credits على أشياء شكلية. خليته يتعامل مع RAHAL كتطبيق كامل، ويبدأ من تدقيق المشروع الحالي ثم يصلح وينفذ المطلوب بالترتيب.
+
+انسخ البلوك كامل وأرسله له:
+
+```text
+RAHAL — MASTER IMPLEMENTATION SPECIFICATION
+============================================
+
+IMPORTANT
+This is the master implementation instruction for the RAHAL motorcycle application.
+
+You are working on an EXISTING RAHAL codebase.
+
+DO NOT rebuild the application from scratch.
+DO NOT replace working features unnecessarily.
+DO NOT create fake/demo implementations for production features.
+DO NOT hardcode the application around one motorcycle.
+DO NOT treat CFMOTO 250CL-X as the only supported motorcycle.
+
+CFMOTO 250CL-X is ONLY a test case used to verify that the architecture works correctly.
+
+The final system must support ANY motorcycle from ANY manufacturer, model, year, engine size, and supported market.
+
+Your job is to audit the existing project first, preserve everything that already works, fix broken functionality, and implement the architecture below in the existing codebase.
+
+==================================================
+1. CORE PRODUCT PRINCIPLE
+==================================================
+
+RAHAL is a global motorcycle management application.
+
+The application must be motorcycle-aware, not motorcycle-specific.
+
+Every motorcycle is an independent entity with its own:
+
+- Motorcycle ID
+- Manufacturer
+- Model
+- Year
+- Engine size
+- Market
+- Current mileage
+- Motorcycle image
+- Specifications
+- Official sources
+- Maintenance schedule
+- Maintenance history
+- Ride history
+- Fuel history
+- Expense history
+- Parts history
+- Documents
+- Repairs
+- Warning events
+- Ownership history
+- Health Score
+- Motorcycle Passport
+- AI conversation context
+
+The AI must NEVER assume that information from one motorcycle applies to another motorcycle.
+
+Example:
+
+CFMOTO 250CL-X 2025
+Yamaha MT-07 2025
+Honda CBR650R 2024
+BMW S 1000 RR 2026
+
+must all receive different motorcycle-specific information.
+
+==================================================
+2. FIRST STEP — AUDIT BEFORE CHANGING
+==================================================
+
+Before implementing anything:
+
+1. Inspect the existing codebase.
+2. Inspect the database schema.
+3. Inspect API routes.
+4. Inspect authentication.
+5. Inspect navigation.
+6. Inspect AI implementation.
+7. Inspect maintenance implementation.
+8. Inspect GPS implementation.
+9. Inspect map implementation.
+10. Inspect localization.
+11. Inspect cloud persistence.
+12. Inspect motorcycle image handling.
+13. Inspect all existing tests.
+
+Create an internal implementation plan based on the EXISTING code.
+
+Do not duplicate existing functionality.
+
+Do not create duplicate tables/routes/components when equivalent working infrastructure already exists.
+
+Reuse existing architecture whenever possible.
+
+Only modify what is necessary.
+
+==================================================
+3. NON-NEGOTIABLE RULE — NO HARDCODED MOTORCYCLE LOGIC
+==================================================
+
+NEVER implement logic like:
+
+if motorcycle == "CFMOTO 250CL-X":
+    oil_change = 1000
+
+That is unacceptable.
+
+The correct architecture is:
+
+Motorcycle
+→ Exact Identity
+→ Manufacturer / Model / Year / Engine / Market
+→ Official Sources
+→ Verified Knowledge
+→ Maintenance Schedule
+→ AI Context
+
+CFMOTO 250CL-X must be stored as normal motorcycle data.
+
+It must not be treated as a special case in application logic.
+
+Example data structure:
+
+{
+  "manufacturer": "CFMOTO",
+  "model": "250CL-X",
+  "year": 2025,
+  "engine_cc": 249,
+  "market": "TR"
+}
+
+Another motorcycle:
+
+{
+  "manufacturer": "Yamaha",
+  "model": "MT-07",
+  "year": 2025,
+  "engine_cc": 689,
+  "market": "TR"
+}
+
+Both must use the exact same application architecture.
+
+Only their verified knowledge differs.
+
+==================================================
+4. MOTORCYCLE ID
+==================================================
+
+Every motorcycle must receive a permanent unique RAHAL Motorcycle ID.
+
+Format:
+
+RAHAL-MC-XXXXXXXX
+
+Example:
+
+RAHAL-MC-7F29A4D1
+
+Requirements:
+
+- globally unique
+- generated automatically
+- immutable
+- belongs to the motorcycle, not the user
+- remains the same after ownership transfer
+- never regenerated after transfer
+- never reused
+- searchable by authorized users
+- safe to expose as a public motorcycle identifier
+
+Do not use the database primary key as the public Motorcycle ID.
+
+Use a cryptographically random identifier.
+
+Example concept:
+
+function generateMotorcycleId() {
+    return "RAHAL-MC-" + randomUppercaseHex(8);
+}
+
+Check uniqueness before storing.
+
+==================================================
+5. ACCOUNT → GARAGE → MOTORCYCLES
+==================================================
+
+Architecture:
+
+User
+→ Garage
+→ Motorcycle
+
+A user may own multiple garages.
+
+A garage may contain multiple motorcycles.
+
+Each motorcycle belongs to exactly one active owner at a time.
+
+Do not limit the database to one motorcycle.
+
+Free users may have one garage according to the current monetization architecture.
+
+Paid users may have additional garage slots.
+
+Do not block the underlying database architecture from supporting multiple garages and motorcycles.
+
+==================================================
+6. CLOUD PERSISTENCE — CRITICAL
+==================================================
+
+Motorcycle data MUST persist in the authenticated user's account.
+
+Do NOT rely on AsyncStorage/local state as the primary source of truth.
+
+Local storage may be used as a cache/offline layer.
+
+The server/database must be the authoritative source.
+
+After:
+
+- logout
+- login
+- closing the application
+- reinstalling the application
+- switching devices
+
+the user's motorcycles and their history must be recoverable from the account.
+
+Required persistent data includes:
+
+- motorcycles
+- garages
+- maintenance schedules
+- maintenance records
+- rides
+- fuel
+- expenses
+- parts
+- documents metadata
+- motorcycle sources
+- AI conversations
+- health score inputs
+- ownership records
+- transfer records
+- settings
+
+Every record must have an ownership relationship that can be validated server-side.
+
+Never trust a client-supplied user_id.
+
+Use the authenticated Clerk identity.
+
+==================================================
+7. DATABASE RELATIONSHIPS
+==================================================
+
+Use the existing PostgreSQL database architecture if already present.
+
+Ensure the following conceptual relationships exist:
+
+users
+  ↓
+garages
+  ↓
+motorcycles
+  ↓
+motorcycle_sources
+  ↓
+maintenance_schedules
+  ↓
+maintenance_records
+
+motorcycles
+  ↓
+rides
+
+motorcycles
+  ↓
+fuel_logs
+
+motorcycles
+  ↓
+expenses
+
+motorcycles
+  ↓
+parts
+
+motorcycles
+  ↓
+documents
+
+motorcycles
+  ↓
+ai_conversations
+  ↓
+ai_messages
+
+motorcycles
+  ↓
+health_score_snapshots
+
+motorcycles
+  ↓
+ownership_records
+
+motorcycles
+  ↓
+transfer_records
+
+Use foreign keys.
+
+Use cascading rules carefully.
+
+Never allow a user to access another user's motorcycle by changing an ID in the client.
+
+==================================================
+8. MOTORCYCLE DATA MODEL
+==================================================
+
+Every motorcycle should support:
+
+id
+public_motorcycle_id
+owner_user_id
+garage_id
+manufacturer
+model
+variant
+year
+engine_cc
+market
+vin_optional
+nickname
+current_mileage
+image_uri
+created_at
+updated_at
+
+Optional VIN must be treated as highly sensitive.
+
+Never display VIN publicly without explicit authorization.
+
+==================================================
+9. EXACT MOTORCYCLE IDENTIFICATION
+==================================================
+
+When a user adds a motorcycle, collect:
+
+Manufacturer
+Model
+Variant if applicable
+Year
+Engine size
+Market/country
+
+The system should attempt to identify the exact motorcycle.
+
+Do not silently combine data from:
+
+- different years
+- different variants
+- different engines
+- different markets
+
+Example:
+
+CFMOTO 250CL-X 2024
+CFMOTO 250CL-X 2025
+
+may have different official schedules.
+
+Treat them separately unless an official source explicitly confirms equivalence.
+
+==================================================
+10. OFFICIAL KNOWLEDGE SYSTEM
+==================================================
+
+This is one of the most important parts of RAHAL.
+
+Create a motorcycle-specific knowledge system.
+
+Each knowledge item should have:
+
+manufacturer
+model
+variant
+year
+engine
+market
+source_type
+source_title
+source_url
+source_document_id
+source_page
+fact
+value
+unit
+verification_status
+verified_at
+confidence
+created_at
+updated_at
+
+Possible source types:
+
+- official owner manual
+- official service manual
+- official maintenance schedule
+- official manufacturer website
+- official technical bulletin
+- official parts catalog
+- official dealer documentation
+- trusted secondary source
+
+Priority must always be:
+
+1. Official manufacturer source
+2. Official manufacturer manual
+3. Official technical documentation
+4. Authorized dealer documentation
+5. Trusted secondary source
+6. AI inference
+
+AI inference must NEVER be presented as manufacturer-verified.
+
+==================================================
+11. KNOWLEDGE VERIFICATION
+==================================================
+
+Use these verification levels:
+
+VERIFIED
+TRUSTED
+RECOMMENDATION
+UNKNOWN
+
+VERIFIED:
+Directly supported by an official manufacturer source.
+
+TRUSTED:
+Supported by a reliable source but not directly verified by the manufacturer.
+
+RECOMMENDATION:
+AI or expert-style recommendation that is not an official specification.
+
+UNKNOWN:
+The system does not have enough reliable information.
+
+The UI must make this distinction clear.
+
+==================================================
+12. NO INVENTED MAINTENANCE INTERVALS
+==================================================
+
+This is mandatory.
+
+If the official maintenance interval is unknown:
+
+DO NOT invent one.
+
+DO NOT guess.
+
+DO NOT use a generic motorcycle interval.
+
+DO NOT copy the interval from another model.
+
+Display:
+
+"Official maintenance interval unavailable"
+
+or the equivalent localized text.
+
+AI may explain general principles but must clearly label them as general recommendations.
+
+==================================================
+13. CFMOTO 250CL-X TEST CASE
+==================================================
+
+Use CFMOTO 250CL-X as the initial validation motorcycle.
+
+The system must correctly ingest its official documentation.
+
+For the specific official manual/source currently available for the tested CLX configuration:
+
+- break-in period: first 1000 km
+- first maintenance: 1000 km
+- engine oil and oil filter replacement: 1000 km
+- chain/sprocket inspection or adjustment: 1000 km
+- periodic oil/oil-filter interval must come from the exact official source and configuration
+
+IMPORTANT:
+
+These values are NOT global defaults.
+
+They are only verified facts for the exact CFMOTO configuration supported by the official source.
+
+Do not hardcode these values.
+
+Store them as verified knowledge tied to:
+
+manufacturer
+model
+year
+market
+source
+
+==================================================
+14. MAINTENANCE ENGINE
+==================================================
+
+Maintenance must be data-driven.
+
+A maintenance item should contain:
+
+maintenance_type
+name
+interval_km
+interval_months
+initial_due_km
+initial_due_date
+source_id
+verification_status
+severity
+notes
+
+The calculation engine must support:
+
+- mileage-based intervals
+- time-based intervals
+- first service
+- repeated service
+- combined mileage/time rules
+
+Example:
+
+last_service_mileage = 1000
+interval = 5000
+
+next_due = 6000
+
+Do not use AI to perform basic deterministic calculations.
+
+Use code.
+
+AI explains the result.
+
+==================================================
+15. MAINTENANCE COMPLETION
+==================================================
+
+When user completes maintenance:
+
+Collect:
+
+date
+motorcycle_mileage
+maintenance_type
+cost
+workshop
+notes
+parts
+receipt
+photo
+
+Then:
+
+1. validate mileage
+2. prevent impossible rollback
+3. save maintenance record
+4. mark item complete
+5. calculate next due
+6. update motorcycle state
+7. update Health Score
+8. update Motorcycle Passport
+9. preserve audit trail
+
+Prevent duplicate accidental submissions.
+
+==================================================
+16. MILEAGE INTEGRITY
+==================================================
+
+Mileage is extremely important.
+
+Never allow normal user actions to silently reduce mileage.
+
+Example:
+
+Current mileage = 5000 km
+
+User submits maintenance at 4500 km.
+
+The system must detect the inconsistency.
+
+Possible behavior:
+
+- warn user
+- require correction
+- allow historical record with explicit confirmation
+
+Never silently overwrite 5000 with 4500.
+
+Ride distance must increase mileage deterministically after a saved ride.
+
+==================================================
+17. RIDE TRACKING
+==================================================
+
+Architecture:
+
+Phone GPS
+→ location samples
+→ filtering
+→ distance calculation
+→ speed calculation
+→ ride summary
+→ save ride
+→ update motorcycle mileage
+
+Ride states:
+
+IDLE
+PREPARING
+RIDING
+PAUSED
+STOPPED
+
+Store:
+
+start_time
+end_time
+distance
+duration
+average_speed
+max_speed
+route
+gps_quality
+motorcycle_id
+
+Do not fabricate GPS movement.
+
+Do not estimate distance from elapsed time when real GPS is available.
+
+==================================================
+18. GPS FILTERING
+==================================================
+
+Implement robust filtering for:
+
+- poor accuracy
+- stationary GPS drift
+- impossible jumps
+- impossible speed
+- stale timestamps
+- inconsistent coordinates
+- duplicate points
+
+Reject points when accuracy is unacceptable.
+
+Reject impossible displacement.
+
+Reject impossible speed.
+
+Use reasonable configurable thresholds.
+
+Do not permanently hardcode thresholds in UI.
+
+Store them in one configuration module.
+
+==================================================
+19. BACKGROUND GPS — IMPORTANT
+==================================================
+
+The final RAHAL product must support ride tracking while the application is:
+
+- minimized
+- screen locked
+- temporarily in background
+
+Do NOT treat "app goes to background" as equivalent to "user stopped riding."
+
+Do NOT make automatic foreground/background pause the final product behavior.
+
+The desired behavior is:
+
+User starts ride
+→ locks phone
+→ continues riding
+→ GPS tracking continues
+→ user returns
+→ ride is still active
+
+However, if the current Replit/Safari/Expo preview environment cannot validate native background location, DO NOT fake it.
+
+Mark it as:
+
+BLOCKED — requires native iOS/Android build validation.
+
+For Expo native implementation, verify the correct:
+
+- expo-location configuration
+- background location task
+- expo-task-manager
+- iOS location background capability
+- iOS Info.plist permissions
+- UIBackgroundModes location
+- Android background location permissions where required
+- native build configuration
+
+Do not claim background GPS works until it is tested on an installed native build.
+
+Safari web preview is NOT sufficient evidence.
+
+==================================================
+20. MAP SYSTEM
+==================================================
+
+The map must be REAL.
+
+Do not use fake coordinates.
+
+Do not create fake workshops.
+
+Do not generate fake fuel stations.
+
+Do not return unrelated global search results.
+
+When user asks for nearby places, the search must be centered on the user's actual current coordinates.
+
+Architecture:
+
+Device GPS
+→ latitude / longitude
+→ RAHAL backend/provider
+→ real map/place provider
+→ filter by category and radius
+→ return real places
+→ display on map
+
+Categories:
+
+- fuel stations
+- motorcycle workshops
+- repair shops
+- motorcycle dealers
+- motorcycle parts
+- motorcycle washes
+- manufacturer branches
+- parking where available
+
+==================================================
+21. MAP SEARCH SAFETY
+==================================================
+
+If the user is in Izmir and searches for:
+
+"motorcycle workshop near me"
+
+do NOT perform a global text search and accidentally return Iraq.
+
+Use current coordinates and radius.
+
+Nearby search must prioritize distance.
+
+Example:
+
+current location
+radius = 5 km
+
+Only return places inside or reasonably near that radius.
+
+If location permission is unavailable:
+
+ask for permission or let the user manually select a location.
+
+Do not fabricate a location.
+
+==================================================
+22. OPEN MAP INFRASTRUCTURE
+==================================================
+
+Prefer free/open infrastructure initially where practical.
+
+OpenStreetMap data may be used.
+
+Possible architecture:
+
+- OpenStreetMap
+- Nominatim for controlled geocoding/search
+- Overpass for nearby OSM places
+- real map tiles/provider
+
+Respect provider policies.
+
+Do not perform uncontrolled high-frequency requests.
+
+Implement:
+
+- rate limiting
+- caching where appropriate
+- timeouts
+- bounded geographic searches
+- attribution
+- provider abstraction
+
+The map provider must be replaceable later.
+
+Do not lock the entire app to one provider.
+
+==================================================
+23. MAP PROVIDER ABSTRACTION
+==================================================
+
+Create a clean interface such as:
+
+interface MapProvider {
+    searchPlaces(params): Promise<Place[]>
+    nearbyPlaces(params): Promise<Place[]>
+    geocode(params): Promise<Location | null>
+    reverseGeocode(params): Promise<Location | null>
+    route(params): Promise<Route | null>
+}
+
+The application should depend on this interface, not directly on one provider everywhere.
+
+==================================================
+24. AI CHAT
+==================================================
+
+RAHAL must have REAL free-text AI chat.
+
+Do NOT limit AI to predefined buttons.
+
+User must be able to type:
+
+"What oil should I use?"
+
+"Why is my bike vibrating?"
+
+"When is my next service?"
+
+"My front brake feels weak"
+
+"How many kilometers have I ridden this month?"
+
+"Why is my maintenance overdue?"
+
+"Is my motorcycle healthy?"
+
+The AI must answer using the selected motorcycle context.
+
+==================================================
+25. AI MOTORCYCLE CONTEXT
+==================================================
+
+Every AI request should receive server-side context for the selected motorcycle.
+
+Context should include:
+
+motorcycle identity
+manufacturer
+model
+variant
+year
+engine
+market
+current mileage
+verified specifications
+official knowledge
+maintenance schedule
+maintenance history
+recent rides
+fuel history where relevant
+parts
+repairs
+warnings
+documents metadata where relevant
+Health Score
+upcoming maintenance
+
+Do NOT allow the client to freely inject another user's motorcycle data.
+
+Resolve the motorcycle from authenticated ownership on the server.
+
+==================================================
+26. AI RETRIEVAL
+==================================================
+
+AI architecture:
+
+User Question
+→ identify selected motorcycle
+→ retrieve motorcycle-specific knowledge
+→ retrieve relevant maintenance/history
+→ rank sources
+→ generate answer
+→ attach source information
+→ confidence label
+→ save conversation
+
+The AI should prioritize exact motorcycle sources.
+
+If the source does not match the exact model/year/variant/market, do not treat it as an exact source.
+
+==================================================
+27. AI ANSWER RULES
+==================================================
+
+The AI must:
+
+1. Never invent manufacturer specifications.
+2. Never invent service intervals.
+3. Never pretend an unofficial recommendation is official.
+4. Distinguish facts from recommendations.
+5. Mention uncertainty.
+6. Show source information where available.
+7. Use the selected motorcycle only.
+8. Respect motorcycle history.
+9. Use deterministic calculations for mileage and dates.
+10. Ask for missing motorcycle information when exact identification is impossible.
+
+Example:
+
+"According to the official manual for your motorcycle, the first service is due at 1000 km."
+
+This is acceptable only if the retrieved source actually supports it.
+
+==================================================
+28. AI SOURCE DISPLAY
+==================================================
+
+For source-backed answers, show:
+
+Source title
+Source type
+Manufacturer
+Model
+Year if available
+Page if available
+Verification status
+
+Example UI:
+
+Verified
+Official Owner Manual
+CFMOTO 250CL-X
+2025
+Page XX
+
+Do not expose internal database IDs unnecessarily.
+
+==================================================
+29. AI FAILURE STATES
+==================================================
+
+If AI provider fails:
+
+show a clear error.
+
+Do not show an empty answer.
+
+If retrieval fails:
+
+show:
+
+"Reliable motorcycle-specific information could not be retrieved."
+
+If source is missing:
+
+say so.
+
+If the question is unrelated:
+
+answer normally but do not pretend it is manufacturer information.
+
+==================================================
+30. AI CONVERSATION STORAGE
+==================================================
+
+Store conversations per:
+
+user
+motorcycle
+conversation
+
+A user may have different conversations for different motorcycles.
+
+Switching motorcycle must switch context.
+
+Do not mix:
+
+Bike A history
+with
+Bike B history.
+
+==================================================
+31. MOTORCYCLE HEALTH SCORE
+==================================================
+
+Implement a deterministic Motorcycle Health Score.
+
+Do NOT ask AI to randomly invent a percentage.
+
+The score should be explainable.
+
+Example:
+
+0–100
+
+Possible components:
+
+maintenance consistency
+overdue maintenance
+service history completeness
+oil service status
+brake status
+tire status
+chain status
+battery status
+cooling system status
+suspension status
+warning events
+major repairs
+document completeness
+mileage consistency
+ownership/history continuity
+
+Use a transparent weighted scoring engine.
+
+Example concept:
+
+healthScore =
+maintenanceScore * 0.25 +
+serviceHistoryScore * 0.15 +
+criticalComponentsScore * 0.25 +
+warningScore * 0.15 +
+documentationScore * 0.10 +
+mileageIntegrityScore * 0.10
+
+The exact weights should be centralized and configurable.
+
+Do not present the score as a mechanical diagnostic.
+
+It is:
+
+"RAHAL Motorcycle Health Score based on available records."
+
+==================================================
+32. INSUFFICIENT DATA
+==================================================
+
+If there is not enough data:
+
+DO NOT show a misleading high score.
+
+Example:
+
+"Health Score unavailable — insufficient motorcycle history."
+
+Or:
+
+"Health Score 78/100 — based on 62% of recommended records."
+
+Make data completeness visible.
+
+==================================================
+33. HEALTH SCORE EXPLANATION
+==================================================
+
+User must be able to open the Health Score and see:
+
+Overall score
+Maintenance
+Brakes
+Tires
+Chain
+Battery
+Cooling
+Suspension
+Warnings
+Documentation
+History completeness
+
+Each component should explain why its score exists.
+
+AI may explain the deterministic score.
+
+AI must not alter the score.
+
+==================================================
+34. MOTORCYCLE PASSPORT
+==================================================
+
+Create Motorcycle Passport architecture.
+
+Passport belongs to motorcycle.
+
+It should contain:
+
+RAHAL Motorcycle ID
+manufacturer
+model
+year
+current mileage
+Health Score
+history completeness
+maintenance timeline
+completed services
+upcoming maintenance
+parts replaced
+repairs
+documents
+verification levels
+ownership history where authorized
+
+Passport must be useful for:
+
+- owner
+- workshop
+- buyer
+- future owner
+
+==================================================
+35. PRIVACY IN PASSPORT
+==================================================
+
+Never expose previous owner's personal information.
+
+Passport can show:
+
+"Previous ownership transfer recorded"
+
+without exposing private identity details.
+
+Personal account information remains private.
+
+==================================================
+36. OWNERSHIP TRANSFER
+==================================================
+
+Motorcycle ownership transfer must preserve motorcycle history.
+
+Flow:
+
+Current Owner
+→ chooses Transfer Ownership
+→ system creates secure transfer code
+→ current owner explicitly confirms
+→ current owner gives code to buyer
+→ buyer logs into RAHAL
+→ buyer enters Motorcycle ID + transfer code
+→ system verifies transfer
+→ motorcycle ownership changes
+→ history remains attached to motorcycle
+→ previous owner loses edit access
+→ audit log created
+
+The transfer code must:
+
+- expire
+- be one-time use
+- be securely generated
+- never be stored in plaintext if avoidable
+- be invalidated after successful transfer
+
+Never allow transfer using Motorcycle ID alone.
+
+==================================================
+37. OWNERSHIP AUDIT
+==================================================
+
+Record:
+
+transfer_id
+motorcycle_id
+previous_owner
+new_owner
+created_at
+completed_at
+status
+initiated_by
+audit_metadata
+
+Previous owner must not be able to edit the motorcycle after successful transfer.
+
+Historical records remain immutable unless a controlled correction mechanism exists.
+
+==================================================
+38. HISTORY IMMUTABILITY
+==================================================
+
+Critical historical records should not simply be deleted or overwritten.
+
+Use audit-friendly behavior.
+
+For example:
+
+Maintenance record created
+→ later correction
+→ original record preserved
+→ correction recorded
+
+This is important for future buyer confidence.
+
+==================================================
+39. VERIFICATION LEVELS
+==================================================
+
+Use:
+
+SELF_RECORDED
+DOCUMENT_VERIFIED
+WORKSHOP_VERIFIED
+MANUFACTURER_VERIFIED
+
+Example:
+
+User enters oil change:
+SELF_RECORDED
+
+User uploads receipt:
+DOCUMENT_VERIFIED
+
+Workshop confirms service:
+WORKSHOP_VERIFIED
+
+Manufacturer/authorized source confirms specification:
+MANUFACTURER_VERIFIED
+
+Do not let users manually claim manufacturer verification.
+
+==================================================
+40. MOTORCYCLE IMAGE SYSTEM
+==================================================
+
+Motorcycle images must match the exact motorcycle whenever possible.
+
+Do not show a visually similar but wrong motorcycle as if it were exact.
+
+Image priority:
+
+1. User-uploaded image
+2. Verified exact manufacturer/model/year image
+3. Verified model image with clear uncertainty
+4. Neutral motorcycle placeholder
+
+Never silently use an unrelated model.
+
+==================================================
+41. DOCUMENT STORAGE
+==================================================
+
+Architecture must support:
+
+manuals
+receipts
+service invoices
+inspection documents
+insurance documents
+photos
+other motorcycle documents
+
+Metadata should include:
+
+document_id
+motorcycle_id
+type
+file_name
+storage_key
+uploaded_by
+created_at
+
+Actual files should use proper object storage in production.
+
+Do not rely permanently on local phone file paths.
+
+==================================================
+42. MEDIA STORAGE
+==================================================
+
+The final system needs cloud storage for:
+
+motorcycle images
+maintenance photos
+receipts
+documents
+Passport attachments
+
+Use an abstraction so storage can be changed later.
+
+Do not expose private storage files publicly without authorization.
+
+==================================================
+43. LOCAL OFFLINE CACHE
+==================================================
+
+Local storage can be used for:
+
+- cached motorcycle
+- temporary ride data
+- unsent maintenance records
+- UI preferences
+
+But server remains authoritative.
+
+Implement safe sync behavior.
+
+Do not overwrite newer server data with stale local data.
+
+==================================================
+44. AUTHENTICATION
+==================================================
+
+Use Clerk already present in the project.
+
+Support:
+
+email signup
+email verification
+login
+password reset
+Google
+Apple where configured
+
+Every API request must verify authenticated identity.
+
+Never trust:
+
+user_id
+owner_id
+garage_id
+
+sent from client without server-side verification.
+
+==================================================
+45. ACCOUNT DATA RECOVERY TEST
+==================================================
+
+Test:
+
+Create account
+→ add motorcycle
+→ add history
+→ logout
+→ login
+→ verify everything returns
+
+Also test:
+
+Switch motorcycle
+→ AI context changes
+→ history changes
+→ maintenance changes
+→ Health Score changes
+
+==================================================
+46. HOME SCREEN
+==================================================
+
+Home should display selected motorcycle.
+
+Useful information:
+
+motorcycle image
+name
+mileage
+Health Score
+next maintenance
+upcoming maintenance
+recent ride
+quick actions
+
+Clickable cards must actually navigate.
+
+No dead buttons.
+
+Audit every touchable-looking UI element.
+
+==================================================
+47. MAINTENANCE CENTER
+==================================================
+
+Maintenance Center must support:
+
+Upcoming
+Overdue
+Completed
+History
+Service details
+Complete service
+Edit/correct record where allowed
+
+Every action must work.
+
+No visual-only buttons.
+
+==================================================
+48. RIDE HISTORY
+==================================================
+
+Show:
+
+date
+distance
+duration
+average speed
+max speed
+
+Allow user to open a ride.
+
+Do not lose saved rides after logout/login.
+
+==================================================
+49. PARTS
+==================================================
+
+Support motorcycle-specific parts records.
+
+Fields:
+
+part name
+part number
+brand
+installed date
+installed mileage
+cost
+notes
+document/photo
+
+Future AI may use this history.
+
+==================================================
+50. FUEL
+==================================================
+
+Support:
+
+date
+mileage
+liters
+price
+total cost
+station optional
+notes
+
+Future analytics can calculate:
+
+fuel economy
+cost per km
+monthly spending
+
+==================================================
+51. EXPENSES
+==================================================
+
+Support:
+
+maintenance
+parts
+fuel
+insurance
+registration
+accessories
+other
+
+Keep motorcycle-specific accounting.
+
+==================================================
+52. LOCALIZATION
+==================================================
+
+Supported languages must include:
+
+English
+Arabic
+Turkish
+
+Architecture must allow more languages later.
+
+Hebrew must NOT be included.
+
+Arabic must have true RTL behavior.
+
+Do not merely translate visible labels.
+
+Translate:
+
+buttons
+errors
+empty states
+AI UI
+maintenance
+map
+forms
+settings
+validation
+loading
+notifications
+
+Audit for leftover English strings in Arabic/Turkish screens.
+
+==================================================
+53. RTL
+==================================================
+
+Arabic must correctly mirror:
+
+navigation
+cards
+forms
+icons where direction matters
+text alignment
+back navigation where appropriate
+spacing
+
+Numbers should remain readable.
+
+Do not break layout when switching languages.
+
+==================================================
+54. UI PRINCIPLES
+==================================================
+
+Maintain the existing RAHAL dark-first motorcycle-focused design.
+
+Prioritize:
+
+simple
+premium
+clean
+fast
+easy to understand
+
+Do not overload screens with unnecessary information.
+
+Do not redesign the whole app unless necessary.
+
+==================================================
+55. ERROR STATES
+==================================================
+
+Every network feature needs:
+
+loading
+success
+empty
+error
+retry
+
+Examples:
+
+AI unavailable
+Map unavailable
+GPS unavailable
+No maintenance data
+No documents
+No history
+No internet
+Permission denied
+
+Do not leave blank screens.
+
+==================================================
+56. SECURITY
+==================================================
+
+Server-side authorization is mandatory.
+
+A user can only access:
+
+their garages
+their motorcycles
+their history
+their documents
+their conversations
+
+Ownership transfer is a controlled exception.
+
+Validate all IDs.
+
+Validate all ownership relationships.
+
+Validate all uploaded files.
+
+Do not expose secrets in mobile code.
+
+Never put AI API keys in the client.
+
+Never put database credentials in the client.
+
+==================================================
+57. AI API SECURITY
+==================================================
+
+AI provider keys must remain server-side.
+
+Client:
+
+POST /api/ai/chat
+
+Server:
+
+authenticate
+→ validate motorcycle ownership
+→ retrieve context
+→ retrieve knowledge
+→ call AI
+→ save response
+→ return result
+
+Never:
+
+client
+→ directly call OpenAI with secret key
+
+==================================================
+58. API DESIGN
+==================================================
+
+Use clean resource-oriented APIs.
+
+Conceptually:
+
+GET /api/garages
+POST /api/garages
+
+GET /api/motorcycles
+POST /api/motorcycles
+GET /api/motorcycles/:id
+PATCH /api/motorcycles/:id
+
+GET /api/motorcycles/:id/maintenance
+POST /api/motorcycles/:id/maintenance
+POST /api/motorcycles/:id/maintenance/:recordId/complete
+
+GET /api/motorcycles/:id/rides
+POST /api/motorcycles/:id/rides
+
+GET /api/motorcycles/:id/fuel
+POST /api/motorcycles/:id/fuel
+
+GET /api/motorcycles/:id/expenses
+POST /api/motorcycles/:id/expenses
+
+GET /api/motorcycles/:id/parts
+POST /api/motorcycles/:id/parts
+
+GET /api/motorcycles/:id/documents
+POST /api/motorcycles/:id/documents
+
+GET /api/motorcycles/:id/passport
+GET /api/motorcycles/:id/health
+
+POST /api/motorcycles/:id/transfer/start
+POST /api/motorcycles/claim
+
+POST /api/ai/chat
+GET /api/ai/conversations
+
+Use the existing route conventions if already implemented.
+
+==================================================
+59. VALIDATION
+==================================================
+
+Validate:
+
+mileage >= 0
+engine_cc > 0
+year within reasonable range
+distance >= 0
+duration >= 0
+cost >= 0
+fuel liters > 0 where applicable
+
+Never allow NaN/Infinity into database.
+
+==================================================
+60. DEMO MOTORCYCLE
+==================================================
+
+The existing development demo motorcycle may remain during development/testing.
+
+But before production:
+
+REMOVE demo motorcycle creation from new user accounts.
+
+A newly registered user must start with:
+
+empty garage
+
+not:
+
+random CFMOTO motorcycle.
+
+The demo motorcycle should never appear in real customer accounts.
+
+==================================================
+61. TESTING STRATEGY
+==================================================
+
+Create automated tests for:
+
+Motorcycle creation
+Motorcycle ID generation
+Ownership authorization
+Garage ownership
+Maintenance calculation
+Mileage integrity
+Duplicate maintenance prevention
+AI authentication
+AI motorcycle isolation
+Knowledge retrieval
+Health Score
+Ownership transfer
+Transfer code expiration
+Ride distance
+GPS filtering
+Map radius filtering
+Localization
+Arabic RTL where practical
+
+==================================================
+62. CRITICAL AI ISOLATION TEST
+==================================================
+
+Test:
+
+Create Motorcycle A:
+CFMOTO 250CL-X
+
+Create Motorcycle B:
+Yamaha MT-07
+
+Ask AI about Motorcycle A.
+
+AI must not use Motorcycle B data.
+
+Switch to Motorcycle B.
+
+Ask same question.
+
+Context must change.
+
+This test is mandatory.
+
+==================================================
+63. CRITICAL KNOWLEDGE TEST
+==================================================
+
+Test multiple manufacturers.
+
+At minimum:
+
+CFMOTO
+Yamaha
+Honda
+
+The system must prove that the knowledge architecture is generic.
+
+CFMOTO must not have special application logic.
+
+==================================================
+64. CRITICAL CLOUD TEST
+==================================================
+
+Test:
+
+Create account
+→ add motorcycle
+→ close app
+→ reopen
+→ motorcycle remains
+
+Then:
+
+logout
+→ login
+→ motorcycle remains
+
+Then:
+
+login on another supported device/build
+→ motorcycle is retrieved from server
+
+If this cannot currently be tested because native deployment is unavailable, test the server/database flow and clearly mark physical device validation as blocked.
+
+==================================================
+65. CRITICAL MAP TEST
+==================================================
+
+Test with actual coordinates.
+
+Verify:
+
+Nearby fuel
+Nearby workshops
+Nearby dealers
+
+must be geographically near the user's coordinates.
+
+Do not accept a test that returns a place hundreds of kilometers away.
+
+If provider returns bad/unrelated data:
+
+filter it.
+
+If no valid results:
+
+show no results.
+
+Do not fabricate results.
+
+==================================================
+66. CRITICAL GPS TEST
+==================================================
+
+Test:
+
+start ride
+move
+distance increases
+speed updates
+stop ride
+save ride
+motorcycle mileage increases once
+
+Test:
+
+stationary phone
+GPS drift
+distance should not grow significantly from drift.
+
+Test:
+
+bad GPS accuracy
+bad points rejected.
+
+Test:
+
+background native tracking
+must be tested on actual native iOS/Android build.
+
+Do not claim it works in Safari.
+
+==================================================
+67. PHYSICAL DEVICE LIMITATIONS
+==================================================
+
+Be honest about platform limitations.
+
+If the current environment is:
+
+Safari
+Expo web
+browser preview
+
+you cannot claim:
+
+native map works
+background GPS works
+Apple OAuth works
+Android behavior works
+
+Those require native builds/device validation.
+
+Do not fake test results.
+
+==================================================
+68. PRODUCTION READINESS CHECK
+==================================================
+
+Before declaring complete, verify:
+
+TypeScript passes
+database migrations pass
+API health passes
+authentication passes
+authorization passes
+AI API works
+AI motorcycle context works
+knowledge retrieval works
+maintenance works
+cloud persistence works
+map provider works
+GPS foreground works
+GPS background is either verified or clearly blocked
+localization works
+Arabic RTL works
+no dead buttons
+no fake data
+no fake places
+no hardcoded motorcycle-specific logic
+demo account cleanup is ready
+
+==================================================
+69. PERFORMANCE
+==================================================
+
+Do not make unnecessary API requests.
+
+Cache safe data.
+
+Avoid loading entire motorcycle history into every screen.
+
+AI retrieval should only retrieve relevant context.
+
+Map requests should be bounded.
+
+GPS samples should be filtered before persistence.
+
+==================================================
+70. OBSERVABILITY
+==================================================
+
+Add useful server logs for:
+
+AI provider failure
+knowledge retrieval failure
+map provider failure
+GPS save failure
+database failure
+ownership transfer failure
+
+Never log:
+
+passwords
+tokens
+AI API keys
+private documents
+full sensitive user data
+
+==================================================
+71. NO FAKE DATA POLICY
+==================================================
+
+This is absolute.
+
+Do not fabricate:
+
+motorcycles
+maintenance intervals
+shops
+fuel stations
+dealers
+GPS coordinates
+manufacturer specifications
+manuals
+sources
+AI verification
+health data
+
+If data is unavailable:
+
+say unavailable.
+
+==================================================
+72. NO OVERENGINEERING
+==================================================
+
+Do not implement unnecessary enterprise infrastructure.
+
+Build the correct architecture with the simplest reliable implementation.
+
+Do not spend credits rebuilding working components.
+
+Do not add features just because they are possible.
+
+Focus on correctness.
+
+==================================================
+73. IMPLEMENTATION ORDER
+==================================================
+
+Implement in this exact priority:
+
+PHASE A
+Audit current project.
+
+PHASE B
+Fix cloud persistence and ownership.
+
+PHASE C
+Verify motorcycle/garage database architecture.
+
+PHASE D
+Implement Motorcycle ID.
+
+PHASE E
+Implement generic motorcycle knowledge architecture.
+
+PHASE F
+Implement exact motorcycle maintenance ingestion.
+
+PHASE G
+Implement real AI free-text chat with motorcycle context.
+
+PHASE H
+Fix maintenance/history flows.
+
+PHASE I
+Implement Health Score.
+
+PHASE J
+Implement Motorcycle Passport.
+
+PHASE K
+Implement ownership transfer.
+
+PHASE L
+Fix real map and nearby search.
+
+PHASE M
+Finalize GPS foreground behavior.
+
+PHASE N
+Prepare native background GPS configuration.
+
+PHASE O
+Localization and RTL audit.
+
+PHASE P
+Security and authorization audit.
+
+PHASE Q
+Automated tests.
+
+PHASE R
+Production readiness audit.
+
+Do not jump randomly between phases.
+
+==================================================
+74. CREDIT CONSERVATION
+==================================================
+
+Replit credits must be used efficiently.
+
+Before editing:
+
+inspect.
+
+Before creating:
+
+search for existing implementation.
+
+Before replacing:
+
+prove the current implementation is wrong.
+
+Do not regenerate large files unnecessarily.
+
+Do not rewrite the whole project.
+
+Do not install unnecessary dependencies.
+
+Reuse existing dependencies whenever possible.
+
+==================================================
+75. IMPORTANT FINAL ARCHITECTURE
+==================================================
+
+The final conceptual architecture must be:
+
+USER
+ ↓
+ACCOUNT
+ ↓
+GARAGE
+ ↓
+MOTORCYCLE
+ ↓
+RAHAL MOTORCYCLE ID
+ ↓
+EXACT MOTORCYCLE IDENTITY
+ ↓
+OFFICIAL KNOWLEDGE
+ ↓
+MAINTENANCE
+ ↓
+HISTORY
+ ↓
+RIDES
+ ↓
+FUEL
+ ↓
+EXPENSES
+ ↓
+PARTS
+ ↓
+DOCUMENTS
+ ↓
+HEALTH SCORE
+ ↓
+MOTORCYCLE PASSPORT
+ ↓
+OWNERSHIP TRANSFER
+
+AI sits across the motorcycle data layer:
+
+USER QUESTION
+ ↓
+SELECTED MOTORCYCLE
+ ↓
+EXACT IDENTITY
+ ↓
+RELEVANT HISTORY
+ ↓
+OFFICIAL KNOWLEDGE
+ ↓
+AI
+ ↓
+ANSWER + SOURCE + CONFIDENCE
+
+Map:
+
+PHONE GPS
+ ↓
+CURRENT COORDINATES
+ ↓
+MAP PROVIDER
+ ↓
+REAL NEARBY PLACES
+ ↓
+DISTANCE FILTER
+ ↓
+RAHAL MAP
+
+==================================================
+76. EXAMPLE AI FLOW
+==================================================
+
+User owns:
+
+CFMOTO 250CL-X 2025
+
+current mileage:
+
+0 km
+
+AI asks official knowledge system:
+
+What is the first maintenance?
+
+Knowledge system returns:
+
+Exact source
+Exact motorcycle
+Verified maintenance information
+
+AI answers using that source.
+
+Now user adds:
+
+Yamaha MT-07 2025
+
+Switch motorcycle.
+
+AI context changes automatically.
+
+The AI must NOT continue using CFMOTO information.
+
+==================================================
+77. EXAMPLE OF WRONG IMPLEMENTATION
+==================================================
+
+WRONG:
+
+const DEFAULT_OIL_INTERVAL = 1500;
+
+Every motorcycle receives 1500 km.
+
+WRONG.
+
+==================================================
+78. EXAMPLE OF CORRECT IMPLEMENTATION
+==================================================
+
+CORRECT:
+
+const maintenance = await getVerifiedMaintenanceSchedule({
+    manufacturer,
+    model,
+    variant,
+    year,
+    engineCc,
+    market
+});
+
+if (!maintenance.verified) {
+    return {
+        status: "UNKNOWN",
+        message: "Official maintenance interval unavailable"
+    };
+}
+
+return maintenance;
+
+The actual implementation may differ, but the architecture must follow this principle.
+
+==================================================
+79. HEALTH SCORE EXAMPLE
+==================================================
+
+Do NOT do:
+
+AI: "Your motorcycle is 87% healthy."
+
+without calculation.
+
+Instead:
+
+Health Engine
+→ maintenance status
+→ overdue records
+→ critical components
+→ history completeness
+→ warnings
+→ documentation
+→ mileage integrity
+→ calculate deterministic score
+
+Then AI can explain:
+
+"Your score is 87/100. The main reason it is not higher is that the brake inspection record is missing."
+
+==================================================
+80. OWNERSHIP TRANSFER EXAMPLE
+==================================================
+
+Current owner:
+
+RAHAL-MC-7F29A4D1
+
+starts transfer.
+
+System creates:
+
+transfer code
+
+Buyer receives:
+
+RAHAL-MC-7F29A4D1
++
+transfer code
+
+Buyer claims motorcycle.
+
+Result:
+
+Motorcycle ID stays:
+
+RAHAL-MC-7F29A4D1
+
+History stays attached.
+
+Owner changes.
+
+Previous owner loses edit access.
+
+Buyer continues history.
+
+==================================================
+81. FINAL USER EXPERIENCE
+==================================================
+
+A new user should be able to:
+
+1. Create account.
+2. Create garage.
+3. Add motorcycle.
+4. Receive permanent RAHAL Motorcycle ID.
+5. See correct motorcycle information.
+6. Start riding.
+7. Track distance and speed.
+8. Save ride.
+9. See mileage update.
+10. See maintenance schedule.
+11. Complete maintenance.
+12. Upload receipt/photo.
+13. Ask AI any free-text question.
+14. Receive motorcycle-specific answer.
+15. See source/verification.
+16. See Health Score.
+17. Open Motorcycle Passport.
+18. Add documents.
+19. View complete history.
+20. Transfer motorcycle to another RAHAL user.
+
+==================================================
+82. FINAL ACCEPTANCE CRITERIA
+==================================================
+
+Do NOT tell me "complete" merely because:
+
+the app compiles
+or
+the page loads
+or
+buttons exist.
+
+A feature is complete only if the user can actually use it.
+
+Before final response, provide a strict report:
+
+FEATURE
+STATUS
+WHAT WAS CHANGED
+HOW IT WAS TESTED
+WHAT REMAINS BLOCKED
+
+Use only:
+
+PASS
+PARTIAL
+BLOCKED
+FAIL
+
+Do not hide limitations.
+
+==================================================
+83. FINAL REPORT FORMAT
+==================================================
+
+At the end provide:
+
+1. Cloud Persistence
+2. Authentication
+3. Garage
+4. Multiple Motorcycles
+5. Motorcycle ID
+6. Exact Motorcycle Identification
+7. Official Knowledge
+8. Generic Multi-Manufacturer AI
+9. AI Free Text
+10. Maintenance
+11. Maintenance History
+12. Mileage Integrity
+13. Ride Tracking
+14. Background GPS
+15. Real Map
+16. Nearby Places
+17. Motorcycle Images
+18. Documents
+19. Parts
+20. Fuel
+21. Expenses
+22. Health Score
+23. Motorcycle Passport
+24. Ownership Transfer
+25. Verification System
+26. Localization
+27. Arabic RTL
+28. Security
+29. Automated Tests
+30. Production Readiness
+
+For every item give:
+
+STATUS:
+PASS / PARTIAL / BLOCKED / FAIL
+
+EVIDENCE:
+what was actually tested
+
+REMAINING:
+what still needs work
+
+==================================================
+84. MOST IMPORTANT INSTRUCTION
+==================================================
+
+DO NOT START WRITING RANDOM CODE IMMEDIATELY.
+
+FIRST AUDIT THE CURRENT RAHAL PROJECT.
+
+THEN IMPLEMENT THE ABOVE ARCHITECTURE INTO THE EXISTING PROJECT.
+
+PRESERVE WORKING FEATURES.
+
+FIX BROKEN FEATURES.
+
+DO NOT DUPLICATE FEATURES.
+
+DO NOT HARD-CODE CFMOTO.
+
+DO NOT USE FAKE MAP DATA.
+
+DO NOT USE FAKE GPS.
+
+DO NOT INVENT MANUFACTURER INFORMATION.
+
+DO NOT INVENT MAINTENANCE INTERVALS.
+
+DO NOT MIX MOTORCYCLE DATA.
+
+DO NOT STORE USER DATA ONLY LOCALLY.
+
+DO NOT CLAIM NATIVE FEATURES ARE TESTED IF THEY WERE ONLY TESTED IN WEB PREVIEW.
+
+CFMOTO 250CL-X IS ONLY THE FIRST VALIDATION CASE.
+
+THE FINAL RAHAL SYSTEM MUST WORK GENERICALLY FOR MOTORCYCLES FROM DIFFERENT MANUFACTURERS, MODELS, YEARS, ENGINES, AND MARKETS.
+
+BUILD THE FOUNDATION GENERICALLY.
+
+==================================================
+85. START NOW
+==================================================
+
+Start with the audit.
+
+Do not ask me to repeat requirements contained in this specification.
+
+Inspect the existing implementation and determine what already exists.
+
+Then implement the work in the priority order above.
+
+After each major phase, run the relevant tests.
+
+At the end provide the strict PASS / PARTIAL / BLOCKED / FAIL report.
+
+The objective is not to produce more code.
+
+The objective is to make RAHAL actually work as a reliable motorcycle platform.
+```

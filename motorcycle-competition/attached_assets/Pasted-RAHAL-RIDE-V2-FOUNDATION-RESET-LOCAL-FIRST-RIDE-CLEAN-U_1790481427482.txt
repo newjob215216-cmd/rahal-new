@@ -1,0 +1,955 @@
+RAHAL — RIDE V2 FOUNDATION RESET
+LOCAL-FIRST RIDE + CLEAN UI + PRODUCTION INDEPENDENCE
+
+HIGH PRIORITY.
+
+We have completed multiple real Android tests.
+
+The GPS/location pipeline is working well:
+- location tracking works
+- map follows the user
+- distance calculation works
+- elapsed time works
+- speed works
+- background tracking works
+
+The current problem is NOT primarily GPS.
+
+The current problem is that the Ride UI and Ride state/recovery architecture have become over-patched and are still coupled to server/reconciliation state.
+
+The current Android build can enter a visually stuck Ride state where:
+- controls disappear
+- the UI says it is checking the server
+- Reset Ride does not actually recover the UI
+- restarting the app does not reliably recover the screen
+- the Reset dialog is confusing and appears to describe destructive deletion
+- Saved Rides UI is positioned incorrectly inside the main Ride card
+- the screen has large unused space that is not being used for a proper Saved Rides section
+- server/debug information is visible to the user
+- the experience does not feel like a finished consumer product
+
+I do NOT want another patch on top of the current Ride screen.
+
+I want a clean Ride V2 foundation.
+
+==================================================
+ABSOLUTE RULE
+==================================================
+
+DO NOT rebuild the working GPS engine.
+
+DO NOT rebuild the working Android background location pipeline.
+
+DO NOT change the proven GPS distance algorithm unless a test demonstrates an actual GPS bug.
+
+DO NOT replace the current Android native service just because the UI is broken.
+
+Rebuild the Ride UI and local Ride state layer.
+
+The UI must become a pure projection of deterministic local Ride state.
+
+==================================================
+1. NEW ARCHITECTURAL PRINCIPLE
+==================================================
+
+RAHAL Ride is LOCAL-FIRST.
+
+The device owns the live Ride.
+
+The server is a synchronization target.
+
+The server is NOT the authority for whether the Ride UI has controls.
+
+The server is NOT required for:
+- Start
+- Pause
+- Resume
+- Stop
+- viewing an active Ride
+- recovering an active Ride screen
+- viewing locally saved Rides
+- viewing local Ride details
+- local GPX export
+
+The only normal cloud operation is synchronization after local persistence.
+
+Basic Ride functionality must never depend on the Replit development server.
+
+==================================================
+2. DO NOT PATCH THE CURRENT RIDE SCREEN
+==================================================
+
+Create a clean Ride V2 screen structure.
+
+You may replace the current Ride screen implementation.
+
+Reuse business logic only where it is proven safe.
+
+Do not preserve broken UI structure merely to avoid rewriting components.
+
+The new screen must be designed around the local Ride state store.
+
+==================================================
+3. CANONICAL LOCAL RIDE STORE
+==================================================
+
+Before implementation, inspect the existing persistent Ride storage.
+
+Use the current durable storage if it can support the required guarantees.
+
+If it cannot safely support:
+- multiple completed Rides
+- persistent route data
+- restart recovery
+- independent sync state
+- Trash
+- atomic Save
+- deterministic state reconstruction
+
+then migrate the Ride domain only to a proper persistent local database.
+
+Preferred technology for this Ride-only local persistence:
+
+expo-sqlite
+
+Do NOT migrate the whole application to SQLite in this task.
+
+Do NOT introduce Redux, CRDTs, WatermelonDB, a new state-management framework, or a second offline architecture unless you prove the existing stack cannot meet the requirements.
+
+The goal is a clean Ride-specific persistent store.
+
+==================================================
+4. CANONICAL RIDE RECORD
+==================================================
+
+Every Ride must have a stable:
+
+clientRideId
+
+Local Ride data must contain enough information to reconstruct the entire UI without contacting the server.
+
+At minimum:
+
+- clientRideId
+- accountId
+- motorcycleId
+- state
+- syncStatus
+- startedAt
+- endedAt
+- pausedDuration
+- duration
+- distance
+- route
+- lastLocation
+- lastSpeed
+- maxSpeed if already supported
+- createdAt
+- updatedAt
+- savedAt
+- deletedAt
+- trashExpiresAt
+- syncOperationId
+
+Do not duplicate the authoritative Ride state in unrelated stores.
+
+==================================================
+5. SEPARATE RIDE STATE FROM SYNC STATE
+==================================================
+
+This is critical.
+
+Ride state:
+
+IDLE
+RIDING
+PAUSED
+STOPPED_REVIEW
+SAVED
+TRASHED
+
+Sync state:
+
+LOCAL_ONLY
+SYNC_PENDING
+SYNCING
+SYNCED
+SYNC_FAILED
+
+Sync state must NEVER determine whether Ride controls exist.
+
+Examples:
+
+RIDING + SYNC_FAILED
+→ still RIDING
+→ controls visible
+
+PAUSED + SYNC_PENDING
+→ still PAUSED
+→ controls visible
+
+STOPPED_REVIEW + offline
+→ still STOPPED_REVIEW
+→ Save and Discard visible
+
+The UI must never disappear because the server is unavailable.
+
+==================================================
+6. TIMER ARCHITECTURE
+==================================================
+
+Do NOT make the timer depend on a continuously running JavaScript counter.
+
+The timer must be derived from durable timestamps.
+
+Use:
+
+startedAt
++
+pause intervals / pausedDuration
++
+current timestamp
+
+to calculate elapsed Ride duration.
+
+The UI interval is only a visual refresh mechanism.
+
+If the app is:
+- killed
+- backgrounded
+- restarted
+- recreated
+
+the timer must reconstruct the correct duration from persisted timestamps.
+
+Never depend on the JavaScript process staying alive to preserve elapsed time.
+
+==================================================
+7. SPEED ARCHITECTURE
+==================================================
+
+Speed must come from the latest valid GPS sample.
+
+When paused:
+
+display:
+
+0 km/h
+
+Do NOT create a fake GPS point.
+
+When resumed:
+
+use real incoming GPS data.
+
+If no valid GPS sample exists yet:
+
+display a neutral state such as:
+
+-- km/h
+
+instead of pretending the speed is zero.
+
+==================================================
+8. DISTANCE ARCHITECTURE
+==================================================
+
+Distance must come from persisted Ride data.
+
+The current distance must survive:
+- app restart
+- screen navigation
+- network loss
+- server outage
+
+The server must not be required to calculate the display distance.
+
+Do not rebuild the GPS distance algorithm unless required.
+
+==================================================
+9. START
+==================================================
+
+Start must be completely local.
+
+Flow:
+
+Tap Start
+→ validate local state
+→ create clientRideId
+→ persist RIDING
+→ update UI immediately
+→ start existing GPS pipeline
+→ background sync if needed
+
+No server request may block Start.
+
+==================================================
+10. PAUSE
+==================================================
+
+Tap Pause:
+
+→ local state becomes PAUSED
+→ UI updates immediately
+→ speed becomes 0 km/h
+→ existing GPS lifecycle pauses according to the current native implementation
+→ server synchronization happens separately
+
+No network request may block Pause.
+
+The Pause button must feel instant.
+
+==================================================
+11. RESUME
+==================================================
+
+Tap Resume:
+
+→ local state becomes RIDING
+→ UI updates immediately
+→ existing GPS lifecycle resumes
+→ speed returns from real GPS samples
+
+No network request may block Resume.
+
+==================================================
+12. STOP
+==================================================
+
+Tap Stop:
+
+→ local state becomes STOPPED_REVIEW
+→ existing GPS pipeline is safely stopped
+→ Ride summary appears immediately
+
+The screen must immediately show:
+
+SAVE RIDE
+DISCARD
+
+No server dependency.
+
+==================================================
+13. RESET / RECOVERY
+==================================================
+
+The existing Reset button is not acceptable.
+
+Remove the current destructive/confusing Reset dialog.
+
+Reset must NOT:
+- delete GPS
+- delete saved Rides
+- delete the journal
+- contact the server just to recover the screen
+- create a new Ride
+- destroy local state
+
+Reset is a local UI/state recovery action.
+
+Preferred UI:
+
+A compact circular refresh icon:
+
+↻
+
+Place it in the Ride header near the motorcycle information/status area.
+
+It must visually behave like a standard refresh/reload control.
+
+On press:
+
+1. Read canonical local Ride state.
+2. Read active Ride pointer.
+3. Read current clientRideId.
+4. Rehydrate the screen.
+5. Recompute duration.
+6. Restore correct controls.
+7. Restore distance.
+8. Restore speed from the latest valid point.
+9. Restore GPS tracking state if the current native lifecycle requires it.
+10. Keep pending synchronization completely separate.
+
+The Reset action must resolve locally.
+
+It must not open a warning dialog saying that Ride records may be deleted.
+
+If local state is missing or inconsistent, show a small non-destructive recovery message and recover to the safest valid local state.
+
+==================================================
+14. RIDE SCREEN V2 LAYOUT
+==================================================
+
+Create a clean consumer-grade Ride screen.
+
+DO NOT keep the current layout.
+
+Suggested structure:
+
+HEADER
+- Ride title
+- motorcycle name/model
+- compact GPS/tracking status
+- circular Reset icon on the right
+
+STATUS CARD
+- current Ride state
+- large elapsed time
+- distance
+- current speed
+
+MAP / LIVE LOCATION AREA
+- use existing map/tracking implementation if currently part of Ride
+- do not rebuild map technology
+
+PRIMARY CONTROLS
+
+RIDING:
+- Pause
+- Stop
+
+PAUSED:
+- Resume
+- Stop
+
+STOPPED_REVIEW:
+- Save Ride
+- Discard
+
+Buttons must be obvious, aligned, large enough, and visually consistent.
+
+Never hide controls because of sync state.
+
+==================================================
+15. REMOVE DEBUG / INTERNAL UI
+==================================================
+
+No developer strings in production UI.
+
+Never show:
+
+ride.foregroundOnly
+
+Never show raw:
+- reconciliation
+- command queue
+- pending command
+- internal GPS flags
+- storage keys
+- implementation names
+
+Translate technical state into human language.
+
+Example:
+
+GPS tracking active
+
+GPS signal weak
+
+GPS temporarily unavailable
+
+Saved on this device
+
+Syncing
+
+Synced
+
+Do not expose internal architecture to riders.
+
+==================================================
+16. SAVED RIDES UI
+==================================================
+
+Do NOT place:
+
+"Show Saved Rides"
+
+as a floating text/button above the main timer.
+
+The current placement wastes the screen hierarchy.
+
+Use the large empty area below the main Ride card.
+
+Create a section:
+
+SAVED RIDES
+
+Display up to 3 recent Ride cards.
+
+Each card can show:
+
+- date
+- local time
+- duration
+- distance
+- motorcycle
+- sync status
+
+Example:
+
+Today
+20:42
+24 min
+3.91 km
+S 1000 RR
+Synced
+
+Then:
+
+Show more
+
+The user taps a card to open Ride Detail.
+
+Show more opens the full local Ride History.
+
+The saved Ride section must load locally.
+
+It must work offline.
+
+==================================================
+17. RIDE HISTORY
+==================================================
+
+Create a clean Ride History screen.
+
+Every saved Ride is stored locally first.
+
+Each item:
+
+- date
+- local time
+- duration
+- distance
+- motorcycle
+- sync status
+
+History must work offline.
+
+Do not require server response just to display local rides.
+
+==================================================
+18. RIDE DETAIL
+==================================================
+
+Opening a Ride must work offline.
+
+Show:
+
+- motorcycle
+- date
+- local time
+- duration
+- distance
+- route if locally available
+- max speed if available
+- sync status
+
+Actions:
+
+- Export GPX
+- Share
+- Delete
+
+Local GPX export must not require server confirmation.
+
+==================================================
+19. DELETE + GENERAL TRASH
+==================================================
+
+Create ONE general Trash system.
+
+Do not create completely separate Trash implementations.
+
+Trash categories:
+
+- Motorcycles
+- Rides
+- future categories can be added later
+
+Motorcycle Trash:
+KEEP existing 30-day behavior.
+
+Ride Trash:
+7 days.
+
+Saved Ride:
+
+Delete
+→ Ride Trash
+→ 7-day restoration window
+→ Restore
+
+Stopped unsaved Ride:
+
+Discard
+→ existing 10-second Undo
+→ Ride Trash after Undo expires
+→ 7-day restoration window
+
+Restore must preserve:
+
+same clientRideId
+same route
+same distance
+same duration
+same timestamp
+
+Never create a duplicate Ride during Restore.
+
+==================================================
+20. LOCAL SAVE
+==================================================
+
+Save must be:
+
+LOCAL FIRST
+
+Flow:
+
+Tap Save
+→ persist full Ride locally
+→ place in Saved Rides immediately
+→ show success immediately
+→ mark sync pending
+→ attempt server sync asynchronously
+
+Offline:
+
+Saved on this device
+Sync pending
+
+Online:
+
+Saved on this device
+Syncing
+→ Synced
+
+Server failure must not make the Ride disappear.
+
+==================================================
+21. SERVER SYNC
+==================================================
+
+Keep the existing server API where possible.
+
+The server is a synchronization destination.
+
+Each Ride sync operation must be identified by clientRideId and a stable idempotency identity.
+
+Ride A server response must never affect Ride B.
+
+Do not allow a failed server operation to block local Ride controls.
+
+A FIFO outbox may remain for cloud delivery, but local Rides must never depend on FIFO success.
+
+==================================================
+22. ANDROID FOREGROUND NOTIFICATION
+==================================================
+
+This is a separate layer from the Ride UI.
+
+When a Ride starts and Android background tracking becomes active, the user must receive a persistent Android foreground notification.
+
+First requirement:
+
+THE NOTIFICATION MUST ACTUALLY APPEAR RELIABLY.
+
+Do not build a second competing GPS service.
+
+Inspect the existing Expo Location fork and foreground-service lifecycle.
+
+Preserve the single existing foreground service.
+
+Ensure:
+- notification channel exists
+- permission state is correct
+- notification appears when tracking starts
+- notification remains while app is backgrounded
+- notification state reflects RIDING vs PAUSED
+- notification is removed when Ride fully stops
+
+Do not add notification action buttons until the persistent notification itself is proven reliable.
+
+Action buttons can be a follow-up native enhancement.
+
+==================================================
+23. PRODUCTION INDEPENDENCE / AUTHENTICATION
+==================================================
+
+There is another serious issue:
+
+The current installed APK appears unable to log in unless the Replit development page/server is open.
+
+This is NOT acceptable for beta or production.
+
+Do not assume the cause.
+
+Perform a complete read-only environment/auth audit first.
+
+Find exactly:
+
+- production API base URL
+- preview API base URL
+- development API base URL
+- auth issuer
+- OAuth authorization endpoint
+- token endpoint
+- OAuth redirect URI
+- native app scheme
+- callback handling
+- environment variables embedded into the APK
+- any hardcoded Replit URL
+- any localhost URL
+- any development-only API dependency
+- any server route that exists only while Replit workspace is running
+
+The final mobile app must NOT depend on:
+- Replit Preview
+- Replit dev server
+- localhost
+- the developer laptop
+- an open browser window
+- a running development workspace
+
+Development:
+
+Mobile → dev backend
+
+Beta:
+
+Mobile → stable beta backend
+
+Production:
+
+Mobile → stable production backend
+
+Replit may remain the development/build environment.
+
+It must NOT be a runtime requirement for the shipped app.
+
+Do not break current authentication.
+
+First identify the exact cause.
+
+Then implement the smallest clean environment separation.
+
+If authentication requires a backend exchange for a secret/protected provider, that backend must be a stable deployed production/beta service, not the Replit development server.
+
+==================================================
+24. ENVIRONMENT CONFIGURATION
+==================================================
+
+Create clear environment separation.
+
+At minimum:
+
+development
+preview/beta
+production
+
+The build must clearly know which backend it is using.
+
+Do not allow production or beta builds to silently fall back to a Replit development URL.
+
+Fail fast on missing required production configuration.
+
+==================================================
+25. REPLIT INDEPENDENCE
+==================================================
+
+The project must remain deployable independently of Replit.
+
+A future developer should be able to:
+
+- clone repository
+- install dependencies
+- configure environment
+- build Android/iOS
+- run API against the production/beta backend
+- run the app
+
+without needing the Replit workspace to be running.
+
+Document the required environment variables.
+
+Do not hardcode Replit workspace URLs into application logic.
+
+==================================================
+26. DO NOT REBUILD WORKING GPS
+==================================================
+
+Do NOT touch these unless a test proves they are broken:
+
+- GPS sampling
+- location accuracy configuration
+- distance algorithm
+- map tracking
+- background location task
+- Android location service lifecycle
+- native MapLibre implementation
+
+The current GPS pipeline is not the main problem.
+
+We are rebuilding the Ride state/UI layer around it.
+
+==================================================
+27. TESTS
+==================================================
+
+Add focused tests for the new architecture.
+
+Timer:
+- restart reconstruction
+- pause duration
+- resume
+- stopped duration
+
+State:
+- RIDING controls
+- PAUSED controls
+- STOPPED_REVIEW controls
+- sync state never hides controls
+
+Reset:
+- reset while RIDING
+- reset while PAUSED
+- reset while STOPPED_REVIEW
+- reset after server failure
+- repeated reset
+- reset offline
+
+Offline:
+- Start offline
+- Pause offline
+- Resume offline
+- Stop offline
+- Save offline
+- Restart offline
+- View History offline
+- View Detail offline
+- Export GPX offline
+
+Multiple rides:
+- Ride A saved locally
+- Ride B starts
+- Ride A does not block Ride B
+- both survive restart
+- both sync independently
+
+Trash:
+- Discard + 10-second Undo
+- Ride Trash 7 days
+- Restore keeps same Ride ID
+- saved Ride deletion
+- restore saved Ride
+- Motorcycle Trash remains 30 days
+
+Auth:
+- beta APK does not depend on Replit
+- production config does not point to development URL
+- OAuth/native redirect is correct
+- login works when Replit workspace is completely closed
+
+==================================================
+28. PHYSICAL ANDROID ACCEPTANCE TEST
+==================================================
+
+Do not claim completion from TypeScript/unit tests alone.
+
+Build a fresh APK.
+
+Upgrade without clearing data.
+
+Test:
+
+A. Internet ON
+Start → Pause → Resume → Stop → Save
+
+B. Internet OFF
+Start → move → Pause → Resume → Stop → Save
+
+C. Restart offline
+Close app completely.
+Reopen.
+Ride/history must remain.
+
+D. Multiple rides offline
+Save Ride A.
+Start Ride B.
+Save Ride B.
+Both remain.
+
+E. Reset
+Force the UI into a recoverable stale state if possible.
+Press Reset.
+Screen must recover without server.
+
+F. Background
+Start Ride.
+Leave app.
+Lock screen.
+Verify GPS continues.
+
+G. Notification
+Verify Android foreground Ride notification appears.
+
+H. Authentication
+Close Replit completely.
+Close browser.
+Open installed APK.
+Login.
+
+If login fails, report the exact production endpoint/auth failure.
+Do not workaround by opening Replit.
+
+==================================================
+29. IMPLEMENTATION RULE
+==================================================
+
+Do not return an audit-only response.
+
+You are authorized to implement this.
+
+However:
+
+Do not make speculative large migrations.
+
+Use the smallest clean architecture that actually satisfies the requirements.
+
+If existing storage is sufficient:
+keep it.
+
+If it cannot guarantee durable local Ride state:
+migrate the Ride domain only to SQLite.
+
+Do not rebuild unrelated app systems.
+
+==================================================
+30. FINAL REPORT
+==================================================
+
+Return:
+
+1. Exact root cause of the old stuck Ride UI.
+2. Why the previous Reset implementation failed.
+3. New Ride V2 architecture.
+4. Local persistence mechanism.
+5. Timer architecture.
+6. Speed architecture.
+7. Save/sync architecture.
+8. Saved Ride architecture.
+9. Trash architecture.
+10. Notification status.
+11. Authentication/development-server dependency root cause.
+12. Environment separation implemented.
+13. Files changed.
+14. Database migrations, if any.
+15. Tests passed.
+16. Remaining physical-device risks.
+17. Exact command/profile used for the APK.
+18. Exact backend URL/environment used by the APK.
+
+Do not claim that production authentication is fixed unless the installed APK works while the Replit workspace is completely closed.
+
+Do not claim Android notification success unless it is physically verified.

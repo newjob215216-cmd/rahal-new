@@ -1,0 +1,158 @@
+RAHAL — PHASE 7 CONTRACT FIX AND TEST CLEANUP
+
+We have completed the read-only classification.
+
+There are three issues:
+
+A. First-service test setup error
+B. Current production API response bug
+C. Stale maintenance test contract
+
+Proceed in this exact order.
+
+==================================================
+1. FIX THE REAL PRODUCTION BUG — CASE B
+==================================================
+
+The authoritative maintenance completion endpoint:
+
+POST /motorcycles/:motorcycleId/maintenance/complete
+
+constructs a response containing motorcycleId, but the implementation reads:
+
+record.motorcycle_id
+
+while the inserted record exposes:
+
+record.motorcycleId
+
+As a result, the JSON response omits motorcycleId.
+
+Fix the production response mapping so the endpoint returns the correct motorcycleId.
+
+Requirements:
+
+- Preserve the existing authoritative completion behavior.
+- Do not weaken ownership checks.
+- Do not change mileage authority.
+- Do not change revision/CAS behavior.
+- Do not reopen generic maintenance-record creation.
+- Do not change maintenance scheduling semantics.
+- Do not change database schema unless absolutely necessary.
+- Prefer the smallest production fix at the response-mapping boundary.
+- Preserve the existing API shape except for correcting the missing motorcycleId field.
+
+Add a focused regression test proving:
+
+- authoritative completion succeeds
+- response contains motorcycleId
+- returned motorcycleId matches the target motorcycle
+- cross-owner completion remains rejected
+- replay/idempotency behavior remains intact if covered by the existing test
+
+==================================================
+2. FIX CASE A — TEST SETUP ONLY
+==================================================
+
+The first-service test currently attempts to PATCH currentMileage through:
+
+PATCH /motorcycles/:motorcycleId
+
+That route intentionally allows profile fields only and rejects currentMileage.
+
+Do NOT change that production contract.
+
+Update only the Phase 7 test setup so mileage is established through the authoritative mileage path already supported by the system.
+
+Do not fake the revision.
+Do not bypass CAS.
+Do not modify mileage authority.
+Do not change the production Garage PATCH route.
+
+The test must still genuinely verify the intended maintenance status transition.
+
+==================================================
+3. FIX CASE C — TEST CONTRACT ONLY
+==================================================
+
+The Phase 7 test expects:
+
+POST /motorcycles/:motorcycleId/maintenance-records → 201
+
+The current production contract intentionally rejects generic creation with 400 and requires the authoritative completion command.
+
+Do NOT reopen that generic POST endpoint.
+
+Update the stale Phase 7 test/setup to use the current authoritative completion flow where appropriate.
+
+Preserve meaningful assertions around:
+- authoritative completion
+- self-reported completion
+- mutation restrictions
+- prevention of unauthorized elevation/removal
+
+Do not merely change 201 to 400 without preserving the actual business invariant.
+
+==================================================
+4. REGRESSION PROTECTION
+==================================================
+
+Run:
+
+- focused Phase 7 tests
+- full Phase 7 suite
+- focused maintenance completion regression test
+- directly related manufacturer-evidence test
+- Phase 12 suite
+- TypeScript checks
+- API build
+- git diff --check
+
+Do not modify unrelated systems.
+
+Do not change:
+- ownership
+- mileage authority
+- revision/CAS
+- manufacturer evidence rules
+- Garage
+- sync
+- Health Score
+- AI
+- billing
+- storage
+- authentication
+- navigation
+
+==================================================
+5. FINAL REPORT
+==================================================
+
+Return:
+
+A. Production bug fixed
+- exact file
+- exact cause
+- exact fix
+
+B. Test setup correction
+- exact Phase 7 setup change
+
+C. Test contract correction
+- exact Phase 7 test change
+
+D. Tests added
+E. Tests run and results
+F. Production files changed
+G. Protected systems confirmed untouched
+H. Any remaining failures
+I. Whether any failure is:
+   - CURRENT PRODUCTION BUG
+   - STALE TEST CONTRACT
+   - TEST SETUP ERROR
+   - BLOCKED — EXTERNAL
+
+Do not start Phase 3.
+Do not begin unrelated feature development.
+
+Stop after this task for review.

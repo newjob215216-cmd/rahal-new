@@ -1,0 +1,80 @@
+import { randomUUID } from "node:crypto";
+import { Storage } from "@google-cloud/storage";
+import { isPrivateObjectPath } from "../objectStorage";
+import type { ObjectStorageAdapter, StoredObject } from "./types";
+
+function sidecarUrl(): string {
+  const configured = process.env.REPLIT_OBJECT_STORAGE_SIDECAR_URL ?? "http://127.0.0.1:1106";
+  const url = new URL(configured);
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash || url.pathname !== "/") {
+    throw new Error("Invalid Replit object storage sidecar URL");
+  }
+  return url.origin;
+}
+
+function privateDir(): string {
+  const dir = process.env.PRIVATE_OBJECT_DIR?.replace(/\/$/, "");
+  if (!dir) throw new Error("PRIVATE_OBJECT_DIR is not configured");
+  return dir;
+}
+
+function split(path: string) {
+  const pieces = path.replace(/^\//, "").split("/");
+  if (pieces.length < 2) throw new Error("Invalid object storage path");
+  return { bucket: pieces[0], name: pieces.slice(1).join("/") };
+}
+
+export class ReplitObjectStorageAdapter implements ObjectStorageAdapter {
+  private readonly sidecar = sidecarUrl();
+  private readonly client = new Storage({
+    credentials: {
+      audience: "replit",
+      subject_token_type: "access_token",
+      token_url: `${this.sidecar}/token`,
+      type: "external_account",
+      credential_source: {
+        url: `${this.sidecar}/credential`,
+        format: { type: "json", subject_token_field_name: "access_token" },
+      },
+      universe_domain: "googleapis.com",
+    },
+    projectId: "",
+  });
+
+  private providerPath(objectPath: string) {
+    if (!isPrivateObjectPath(objectPath)) throw new Error("Invalid object path");
+    return split(`${privateDir()}/${objectPath.slice("/objects/".length)}`);
+  }
+
+  async uploadUrl() {
+    const fullPath = `${privateDir()}/uploads/${randomUUID()}`;
+    const { bucket, name } = split(fullPath);
+    const response = await fetch(`${this.sidecar}/object-storage/signed-object-url`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        bucket_name: bucket,
+        object_name: name,
+        method: "PUT",
+        expires_at: new Date(Date.now() + 900_000).toISOString(),
+      }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) throw new Error("Unable to sign object URL");
+    const { signed_url } = await response.json() as { signed_url: string };
+    return { uploadURL: signed_url, objectPath: `/objects/uploads/${name.split("/").pop()}` };
+  }
+
+  async file(objectPath: string): Promise<StoredObject> {
+    const { bucket, name } = this.providerPath(objectPath);
+    const file = this.client.bucket(bucket).file(name);
+    if (!(await file.exists())[0]) throw new Error("Object not found");
+    return file;
+  }
+
+  async delete(objectPath: string): Promise<void> {
+    if (!isPrivateObjectPath(objectPath)) return;
+    const { bucket, name } = this.providerPath(objectPath);
+    await this.client.bucket(bucket).file(name).delete({ ignoreNotFound: true });
+  }
+}

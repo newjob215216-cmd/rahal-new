@@ -1,0 +1,272 @@
+RAHAL PHYSICAL DEVICE AUTHENTICATION REGRESSION — STOP EAS BUILDS
+
+We now have a real standalone Android preview APK installed on a physical device.
+
+The APK launches correctly.
+
+However, physical-device acceptance found two immediate blocking UX/auth issues:
+
+1. Google sign-in fails from the Android standalone APK.
+2. The top-right X button on the authentication screen is visually present but does not dismiss the screen.
+
+Do NOT start another EAS build.
+
+Do NOT make broad UI changes.
+
+Do NOT replace Clerk.
+
+Do NOT migrate authentication providers.
+
+Do NOT change the MapLibre implementation.
+
+Do NOT touch Google Maps/navigation.
+
+We need root-cause diagnosis and local validation first.
+
+==================================================
+P0 — GOOGLE SIGN-IN REGRESSION
+==================================================
+
+Observed on the standalone Android preview APK:
+
+The Google sign-in button is rendered correctly.
+
+When tapped, authentication does not complete and the UI ends in the generic Arabic failure message.
+
+This is a REGRESSION because Google sign-in worked on an earlier physical Android build.
+
+Do not assume the cause.
+
+Trace the entire current Google authentication path.
+
+Inspect the exact installed versions and implementation of:
+
+- @clerk/expo
+- @clerk/expo-google-signin if present
+- expo-auth-session if present
+- expo-web-browser if used
+- expo-linking
+- ClerkProvider configuration
+- app.config / app.json plugins
+- Android package / applicationId
+- Expo scheme
+- EAS profile environment variables
+- preview-maplibre-beta env configuration
+- development-maplibre-beta env configuration
+- Google native credentials/configuration
+- Clerk Native Applications configuration assumptions
+- Google social connection configuration
+- redirect/callback handling
+- auth.tsx and every Google button handler
+- any feature/profile gating around Google auth
+
+CRITICAL:
+
+Compare the last known working Android Google-auth build with the current preview-maplibre-beta build.
+
+Find exactly what changed.
+
+Do not infer from the UI alone.
+
+Log and expose a safe internal diagnostic code for the failure stage, without logging tokens, user credentials, OAuth codes, or private account data.
+
+The user-facing error must remain safe and Arabic.
+
+Test the following possible native failure points:
+
+A. native Google module unavailable
+B. Google native module installed but not autolinked
+C. Clerk Google native integration not configured
+D. Android package mismatch
+E. Google credential/client mismatch
+F. Clerk native application registration mismatch
+G. missing preview profile environment variable
+H. callback/redirect mismatch
+I. Google social connection disabled
+J. session activation failure after Google authentication
+K. account bootstrap failure after successful Google authentication
+
+The implementation must clearly distinguish:
+"Google provider never opened"
+from
+"Google provider opened but returned failure"
+from
+"Google succeeded but Clerk session activation failed"
+from
+"Clerk succeeded but RAHAL account bootstrap failed".
+
+Add focused tests for these failure states.
+
+If the current implementation is using a legacy browser-based OAuth path when native Google sign-in is available and intended, evaluate whether it should use the current Clerk Expo native Google flow.
+
+Do NOT migrate automatically.
+
+Report the evidence first.
+
+==================================================
+P0 — AUTH SCREEN X BUTTON
+==================================================
+
+Physical device finding:
+
+The top-right X button on the Arabic authentication screen is visible but does nothing when tapped.
+
+Fix the actual navigation behavior.
+
+Requirements:
+
+1. Pressing X must always dismiss the authentication screen if there is a previous route.
+2. If the screen is presented as a modal, use the correct Expo Router dismissal behavior.
+3. If no dismissable stack exists, navigate safely to the correct public/guest entry route.
+4. Android hardware back must remain functional.
+5. Do not trap the user inside authentication.
+6. The X must have a minimum practical touch target.
+7. Add hitSlop where appropriate.
+8. Ensure no overlay, absolute-positioned View, keyboard container, or pointer-events configuration blocks the X.
+9. Ensure zIndex/elevation only as needed and do not create new touch interception problems.
+10. Add a visible pressed state so physical testing is obvious.
+11. Add an accessibility label in Arabic.
+12. Test the exact same screen as an Android standalone build path.
+
+Do not merely add a console.log.
+
+The X must perform a real navigation action.
+
+==================================================
+P0 — AUTH FLOW STABILITY
+==================================================
+
+Audit the entire auth screen while fixing the above.
+
+Required physical-device-safe states:
+
+- initial sign-in
+- Google sign-in
+- email sign-in
+- create account
+- email verification
+- password mismatch
+- leaked-password warning
+- failed authentication
+- successful authentication
+- loading
+- retry
+- cancel/close
+- Android back
+- session restored after app restart
+
+No auth failure should eject the user unexpectedly from the app.
+
+No generic provider stack traces should appear to users.
+
+==================================================
+P1 — EMAIL VERIFICATION
+==================================================
+
+The new APK shows email verification UI.
+
+Do not claim it works until a real message is received and a real verification code completes successfully.
+
+Add diagnostics for:
+
+- code sent
+- resend
+- invalid code
+- expired code
+- successful verification
+- session activation
+- post-verification RAHAL account bootstrap
+
+Do not log email verification codes.
+
+==================================================
+P1 — ARABIC AUTH COPY
+==================================================
+
+Authentication must be fully Arabic-first.
+
+Remove user-facing English except:
+- necessary email addresses
+- Google/Apple brand names
+- technical content only in an internal/debug surface
+
+Examples:
+
+"Sign in" → "تسجيل الدخول"
+"Create account" → "إنشاء حساب"
+"Share this code" etc. only where relevant.
+
+The top-level auth experience must not contain developer/provider diagnostics.
+
+==================================================
+P1 — PASSWORD POLICY
+==================================================
+
+Do not weaken security just for convenience.
+
+Keep the existing password policy for now unless the code audit shows a concrete issue.
+
+Make the requirement concise and Arabic.
+
+Keep the leaked-password warning.
+
+Do not remove the warning.
+
+==================================================
+VALIDATION — NO EAS
+==================================================
+
+Before another cloud build:
+
+1. frozen pnpm install
+2. mobile typecheck
+3. auth-focused tests
+4. Google native configuration checks
+5. preview profile environment audit
+6. Android prebuild
+7. verify native Google module presence
+8. verify the configured Android package
+9. verify Clerk plugin configuration
+10. verify deep-link/scheme configuration
+11. verify X button navigation behavior
+12. auth route tests
+13. session restoration tests
+14. Arabic visible-copy tests
+15. release-mode JS export
+
+Also create a small machine-readable diagnostic report showing:
+
+GOOGLE_NATIVE_MODULE
+GOOGLE_PROVIDER_CONFIG
+CLERK_NATIVE_APP_CONFIG
+ANDROID_PACKAGE
+EXPO_SCHEME
+PREVIEW_ENV
+REDIRECT_CONFIGURATION
+SESSION_ACTIVATION
+ACCOUNT_BOOTSTRAP
+
+Each should report PASS / FAIL / NOT_VERIFIED without exposing secrets.
+
+Do not print client secrets, access tokens, OAuth codes, Clerk secret keys, or private data.
+
+==================================================
+IMPORTANT
+==================================================
+
+Do NOT start EAS.
+
+Do NOT tell me "fixed" just because unit tests pass.
+
+The final report must contain:
+
+1. Exact root cause of Google failure
+2. Exact difference from the previously working Android build
+3. Exact files changed
+4. Exact configuration that was missing or wrong
+5. X-button root cause
+6. Tests passed
+7. What still requires real-device verification
+8. Exact command for the next EAS build
+
+Only after this report will we authorize one new physical APK build.

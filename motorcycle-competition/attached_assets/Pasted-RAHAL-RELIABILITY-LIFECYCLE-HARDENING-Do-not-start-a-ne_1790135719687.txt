@@ -1,0 +1,135 @@
+RAHAL — RELIABILITY & LIFECYCLE HARDENING
+
+Do not start a new feature phase.
+
+Do not start the historical Phase 3.
+
+This is a focused hardening task based on the completed System Integrity Report.
+
+Priority 1: DURABLE PRIVATE-OBJECT CLEANUP RETRY
+
+The current system can delete database records and then attempt provider object deletion.
+
+If provider deletion fails after the database transaction commits, there is currently no durable automatic retry queue. Explicit retry exists, but automatic durable recovery is missing.
+
+Fix this properly.
+
+Requirements:
+
+1. Do not change ownership semantics.
+2. Do not change Garage deletion semantics.
+3. Do not change account deletion policy yet.
+4. Do not change private-object authorization.
+5. Do not weaken storage security.
+6. Do not expose private object paths.
+7. Do not delete existing photo/document data.
+8. Do not introduce an in-memory-only retry mechanism.
+9. Do not rely on process restart memory.
+10. Do not create duplicate cleanup jobs for the same object.
+
+Design a server-authoritative durable cleanup mechanism using the existing PostgreSQL architecture.
+
+The cleanup record must support at minimum:
+
+- stable operation ID
+- object/storage key
+- owner scope where appropriate
+- object type
+- reason
+- created timestamp
+- attempt count
+- next retry time
+- last error category/message safe for logs
+- completed timestamp
+- terminal failure state
+- idempotent processing
+
+The mechanism must support:
+
+- database deletion succeeds + provider deletion succeeds
+- database deletion succeeds + provider deletion fails
+- retry succeeds
+- retry fails again
+- process/API restart before retry
+- duplicate retry attempt
+- already-deleted provider object
+- missing provider object
+- authorization boundaries
+- account deletion cleanup
+- Garage deletion cleanup
+
+Important:
+
+The database must remain authoritative for application records.
+
+A cleanup failure must NOT resurrect deleted Garage/account records.
+
+Provider cleanup is eventually consistent.
+
+Implement this as an explicit lifecycle/cleanup subsystem, not as scattered Promise.allSettled calls.
+
+Before changing anything:
+
+- inspect existing storage deletion helpers
+- inspect Garage cleanup
+- inspect account cleanup
+- inspect private object schema
+- inspect existing audit/operation patterns
+- inspect sync/idempotency conventions
+
+Reuse existing patterns where appropriate.
+
+Add focused tests for:
+
+1. successful cleanup
+2. provider failure
+3. durable retry
+4. retry after process restart simulation
+5. duplicate/idempotent retry
+6. already-missing object
+7. terminal failure
+8. owner isolation
+9. Garage deletion
+10. account deletion
+11. photo replacement/removal cleanup
+12. document cleanup where applicable
+
+Do not build a background worker infrastructure larger than necessary.
+
+If the existing API process can safely process due cleanup jobs using the existing architecture, use the smallest reliable implementation.
+
+If a production scheduler/worker is required, document that external dependency instead of pretending it exists.
+
+Do not modify production database migrations until you have inspected the current migration architecture and confirmed the smallest safe schema change.
+
+If a schema migration is genuinely required, add it through the existing migration system and explain exactly why.
+
+Do not change unrelated systems.
+
+After implementation:
+
+- run focused cleanup tests
+- run affected storage/Garage/account tests
+- run TypeScript checks
+- run API build
+- run migration/schema validation if applicable
+- run git diff --check
+
+Then return:
+
+A. Files changed
+B. Schema changes
+C. Cleanup lifecycle
+D. Retry/idempotency behavior
+E. Failure behavior
+F. Tests added
+G. Tests run and results
+H. External production requirements
+I. Protected systems untouched
+J. Remaining blockers
+
+Do NOT start Phase 3.
+
+Do NOT sign off Garage Phase 2.
+
+Stop after this hardening task and wait for review.

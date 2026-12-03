@@ -1,0 +1,29 @@
+# RAHAL — COMPLETE PURGE & CLEAN REBUILD OF MOBILE VOICE RECORDING MODULE
+
+### ⚠️ CRITICAL ARCHITECTURAL DIRECTIVE (CLEAN PURGE)
+- **Purge Stale Mobile Voice Code:** The accumulated patchwork logic, inline handlers, state flags, and URI parsing in `ai.tsx` / `ChatComposer` for voice recording are causing persistent physical device failures. **Purge all legacy voice-recording states, hooks, and inline handlers completely.**
+- **Rebuild Cleanly from Scratch:** Implement a fresh, minimal, single-responsibility mobile voice module/hook designed specifically for physical iOS and Android hardware.
+- **DO NOT TOUCH BACKEND:** The backend API (`POST /api/ai/media/transcribe`), database migrations, and credit engine are fully verified and working. Modify ONLY the mobile client implementation.
+
+---
+
+### REBUILT MOBILE VOICE ARCHITECTURE:
+
+1. **CLEAN RECORDING LIFECYCLE:**
+   - Use a simple, linear state machine: `idle` | `recording` | `transcribing`.
+   - Request microphone permissions natively upon tap if not already granted.
+   - Record explicitly using standard MPEG-4 AAC (`.m4a`) format.
+   - Provide clear, native UI feedback (e.g., active recording timer/pulse and a dedicated Stop button).
+
+2. **BULLETPROOF PHYSICAL DEVICE UPLOAD:**
+   - Upon stopping, retrieve the finalized `.m4a` file URI.
+   - Construct standard `FormData` and send it directly via the dynamic API client (`EXPO_PUBLIC_API_URL`).
+   - Use standard multipart fields:
+     - `audio`: `{ uri: recordingUri, name: 'recording.m4a', type: 'audio/m4a' }`
+   - On success (HTTP 200), automatically populate the text input box with the transcribed text and reset the state cleanly to `idle`.
+
+3. **CLEAN ERROR RECOVERY & ZERO PERSISTENT BANNER STICKINESS:**
+   - On any upload/transcription error, gracefully notify the rider using a clean localized toast/modal, and immediately return the voice state to `idle`.
+   - Ensure no raw technical JSON strings or stale red error banners are persisted across recording attempts.
+
+Please run TypeScript checks and ensure Expo Doctor passes 21/21.

@@ -1,0 +1,27 @@
+# CRITICAL ARCHITECTURE CORRECTION: RESTORE THEMES AND FIX WEBVIEW CORS
+
+The user is furious, and rightly so. Our previous fix removed crucial features and the app is now throwing a `REQUEST_DENIED` error inside the WebView for Places and Directions API. I have researched this exact React Native WebView pattern.
+
+Execute the following fixes IMMEDIATELY without removing ANY existing functionality:
+
+### 1. RESTORE ALL THREE MAP MODES (Dark, Light, Satellite)
+The user MUST be able to switch between RAHAL Dark, RAHAL Light, and Satellite views. 
+- You must listen for theme changes from React Native via `postMessage`.
+- Inject a JavaScript function inside the WebView: `function updateMapStyle(themeType) { ... }`
+- If `themeType === 'satellite'`, set `map.setMapTypeId('hybrid')`.
+- If `themeType === 'dark'`, set `map.setMapTypeId('roadmap')` and apply the Dark JSON array.
+- If `themeType === 'light'`, set `map.setMapTypeId('roadmap')` and apply the Light JSON array.
+
+### 2. FIX THE `REQUEST_DENIED` AND BASE URL ORIGIN
+The API requests from the WebView are being denied because of Referrer restrictions. 
+In `RahalMapView.native.tsx`, you must configure the `<WebView>` props strictly as follows to ensure Google Maps accepts the origin:
+- `originWhitelist={['*']}`
+- `baseUrl="https://localhost"` (or whatever domain the user has explicitly whitelisted in their Google Cloud Console for HTTP Referrers, do NOT use `about:blank`).
+
+### 3. RESTORE THE GOLDEN STREETS (DirectionsService)
+Now that the `REQUEST_DENIED` issue will be fixed by the user adjusting their Google Cloud Console restrictions, ensure the `DirectionsService` code for the Golden Streets is perfectly structured to trigger ON LOAD after the map initializes, rendering the polyline in `#FFD700`.
+
+### 4. ERROR HANDLING
+If `REQUEST_DENIED` happens again, catch it gracefully. Do NOT crash the React Native side with unhandled promise rejections or full-screen Redbox errors. Send a clean message back to the UI indicating "API Key Restriction Issue".
+
+Implement this logic flawlessly. Do not remove the WebView. Do not use react-native-maps. Fix the WebView implementation.

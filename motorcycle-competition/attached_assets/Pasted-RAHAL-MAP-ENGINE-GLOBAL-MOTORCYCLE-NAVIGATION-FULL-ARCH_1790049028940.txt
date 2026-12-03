@@ -1,0 +1,3567 @@
+RAHAL MAP ENGINE + GLOBAL MOTORCYCLE NAVIGATION
+FULL ARCHITECTURAL REBUILD
+PRODUCTION-GRADE REPLACEMENT OF THE CURRENT MAP IMPLEMENTATION
+
+You are working on the real RAHAL motorcycle application.
+
+This task is not a visual patch.
+
+This task is not a small refactor.
+
+This task is not "change the map color".
+
+This is a full engineering rebuild of the RAHAL Map and Navigation subsystem.
+
+The current implementation has accumulated incompatible assumptions and must be audited first, then replaced where necessary with a clean, production-grade architecture.
+
+The target is a serious motorcycle-focused map and navigation experience powered by Google Maps Platform, while preserving RAHAL's branding, privacy, Ride integration, localization, and existing security architecture.
+
+DO NOT blindly preserve the current implementation.
+
+DO NOT stack another map implementation on top of the old one.
+
+DO NOT create duplicate GPS engines.
+
+DO NOT create duplicate route engines.
+
+DO NOT leave dead legacy map code active.
+
+If the current implementation is architecturally wrong, replace it cleanly.
+
+The final system must have one clear source of truth for map state, navigation state, location state, and route state.
+
+
+==================================================
+PHASE 0
+MANDATORY FORENSIC AUDIT BEFORE CODING
+==================================================
+
+Do not start implementation immediately.
+
+First inspect the entire current map and location architecture.
+
+Inspect at minimum:
+
+- all map screens
+- map view components
+- native map components
+- web map components
+- WebView map implementation
+- Google Maps JavaScript implementation
+- Places implementation
+- Directions implementation
+- route rendering
+- current location handling
+- ride tracking
+- background location
+- Phase 17 background GPS
+- speed handling
+- location permissions
+- Expo configuration
+- app.json
+- app.config.*
+- config plugins
+- iOS native configuration
+- Android native configuration
+- package dependencies
+- package manager configuration
+- API server map routes
+- route API clients
+- place search API
+- map provider abstractions
+- environment variables
+- Google API key handling
+- map styles
+- localization integration
+- current Map Settings
+- current Traffic behavior
+- Golden Streets
+- current ride integration
+- current route selection flow
+- current map controls
+- any map-related state stores
+- any map-related contexts
+- any duplicate map implementations
+
+Search the entire repository for:
+
+- react-native-webview
+- Google Maps JavaScript
+- DirectionsService
+- DirectionsRenderer
+- PlacesService
+- google.maps
+- react-native-maps
+- Maps SDK
+- Navigation SDK
+- route calculation
+- traffic
+- location updates
+- background location
+- Expo Location
+- TaskManager
+- speed
+- map styles
+- map ID
+- route polyline
+- navigation
+- turn-by-turn
+
+Build a complete dependency graph.
+
+Then produce an internal architecture plan before making destructive changes.
+
+The audit must answer:
+
+1. What is the current map source of truth?
+2. What is the current route source of truth?
+3. What is the current GPS source of truth?
+4. What is responsible for background GPS?
+5. What is responsible for Ride mileage?
+6. Which code is WebView-only?
+7. Which code is mobile-native?
+8. Which code is web-only?
+9. Which code is duplicated?
+10. Which dependencies conflict with the desired architecture?
+11. Which existing Phase 17 components can be reused safely?
+12. What native changes are required?
+13. What Google Maps Platform products are currently configured?
+14. What Google APIs are missing?
+15. What keys or Map IDs are missing?
+16. What functionality is genuinely supported by Google?
+17. What functionality is platform-specific?
+18. What functionality has country-level coverage limitations?
+19. What functionality needs real-device verification?
+20. What must be deleted?
+
+Do not change unrelated product areas.
+
+
+==================================================
+PHASE 1
+ARCHITECTURE DECISION
+==================================================
+
+The target architecture is:
+
+RAHAL Map UI
+        ↓
+RAHAL Map Controller
+        ↓
+Google Maps Platform
+        ↓
+Google Maps / Navigation capabilities
+        ↓
+RAHAL Location + Ride integration
+
+The architecture must separate:
+
+Map Viewing
+
+Navigation
+
+Ride Tracking
+
+Background Location
+
+Search
+
+Places
+
+Routing
+
+Traffic
+
+Map Styling
+
+Map Settings
+
+
+These concerns must integrate with each other but must not become one giant component.
+
+Do not create another giant 1000-line component.
+
+Use clear modules.
+
+Example architectural responsibilities may include:
+
+MapController
+
+NavigationController
+
+LocationController
+
+PlacesController
+
+RouteController
+
+TrafficController
+
+MapThemeController
+
+NavigationSettings
+
+RideLocationBridge
+
+These names are examples only.
+
+Use the project's existing architecture conventions where they are good.
+
+Do not invent unnecessary abstractions.
+
+
+==================================================
+PHASE 2
+GOOGLE MAPS PLATFORM STRATEGY
+==================================================
+
+Use Google Maps Platform as the primary map provider.
+
+For mobile, prefer native Google navigation capabilities instead of using a WebView as the core map.
+
+The target is Google Navigation SDK or the correct current Google-supported native integration for the project's React Native / Expo architecture.
+
+Before implementation:
+
+verify the current official Google documentation and current SDK requirements for:
+
+iOS
+
+Android
+
+React Native
+
+Expo / development builds
+
+Navigation SDK
+
+Maps SDK
+
+Routes
+
+Places
+
+Traffic
+
+Map IDs
+
+Cloud-based styling
+
+Two-wheel routing
+
+Background navigation
+
+Do not rely on outdated APIs or tutorials.
+
+Use the currently supported official approach.
+
+IMPORTANT
+
+Google's Android Navigation SDK architecture can replace the Maps SDK for both map and navigation functionality.
+
+Do not blindly install both conflicting SDK architectures.
+
+Verify the exact platform requirements before implementation.
+
+For iOS, verify the official Navigation SDK architecture separately.
+
+Do not assume that iOS and Android integration are identical internally.
+
+The user experience must be unified even if native internals differ.
+
+
+==================================================
+PHASE 3
+REMOVE THE CURRENT WEBVIEW-FIRST MOBILE MAP
+==================================================
+
+The current mobile architecture contains a Google Maps JavaScript implementation embedded through react-native-webview.
+
+This is not acceptable as the primary mobile map/navigation architecture.
+
+Do not keep it as the active production mobile map if native Google Navigation capabilities are available for the desired behavior.
+
+The old WebView implementation may be retained temporarily during migration if absolutely necessary for a safe transition.
+
+However, after the new implementation is validated:
+
+remove the obsolete mobile WebView map implementation.
+
+Do not leave:
+
+old map
+
+new map
+
+fallback map
+
+experimental map
+
+all running simultaneously.
+
+There must be one production mobile map implementation.
+
+Web may have a separate implementation where native Navigation SDK is not applicable.
+
+That is acceptable.
+
+Mobile must not depend on WebView merely because the web implementation uses JavaScript Maps.
+
+
+==================================================
+PHASE 4
+WORLDWIDE MAP
+==================================================
+
+The map must be globally usable.
+
+Never hard-code a city or country as the actual map location.
+
+Remove assumptions such as:
+
+RIYADH_CENTER
+
+or any equivalent static geographic default used as a real user location.
+
+Initial behavior:
+
+If precise location is available:
+
+center on the user.
+
+If location is unavailable:
+
+show a sensible global/default map state or last-known camera position.
+
+Never assume:
+
+Saudi Arabia
+
+Türkiye
+
+İzmir
+
+Riyadh
+
+or any other location.
+
+Global place search must support worldwide Google-supported locations.
+
+Examples:
+
+McDonald's Zurich
+
+Istanbul airport
+
+Moscow
+
+Mozambique
+
+Berlin
+
+London
+
+Cape Town
+
+Tokyo
+
+Los Angeles
+
+Any other Google-supported location.
+
+Search must work independently of the user's current local city when the user explicitly specifies a location.
+
+
+==================================================
+PHASE 5
+MOTORCYCLE-FIRST ROUTING
+==================================================
+
+RAHAL is a motorcycle application.
+
+Do not keep the current hard-coded:
+
+DRIVING
+
+route behavior.
+
+The default routing strategy should prefer two-wheel / motorcycle routing where Google officially supports it.
+
+Use the correct current two-wheel travel mode where available.
+
+Do not falsely claim motorcycle-specific routing where Google does not provide it.
+
+Country and region coverage must be checked at runtime/configuration level where necessary.
+
+If two-wheel routing is unavailable in a particular region:
+
+use the correct supported fallback.
+
+The fallback must be clearly represented internally.
+
+Do not fabricate motorcycle routing.
+
+Do not show the user a "motorcycle optimized" label if the route was actually calculated using another mode.
+
+Maintain one normalized RAHAL route model regardless of provider behavior.
+
+
+==================================================
+PHASE 6
+ROUTE ARCHITECTURE
+==================================================
+
+A route must contain enough normalized information for:
+
+distance
+
+duration
+
+ETA
+
+legs
+
+maneuvers
+
+overview geometry
+
+remaining distance
+
+remaining duration
+
+destination
+
+waypoints when supported
+
+route state
+
+navigation state
+
+provider metadata
+
+travel mode
+
+traffic-aware state
+
+rerouting state
+
+Do not store fake route data.
+
+Do not connect origin and destination with a simple straight polyline.
+
+Do not use manually drawn route coordinates as the source of navigation truth.
+
+The route must originate from Google routing/navigation capabilities.
+
+The RAHAL UI can render or style the route.
+
+The RAHAL UI must never invent the route.
+
+
+==================================================
+PHASE 7
+NEON RED RAHAL ROUTE
+==================================================
+
+This is a core RAHAL brand requirement.
+
+The primary active route must visually use RAHAL Neon Red whenever Google allows the route representation to be customized safely.
+
+Use one consistent RAHAL red token.
+
+Do not scatter hex values through the code.
+
+Create a centralized map brand token.
+
+Example:
+
+RAHAL_NEON_RED
+
+The route must be:
+
+high contrast
+
+easy to see
+
+road-aligned
+
+smooth
+
+clean
+
+visible in dark mode
+
+visible in light mode
+
+visible on satellite
+
+clearly distinguishable from traffic visualization
+
+Do not make the route red because of traffic.
+
+Traffic and route styling are separate concerns.
+
+
+IMPORTANT GOOGLE CAPABILITY RULE
+
+Google Navigation SDK may restrict certain route color modifications in its built-in navigation experience.
+
+Do not fake unsupported customization.
+
+If the built-in navigation UI does not permit the desired route color:
+
+evaluate the official Custom Navigation Experience.
+
+Use the Google navigation/routing engine as the navigation source.
+
+Build the RAHAL custom UI only where the SDK officially exposes the necessary navigation data and overlays.
+
+If a specific route color cannot be implemented with the supported SDK path:
+
+report the exact limitation.
+
+Do not pretend it is supported.
+
+Do not remove required Google map attribution or safety information.
+
+
+==================================================
+PHASE 8
+RAHAL DARK MAP
+==================================================
+
+Dark theme must look like a premium motorcycle navigation system.
+
+Desired visual direction:
+
+near-black background
+
+dark charcoal land
+
+roads in controlled gray values
+
+secondary roads darker gray
+
+primary roads lighter gray
+
+labels readable
+
+water dark
+
+parks subtle
+
+buildings subtle
+
+POIs restrained
+
+minimal visual noise
+
+No ugly neon everywhere.
+
+Neon red should be used for:
+
+active route
+
+selected/high-priority RAHAL navigation elements
+
+brand accents
+
+not for every map feature.
+
+
+==================================================
+PHASE 9
+RAHAL LIGHT MAP
+==================================================
+
+Light theme:
+
+clean light background
+
+roads gray
+
+clear road hierarchy
+
+restrained POIs
+
+excellent readability
+
+RAHAL Neon Red route
+
+no blue route
+
+no excessive UI
+
+No traffic color should replace the RAHAL route identity.
+
+
+==================================================
+PHASE 10
+SATELLITE
+==================================================
+
+Satellite mode must use real Google satellite imagery/hybrid map capabilities.
+
+Do not simulate satellite mode.
+
+When satellite is enabled:
+
+keep the route visible
+
+keep RAHAL route red
+
+keep traffic optionally visible
+
+keep navigation markers visible
+
+do not destroy readability
+
+If hybrid labels are supported, preserve them where helpful.
+
+
+==================================================
+PHASE 11
+CLOUD-BASED MAP STYLING
+==================================================
+
+Evaluate Google Cloud-based map styling with Map IDs.
+
+If the current production architecture can use it correctly:
+
+prefer cloud-based map styles for the brand map.
+
+Create a clean style strategy such as:
+
+RAHAL Light
+
+RAHAL Dark
+
+Navigation Day
+
+Navigation Night
+
+Do not spread style JSON across many components.
+
+Keep map styling centralized.
+
+Do not mix incompatible cloud styling and hardcoded styling without a clear reason.
+
+Use the current official Google map styling model.
+
+If cloud styling cannot be provisioned automatically from the repository:
+
+implement the code-side support and report exactly which Google Cloud configuration remains external.
+
+
+==================================================
+PHASE 12
+NAVIGATION START FLOW
+==================================================
+
+When the rider selects:
+
+gas station
+
+restaurant
+
+hotel
+
+workshop
+
+dealer
+
+parts store
+
+street
+
+Golden Street
+
+any Place
+
+any valid destination
+
+show a clean destination card.
+
+Card should include only useful information such as:
+
+name
+
+distance
+
+ETA
+
+relevant address
+
+optional available details
+
+primary action:
+
+START RIDE
+
+or equivalent localized text.
+
+When user starts:
+
+create navigation session
+
+set destination
+
+enter navigation state
+
+camera follows the rider
+
+navigation guidance becomes active
+
+route becomes active
+
+location becomes road-aware where supported
+
+navigation instructions become active
+
+
+==================================================
+PHASE 13
+FULL TURN-BY-TURN NAVIGATION
+==================================================
+
+RAHAL must provide actual in-app turn-by-turn navigation.
+
+Required capabilities where supported:
+
+next turn
+
+turn direction
+
+distance to turn
+
+road name
+
+next road
+
+ETA
+
+remaining distance
+
+remaining time
+
+route progress
+
+rerouting
+
+arrival detection
+
+navigation session lifecycle
+
+navigation start
+
+navigation active
+
+navigation stop
+
+off-route detection
+
+route recalculation
+
+voice guidance where supported
+
+
+Do not build a fake turn-by-turn system using only raw GPS coordinates.
+
+Use Google Navigation SDK navigation events and routing capabilities.
+
+Where Google provides:
+
+road snapping
+
+maneuver information
+
+navigation events
+
+route changes
+
+ETA
+
+remaining distance
+
+use them.
+
+Do not reinvent them from scratch.
+
+
+==================================================
+PHASE 14
+CUSTOM RAHAL NAVIGATION UI
+==================================================
+
+The navigation experience must feel like RAHAL.
+
+Use the Google Navigation engine.
+
+Use RAHAL UI around it.
+
+The UI should include only useful rider information.
+
+Preferred visual hierarchy:
+
+Top:
+
+next maneuver
+
+distance to maneuver
+
+road name
+
+Center:
+
+map
+
+RAHAL route
+
+motorcycle position
+
+Bottom:
+
+ETA
+
+remaining distance
+
+arrival information
+
+Do not fill the screen with cards.
+
+Do not place overlays on top of critical navigation information.
+
+Do not cover:
+
+current location
+
+next turn
+
+lane guidance where provided
+
+road network
+
+required Google information
+
+or other safety-critical navigation elements.
+
+
+==================================================
+PHASE 15
+MOTORCYCLE MARKER
+==================================================
+
+The rider marker must not be the boring default blue dot if Google officially supports a custom marker.
+
+Create a RAHAL motorcycle marker.
+
+Preferred:
+
+recognizable motorcycle silhouette
+
+RAHAL visual identity
+
+high visibility
+
+clean shape
+
+stable at navigation speed
+
+small enough not to cover the route
+
+If the Google Navigation SDK officially supports a custom vehicle marker or custom marker:
+
+use it.
+
+If official support for a true 3D motorcycle model exists:
+
+evaluate it.
+
+If it does not exist:
+
+do not fake unsupported 3D behavior.
+
+Use the best supported custom motorcycle marker instead.
+
+The marker should rotate or orient correctly when the SDK exposes heading/course.
+
+
+==================================================
+PHASE 16
+TRAFFIC
+==================================================
+
+Traffic must be an independent map feature.
+
+Add one clean Traffic control.
+
+Traffic OFF:
+
+traffic visualization hidden.
+
+Traffic ON:
+
+traffic visualization shown where Google provides it.
+
+Keep the control simple.
+
+Do not add five traffic buttons.
+
+Traffic visualization must not change the identity of the RAHAL route.
+
+The route remains RAHAL Neon Red.
+
+Traffic visualization is separate.
+
+
+==================================================
+PHASE 17
+TRAFFIC-AWARE ROUTING
+==================================================
+
+Traffic visualization and traffic-aware route calculation are different.
+
+Implement them separately.
+
+Where supported and appropriate:
+
+use traffic-aware routing.
+
+Avoid excessive route recalculation.
+
+Do not request a new route on every GPS update.
+
+Use controlled route refresh rules.
+
+Use rerouting when:
+
+the rider deviates
+
+the route becomes invalid
+
+the navigation SDK requests a route update
+
+traffic or road changes require recalculation
+
+Do not create a route request storm.
+
+
+==================================================
+PHASE 18
+SEARCH
+==================================================
+
+Search must use real Google Places capabilities.
+
+Support:
+
+restaurants
+
+hotels
+
+gas stations
+
+motorcycle workshops
+
+dealers
+
+parts stores
+
+cafes
+
+shops
+
+streets
+
+addresses
+
+cities
+
+landmarks
+
+POIs
+
+and generic text search.
+
+Search must be globally aware.
+
+Examples:
+
+"McDonald's Zurich"
+
+"Hotel Milan"
+
+"motorcycle workshop Istanbul"
+
+"gas station near my destination"
+
+Search should respect:
+
+current map bounds
+
+explicit textual location
+
+current location
+
+language
+
+country
+
+place context
+
+Do not unnecessarily limit all searches to an 8km radius.
+
+Do not return only local places when the user explicitly searched another place.
+
+
+==================================================
+PHASE 19
+PLACES DETAILS
+==================================================
+
+When supported by Google:
+
+show:
+
+name
+
+address
+
+location
+
+distance
+
+ETA
+
+phone
+
+website
+
+hours
+
+category
+
+rating if legally and contractually appropriate
+
+other useful Place details
+
+Do not store or cache Google data in ways that violate Google Maps Platform terms.
+
+Follow Google's current Places data usage rules.
+
+Do not expose provider internals to users.
+
+
+==================================================
+PHASE 20
+GOLDEN STREETS
+==================================================
+
+Preserve the existing Golden Streets functionality.
+
+But cleanly integrate it into the new map architecture.
+
+Golden Streets should be a RAHAL overlay or featured destination layer.
+
+They are not a second route engine.
+
+When the user selects a Golden Street:
+
+show the Golden Street identity
+
+allow navigation to it
+
+use the actual Google route to navigate there
+
+use RAHAL Neon Red for the active navigation route where supported
+
+Do not keep a separate DirectionsService pipeline just for Golden Streets if the new navigation engine can handle the destination.
+
+
+==================================================
+PHASE 21
+LOCATION ARCHITECTURE
+==================================================
+
+Do not create a second GPS system.
+
+Phase 17 already contains background GPS work.
+
+Audit Phase 17.
+
+Reuse it where appropriate.
+
+Navigation must integrate with it.
+
+Create one coherent location architecture:
+
+idle map
+
+active map
+
+ride tracking
+
+navigation
+
+background tracking
+
+foreground updates
+
+permission state
+
+accuracy state
+
+speed
+
+heading
+
+road-snapped location where provided
+
+Navigation may need higher-frequency or SDK-managed location while active.
+
+Do not force the normal map to continuously use maximum-accuracy high-frequency GPS.
+
+
+==================================================
+PHASE 22
+BATTERY MANAGEMENT
+==================================================
+
+Battery efficiency is a product requirement.
+
+Implement adaptive behavior.
+
+When map is open but no ride and no navigation:
+
+use reasonable location update frequency.
+
+When ride is active:
+
+use the Phase 17 tracking strategy.
+
+When navigation is active:
+
+allow the Navigation SDK to manage the navigation-grade location behavior where appropriate.
+
+Do not create redundant high-frequency GPS listeners.
+
+Do not have:
+
+Map GPS listener
+
+Ride GPS listener
+
+Navigation GPS listener
+
+all independently requesting the same location at maximum frequency.
+
+Consolidate ownership.
+
+Use shared state where safe.
+
+Do not reduce accuracy so aggressively that navigation becomes unusable.
+
+
+==================================================
+PHASE 23
+BACKGROUND NAVIGATION
+==================================================
+
+Navigation should continue when supported while:
+
+screen locked
+
+RAHAL is backgrounded
+
+Spotify is playing
+
+YouTube is playing
+
+a call is received
+
+the user temporarily switches apps
+
+Use correct iOS and Android background location/navigation configuration.
+
+Do not claim support after force-kill if the platform prevents it.
+
+Preserve Phase 17 semantics.
+
+Navigation background behavior must not break Ride mileage integrity.
+
+
+==================================================
+PHASE 24
+RIDE INTEGRATION
+==================================================
+
+Navigation and Ride tracking must integrate.
+
+When user starts a Ride without destination:
+
+Ride tracking begins.
+
+When user starts navigation:
+
+Navigation becomes active.
+
+When navigation runs during a Ride:
+
+Ride mileage and navigation location must not double-count.
+
+Use the existing server-authoritative mileage architecture.
+
+Do not let the map client become the authority for motorcycle mileage.
+
+At ride end:
+
+finalize Ride correctly
+
+update mileage exactly once
+
+save route/summary according to existing privacy architecture
+
+do not duplicate ride records
+
+do not duplicate mileage events
+
+Do not break offline outbox behavior.
+
+
+==================================================
+PHASE 25
+OFF-ROUTE / REROUTING
+==================================================
+
+If rider leaves the route:
+
+detect deviation using navigation engine or correct route logic.
+
+Request new route.
+
+Replace the active route.
+
+Keep destination.
+
+Update:
+
+ETA
+
+distance
+
+maneuver
+
+route progress
+
+Do not display stale route geometry after rerouting completes.
+
+Protect against race conditions where an old route request finishes after a newer one.
+
+
+==================================================
+PHASE 26
+NETWORK LOSS
+==================================================
+
+Do not call this "offline navigation" unless Google actually supports it.
+
+When connectivity is lost:
+
+preserve the current navigation state as far as the SDK officially supports.
+
+Use any official route pre-caching available.
+
+Continue tracking location.
+
+Continue showing the last valid route/guidance where supported.
+
+Do not invent:
+
+ETA
+
+route
+
+traffic
+
+rerouting
+
+or destination data.
+
+When connectivity returns:
+
+allow safe route refresh.
+
+Use clear state transitions.
+
+
+==================================================
+PHASE 27
+MAP CONTROLS
+==================================================
+
+The user specifically wants minimal UI.
+
+Primary non-navigation controls should be limited to approximately:
+
+Locate
+
+Map Type
+
+Traffic
+
+Everything else should be:
+
+bottom sheet
+
+destination card
+
+settings
+
+or context-specific.
+
+Do not put ten floating buttons on the map.
+
+
+==================================================
+PHASE 28
+SPEED-BASED CONTROL HIDING
+==================================================
+
+Create a user setting:
+
+Hide secondary map controls while riding
+
+Options:
+
+Off
+
+20 km/h
+
+30 km/h
+
+40 km/h
+
+50 km/h
+
+60 km/h
+
+70 km/h
+
+80 km/h
+
+90 km/h
+
+100 km/h
+
+Behavior:
+
+If the rider exceeds the selected threshold:
+
+hide secondary map controls.
+
+Do NOT hide:
+
+active navigation guidance
+
+next turn
+
+route
+
+ETA
+
+destination information
+
+critical navigation controls
+
+navigation state
+
+anything necessary for safe route following.
+
+The control hiding feature is for reducing distraction.
+
+It must never damage navigation.
+
+
+==================================================
+PHASE 29
+SPEED STABILITY
+==================================================
+
+GPS speed can be noisy.
+
+Do not make the UI behave like:
+
+31
+
+29
+
+31
+
+28
+
+31
+
+and continuously show/hide controls.
+
+Use:
+
+smoothing
+
+debounce
+
+hysteresis
+
+or equivalent stable logic.
+
+Example:
+
+hide after threshold is exceeded for a short stable period.
+
+show again after the rider is meaningfully below the threshold for a stable period.
+
+Tune for usability.
+
+Do not delay critical navigation.
+
+
+==================================================
+PHASE 30
+MAP SETTINGS
+==================================================
+
+Create a clean RAHAL Map Settings system.
+
+Minimum:
+
+Map Theme
+
+Dark
+
+Light
+
+Satellite
+
+
+Traffic
+
+On
+
+Off
+
+
+Hide Secondary Controls While Riding
+
+Off
+
+20
+
+30
+
+40
+
+50
+
+60
+
+70
+
+80
+
+90
+
+100
+
+
+Navigation Voice
+
+On
+
+Off
+
+
+Avoid Tolls
+
+On
+
+Off
+
+
+Avoid Highways
+
+On
+
+Off
+
+
+Motorcycle / Two-Wheel Routing
+
+Automatic where supported
+
+Do not expose configuration options that are not actually supported by the backend or Google SDK.
+
+
+==================================================
+PHASE 31
+VOICE GUIDANCE
+==================================================
+
+Use official navigation voice capabilities where supported.
+
+Support:
+
+English
+
+Arabic
+
+Turkish
+
+Use the system locale and RAHAL language preference appropriately.
+
+Do not invent voice output.
+
+If a voice language is unsupported by the navigation SDK:
+
+use the closest supported behavior and clearly report the limitation in implementation notes.
+
+Do not build a second voice navigation engine unnecessarily.
+
+
+==================================================
+PHASE 32
+LANGUAGES
+==================================================
+
+All visible Map and Navigation UI must support:
+
+English
+
+Arabic
+
+Turkish
+
+Arabic must be real RTL.
+
+This includes:
+
+search
+
+cards
+
+buttons
+
+settings
+
+navigation labels
+
+maneuver information when custom-rendered
+
+distance
+
+ETA
+
+errors
+
+permission messages
+
+empty states
+
+loading states
+
+traffic
+
+route information
+
+Do not introduce a second localization framework.
+
+Use the existing RAHAL localization system.
+
+
+==================================================
+PHASE 33
+ARABIC
+==================================================
+
+Arabic must not be machine-like random English.
+
+Use RAHAL's established terminology.
+
+Do not switch languages inside the same UI unless required by an official Google attribution or map data label.
+
+Preserve technical values:
+
+km
+
+m
+
+ETA
+
+IDs
+
+URLs
+
+coordinates
+
+place IDs
+
+API identifiers
+
+Do not translate model numbers or road identifiers incorrectly.
+
+
+==================================================
+PHASE 34
+WEB
+==================================================
+
+Web and mobile are different runtime environments.
+
+Do not force native Navigation SDK into web.
+
+For web:
+
+use Google Maps JavaScript or the best current supported web implementation.
+
+However:
+
+web architecture must be explicitly separate.
+
+Do not let mobile depend on WebView because web needs JavaScript Maps.
+
+Web should still use:
+
+RAHAL styling
+
+RAHAL Neon Red route
+
+Places
+
+Search
+
+Traffic where supported
+
+route rendering
+
+location where permitted
+
+But full mobile turn-by-turn Navigation SDK behavior is a native mobile responsibility.
+
+
+==================================================
+PHASE 35
+MAP PROVIDER LAYER
+==================================================
+
+Create a clean provider boundary.
+
+Potential responsibilities:
+
+GoogleMapProvider
+
+GoogleNavigationProvider
+
+GooglePlacesProvider
+
+GoogleRoutesProvider
+
+Names are examples.
+
+Do not over-abstract.
+
+The provider layer should isolate:
+
+provider SDK
+
+provider request formats
+
+provider errors
+
+provider availability
+
+coverage limitations
+
+from the RAHAL domain model.
+
+The rest of RAHAL should think in terms of:
+
+Place
+
+Route
+
+NavigationSession
+
+Location
+
+TrafficState
+
+not raw Google SDK objects.
+
+
+==================================================
+PHASE 36
+SERVER ARCHITECTURE
+==================================================
+
+Audit existing API server map endpoints.
+
+Keep server authority for:
+
+authorization
+
+account scope
+
+rate limiting
+
+input validation
+
+logging policy
+
+provider credentials where appropriate
+
+Place query limits
+
+route request limits
+
+abuse protection
+
+Do not send sensitive server-side credentials to the client.
+
+Do not allow arbitrary URLs.
+
+Do not introduce SSRF.
+
+Do not log:
+
+API keys
+
+private user location history
+
+private navigation traces
+
+private account credentials
+
+
+==================================================
+PHASE 37
+SECURITY
+==================================================
+
+Validate:
+
+latitude
+
+longitude
+
+place IDs
+
+destination IDs
+
+route requests
+
+travel mode
+
+map search parameters
+
+bounding boxes
+
+provider responses
+
+Do not trust client-supplied account identity.
+
+Do not trust client-supplied motorcycle ownership.
+
+Use existing authenticated account architecture.
+
+Do not expose private Garage or Ride information through map APIs.
+
+
+==================================================
+PHASE 38
+PRIVACY
+==================================================
+
+Opening the map must not create a permanent private location history.
+
+Session-only location where possible.
+
+Ride and navigation tracking must respect the existing Ride architecture.
+
+Do not save precise location simply because the user opened the map.
+
+Do not expose navigation history through public Passport or Sale pages.
+
+Do not expose home/work location.
+
+Do not make exact live rider location public.
+
+
+==================================================
+PHASE 39
+GOOGLE POLICY / ATTRIBUTION / SAFETY
+==================================================
+
+Follow the current official Google Maps Platform terms and SDK policies.
+
+Do not remove required Google attribution.
+
+Do not remove Google branding where the SDK requires it.
+
+Do not obscure required navigation information.
+
+Do not place distracting overlays over turn guidance.
+
+Do not significantly reduce road/map contrast in active navigation.
+
+Do not create UI behavior that makes riding less safe.
+
+Do not present RAHAL as if Google Maps itself is the RAHAL product.
+
+The product identity is:
+
+Google Maps Platform technology
+
++
+
+RAHAL experience and design.
+
+
+==================================================
+PHASE 40
+MOTORCYCLE MARKER / CAMERA
+==================================================
+
+Navigation camera should behave like modern motorcycle navigation.
+
+During active navigation:
+
+follow rider
+
+rotate with route/heading when supported
+
+maintain useful zoom
+
+maintain useful pitch where supported
+
+avoid excessive camera motion
+
+avoid constant camera resets
+
+Do not update camera on every React render.
+
+Use navigation state.
+
+When user manually pans the map:
+
+allow exploration.
+
+Provide an obvious but minimal way to return to navigation-follow mode.
+
+Do not fight user camera gestures.
+
+
+==================================================
+PHASE 41
+PERFORMANCE
+==================================================
+
+Performance is mandatory.
+
+Avoid:
+
+recreating map instances
+
+reloading the navigation view
+
+recreating styles
+
+recalculating routes unnecessarily
+
+re-rendering every marker on every GPS update
+
+sending unnecessary GPS updates through React state
+
+creating multiple listeners for the same event
+
+creating duplicate navigation sessions
+
+creating duplicate background location tasks
+
+Keep high-frequency native data off the general React render path where possible.
+
+Use event-driven updates.
+
+Use memoization where it actually matters.
+
+Do not cargo-cult memoization everywhere.
+
+
+==================================================
+PHASE 42
+MEMORY / RESOURCE LIFECYCLE
+==================================================
+
+Every listener must have a cleanup path.
+
+Every navigation session must have a cleanup path.
+
+Every background location task must have a known lifecycle.
+
+When leaving Map:
+
+release unnecessary listeners.
+
+When navigation stops:
+
+release navigation resources.
+
+When Ride ends:
+
+remove navigation listeners if the navigation session was Ride-bound.
+
+Do not leak:
+
+event listeners
+
+native views
+
+timers
+
+subscriptions
+
+WebViews
+
+GPS callbacks
+
+
+==================================================
+PHASE 43
+ERROR HANDLING
+==================================================
+
+Never show generic:
+
+"Something went wrong"
+
+when a useful state can be identified.
+
+Handle:
+
+location denied
+
+location unavailable
+
+Google API failure
+
+Places empty
+
+route unavailable
+
+two-wheel unsupported
+
+traffic unavailable
+
+navigation initialization failure
+
+network loss
+
+API restriction
+
+invalid destination
+
+destination not found
+
+permission denied
+
+native module missing
+
+unsupported device
+
+Provider timeout
+
+Use localized user-facing messages.
+
+Keep detailed technical data in safe logs.
+
+Do not expose credentials.
+
+
+==================================================
+PHASE 44
+GOOGLE CONFIGURATION
+==================================================
+
+Audit and document required Google Cloud configuration.
+
+Identify:
+
+Maps SDK requirements
+
+Navigation SDK requirements
+
+Places API requirements
+
+Routes API requirements
+
+Map IDs
+
+Cloud map styles
+
+iOS API key
+
+Android API key
+
+Web API key if needed
+
+API restrictions
+
+application restrictions
+
+billing requirements
+
+quotas
+
+country/region limitations
+
+Do not hardcode secrets.
+
+If production configuration cannot be completed from the repository:
+
+create exact setup documentation.
+
+The code should make missing configuration obvious and graceful.
+
+Do not silently fall back to fake maps.
+
+
+==================================================
+PHASE 45
+ENVIRONMENT VARIABLES
+==================================================
+
+Use clear names.
+
+Separate:
+
+development
+
+preview
+
+production
+
+web
+
+iOS
+
+Android
+
+server
+
+Do not accidentally ship development credentials into production.
+
+Do not put server secrets into Expo public environment variables.
+
+Document every required variable.
+
+
+==================================================
+PHASE 46
+REMOVE OLD CODE
+==================================================
+
+After the new implementation is working and validated:
+
+remove obsolete code.
+
+Delete or retire:
+
+old WebView-native map implementation
+
+duplicate map renderer
+
+duplicate route renderer
+
+old DirectionsService-based mobile route implementation
+
+duplicate Places implementation
+
+hardcoded location defaults that are no longer appropriate
+
+hardcoded DRIVING assumptions
+
+old map-specific GPS listeners
+
+dead map styles
+
+unused imports
+
+unused dependencies
+
+unused map contexts
+
+unused API routes
+
+unused test fixtures
+
+Do not leave a legacy engine behind "just in case".
+
+If code must remain temporarily:
+
+mark it explicitly as migration-only.
+
+After validation:
+
+remove it.
+
+
+==================================================
+PHASE 47
+MIGRATION SAFETY
+==================================================
+
+Do not delete the old implementation first and hope the new one works.
+
+Use this order:
+
+1. Audit
+2. Architecture
+3. Native dependency setup
+4. New map shell
+5. New route integration
+6. New navigation integration
+7. Places
+8. Traffic
+9. Themes
+10. Ride integration
+11. Phase 17 integration
+12. Battery behavior
+13. Localization
+14. Testing
+15. Real build
+16. Remove old implementation
+
+Do not destroy the current working Ride functionality during migration.
+
+
+==================================================
+PHASE 48
+PHASE 17 PRESERVATION
+==================================================
+
+Phase 17 background GPS is important.
+
+Do not rebuild it from zero unless absolutely necessary.
+
+Reuse:
+
+background task architecture
+
+durable active ride journal
+
+account/motorcycle scope
+
+outbox
+
+replay IDs
+
+exactly-once finalization
+
+server-authoritative mileage
+
+scope-generation protection
+
+foreground/background deduplication
+
+However:
+
+if Phase 17 architecture conflicts with the correct Google Navigation SDK architecture:
+
+do not create two GPS truths.
+
+Instead redesign the integration so that:
+
+Google Navigation
+
+RAHAL Ride tracking
+
+RAHAL background location
+
+share a coherent location pipeline without double counting.
+
+Document exactly what changed.
+
+
+==================================================
+PHASE 49
+NAVIGATION + RIDE DISTANCE
+==================================================
+
+Critical rule:
+
+Navigation does NOT become the mileage authority.
+
+The motorcycle mileage remains governed by the existing RAHAL server-authoritative system.
+
+Navigation may provide:
+
+navigation location
+
+road-snapped location
+
+trip progress
+
+but the RAHAL Ride engine remains responsible for the motorcycle's Ride record and mileage update.
+
+Never increment mileage twice.
+
+Never finalize a Ride twice.
+
+Never create duplicate mileage updates because both Navigation and Ride systems receive the same GPS event.
+
+
+==================================================
+PHASE 50
+TRAFFIC DISPLAY VS TRAFFIC ROUTING
+==================================================
+
+Explicitly separate:
+
+Traffic visualization
+
+Traffic-aware routing
+
+Traffic-aware ETA
+
+They may use different Google capabilities.
+
+Architecture should not assume that enabling the traffic layer automatically changes the route.
+
+Architecture should not assume that calculating a traffic-aware route automatically displays traffic visualization.
+
+Handle each separately.
+
+
+==================================================
+PHASE 51
+ROUTE OPTIONS
+==================================================
+
+Where supported:
+
+Fastest route
+
+Alternative route
+
+Avoid tolls
+
+Avoid highways
+
+Two-wheel route
+
+Do not show unavailable options.
+
+Do not invent route preference behavior.
+
+Make routing preferences part of a normalized RAHAL configuration.
+
+Persist user preferences using the existing settings architecture.
+
+
+==================================================
+PHASE 52
+VOICE
+==================================================
+
+Navigation voice is optional.
+
+Respect the user's setting.
+
+Respect system audio behavior.
+
+Do not create an audio engine that duplicates Google guidance.
+
+Use Google Navigation voice capabilities when supported.
+
+Do not interfere with Spotify or other normal audio unnecessarily.
+
+
+==================================================
+PHASE 53
+MAP THEME SETTINGS
+==================================================
+
+The map theme setting must be persistent.
+
+Dark
+
+Light
+
+Satellite
+
+should survive:
+
+screen changes
+
+app restart
+
+login
+
+logout
+
+if current settings architecture supports it.
+
+Do not make map theme depend on device OS theme unless the product setting explicitly says so.
+
+
+==================================================
+PHASE 54
+MAP UI AUTO HIDE
+==================================================
+
+The speed-based UI hide mechanism must be smart.
+
+Secondary controls may disappear above the chosen threshold.
+
+Navigation controls remain visible.
+
+When controls disappear:
+
+do not leave the rider trapped.
+
+The system must still provide a simple gesture or supported way to access noncritical controls when stopped or when safe.
+
+Controls should reappear naturally after speed falls below the threshold.
+
+No flashing.
+
+
+==================================================
+PHASE 55
+MAP LOADING
+==================================================
+
+Map startup must be reliable.
+
+Do not show a blank screen.
+
+Do not block the entire Map screen while Places or route data loads.
+
+The map can render first.
+
+Places can load.
+
+Route can load.
+
+Traffic can load.
+
+Navigation can initialize.
+
+Show proper states.
+
+Do not replace a functioning map with a full-screen spinner for every request.
+
+
+==================================================
+PHASE 56
+PLACE SEARCH PERFORMANCE
+==================================================
+
+Debounce user search.
+
+Cancel stale searches.
+
+Do not send one request per keystroke.
+
+Do not show stale results from old searches after a newer search completes.
+
+Protect against race conditions.
+
+
+==================================================
+PHASE 57
+ROUTE REQUEST PERFORMANCE
+==================================================
+
+Debounce route changes.
+
+Do not request routes from:
+
+every map camera move
+
+every GPS tick
+
+every React render
+
+Only meaningful destination changes, route preference changes, or navigation rerouting events should create route work.
+
+
+==================================================
+PHASE 58
+MAP STATE MACHINE
+==================================================
+
+Use a real state model.
+
+Possible states:
+
+MAP_IDLE
+
+MAP_LOCATING
+
+MAP_BROWSING
+
+PLACE_SELECTED
+
+ROUTE_PREVIEW
+
+NAVIGATION_STARTING
+
+NAVIGATION_ACTIVE
+
+NAVIGATION_REROUTING
+
+NAVIGATION_ARRIVED
+
+NAVIGATION_STOPPING
+
+LOCATION_UNAVAILABLE
+
+NETWORK_LIMITED
+
+NAVIGATION_UNAVAILABLE
+
+Do not scatter boolean flags everywhere.
+
+Avoid impossible states such as:
+
+navigationActive=true
+
+navigationSession=null
+
+route=null
+
+destination=null
+
+and UI still claiming navigation is active.
+
+
+==================================================
+PHASE 59
+TESTING
+==================================================
+
+Create deterministic automated coverage.
+
+Test at minimum:
+
+Map loads
+
+Dark theme
+
+Light theme
+
+Satellite
+
+Traffic ON
+
+Traffic OFF
+
+Place search
+
+Global search
+
+Destination selection
+
+Route creation
+
+Route preview
+
+Route rendering
+
+Neon Red route representation where supported
+
+Golden Street
+
+Navigation start
+
+Navigation stop
+
+Arrival
+
+Rerouting
+
+Off-route
+
+Current location
+
+Two-wheel routing
+
+Two-wheel unavailable fallback
+
+Traffic-aware routing where supported
+
+Arabic
+
+English
+
+Turkish
+
+RTL
+
+Speed threshold
+
+Speed smoothing
+
+Controls hide
+
+Controls reappear
+
+Navigation controls never disappear
+
+Ride integration
+
+Background GPS
+
+Screen lock
+
+App backgrounding
+
+Network loss
+
+Permission denial
+
+Invalid coordinates
+
+Invalid destination
+
+Provider failure
+
+Timeout
+
+API restriction
+
+Authentication
+
+Account isolation
+
+Logout/login persistence
+
+Cleanup
+
+Listener cleanup
+
+No duplicate navigation session
+
+No duplicate Ride finalization
+
+No duplicate mileage update
+
+
+==================================================
+PHASE 60
+REAL DEVICE TESTING
+==================================================
+
+Do not call the task complete just because tests pass.
+
+A real build must be generated.
+
+Verify on:
+
+physical iPhone
+
+physical Android device
+
+Test:
+
+fresh install
+
+login
+
+Map open
+
+location permission
+
+Dark
+
+Light
+
+Satellite
+
+Traffic
+
+Place search
+
+Route preview
+
+Start navigation
+
+Turn instruction
+
+voice guidance
+
+backgrounding
+
+screen lock
+
+Ride active
+
+Spotify playback
+
+call interruption
+
+rerouting
+
+arrival
+
+Stop navigation
+
+Stop Ride
+
+battery behavior
+
+speed control auto-hide
+
+Arabic
+
+Turkish
+
+English
+
+No map blank screen.
+
+No WebView dependency for native mobile map.
+
+
+==================================================
+PHASE 61
+NAVIGATION SAFETY
+==================================================
+
+Never let customization damage the safety of navigation.
+
+Do not hide:
+
+critical turn guidance
+
+current position
+
+road network
+
+important navigation text
+
+required navigation elements
+
+required attribution
+
+Do not use animations that distract a rider.
+
+Do not use giant overlays while moving.
+
+Do not put ads over navigation.
+
+Do not turn the navigation map into a social feed.
+
+
+==================================================
+PHASE 62
+3D MOTORCYCLE EXPERIENCE
+==================================================
+
+User wants a motorcycle marker with a modern 3D vehicle feel.
+
+Investigate what the current official Google Navigation SDK supports.
+
+If official custom vehicle/marker support exists:
+
+implement a polished RAHAL motorcycle marker.
+
+If true 3D model support exists:
+
+evaluate it.
+
+If it does not exist:
+
+do not implement a fake 3D engine just to satisfy the visual request.
+
+Use a high-quality 2D custom motorcycle marker.
+
+Do not sacrifice:
+
+performance
+
+battery
+
+navigation accuracy
+
+stability
+
+
+==================================================
+PHASE 63
+NO FAKE FEATURES
+==================================================
+
+This rule is absolute.
+
+Never mark a feature IMPLEMENTED if it is only a visual mock.
+
+Never implement fake:
+
+traffic
+
+GPS
+
+ETA
+
+route
+
+motorcycle routing
+
+turn-by-turn
+
+global coverage
+
+3D navigation
+
+satellite imagery
+
+Place details
+
+voice guidance
+
+background navigation
+
+If a feature is not possible with current Google support:
+
+say so.
+
+If it requires Google Cloud configuration:
+
+say so.
+
+If it requires a native build:
+
+say so.
+
+If it requires real-device validation:
+
+say so.
+
+
+==================================================
+PHASE 64
+WEBVSNATIVE RULE
+==================================================
+
+Native iOS and Android:
+
+native Google Navigation architecture.
+
+Web:
+
+Google Maps JavaScript architecture where applicable.
+
+Do not use:
+
+iOS Apple Maps
+
+Android external Google Maps app
+
+as the primary RAHAL map.
+
+The user must remain inside RAHAL during navigation whenever the supported SDK allows it.
+
+
+==================================================
+PHASE 65
+DO NOT COPY GOOGLE UI LITERALLY
+==================================================
+
+The goal is:
+
+Google Maps technology
+
++
+
+RAHAL motorcycle product experience.
+
+Do not clone Google Maps branding or UI literally.
+
+Do not remove required attribution.
+
+Design a RAHAL experience that feels familiar to riders but has:
+
+black
+
+white
+
+satellite
+
+RAHAL Neon Red
+
+minimal controls
+
+motorcycle-first information hierarchy
+
+and clean RAHAL navigation identity.
+
+
+==================================================
+PHASE 66
+CODE QUALITY
+==================================================
+
+The replacement implementation must be:
+
+typed
+
+modular
+
+testable
+
+readable
+
+documented
+
+safe
+
+performant
+
+maintainable
+
+Avoid:
+
+any
+
+duplicate logic
+
+magic numbers
+
+hardcoded API keys
+
+hardcoded city defaults
+
+hidden global mutable state
+
+giant components
+
+uncontrolled effects
+
+unbounded timers
+
+duplicate listeners
+
+duplicate GPS tasks
+
+dead code
+
+unused dependencies
+
+Do not rewrite unrelated application areas.
+
+
+==================================================
+PHASE 67
+DEPENDENCY HYGIENE
+==================================================
+
+Before adding a dependency:
+
+check whether an existing dependency already provides the functionality.
+
+Before keeping a dependency:
+
+verify that it is actually used.
+
+Do not add multiple map packages that all compete for control.
+
+Do not keep react-native-maps merely because it already exists if the new official Navigation SDK architecture makes it unnecessary for the native mobile map.
+
+However:
+
+make the decision based on the actual supported architecture and project requirements.
+
+Document why each map-related dependency remains or is removed.
+
+
+==================================================
+PHASE 68
+EXPO / NATIVE BUILD
+==================================================
+
+The current project uses Expo.
+
+Do not assume Expo Go is sufficient.
+
+If the required Google Navigation SDK needs native configuration:
+
+use development builds / prebuild / config plugins / native code as required.
+
+Do not fake native functionality inside Expo Go.
+
+Implement proper:
+
+iOS native configuration
+
+Android native configuration
+
+API key integration
+
+permissions
+
+background location integration
+
+Google services
+
+build settings
+
+Only use a native module if it is compatible with the project's actual Expo/React Native version or can be integrated safely.
+
+Check current official Google and Expo compatibility requirements.
+
+
+==================================================
+PHASE 69
+PRODUCTION CONFIGURATION
+==================================================
+
+Separate:
+
+code implementation
+
+external Google Cloud configuration
+
+production deployment
+
+real device testing
+
+Final status must be explicit.
+
+Use one of:
+
+IMPLEMENTED
+
+IMPLEMENTED BUT REQUIRES GOOGLE CLOUD CONFIG
+
+IMPLEMENTED BUT REQUIRES REAL DEVICE VALIDATION
+
+BLOCKED BY EXTERNAL CONFIGURATION
+
+NOT SUPPORTED BY GOOGLE
+
+NOT SUPPORTED IN THIS REGION
+
+Do not write "complete" for something that has not actually been validated.
+
+
+==================================================
+PHASE 70
+MAP SCREEN UX
+==================================================
+
+The map should dominate the screen.
+
+Default:
+
+map occupies nearly all available space.
+
+Controls are visually lightweight.
+
+Search should be accessible without destroying the map.
+
+Destination cards should be compact.
+
+Navigation mode should reduce unnecessary UI.
+
+The rider should be able to understand:
+
+Where am I?
+
+Where am I going?
+
+What is my next turn?
+
+How far?
+
+How long?
+
+What road am I on?
+
+without hunting through menus.
+
+
+==================================================
+PHASE 71
+DEFAULT MAP INTERACTION
+==================================================
+
+Map gestures:
+
+pan
+
+zoom
+
+rotate
+
+tilt
+
+follow location
+
+when supported.
+
+Do not use:
+
+gestureHandling=greedy
+
+or similar web-specific behavior
+
+as a substitute for a proper native interaction model.
+
+Use native map gesture handling for native platforms.
+
+
+==================================================
+PHASE 72
+LOCATION MARKER
+==================================================
+
+Before navigation:
+
+location marker may be a RAHAL-branded current-location indicator.
+
+During navigation:
+
+use the navigation vehicle/rider marker.
+
+Do not show both confusingly at the same time.
+
+Avoid marker flicker.
+
+Use heading when valid.
+
+If heading is unavailable:
+
+use stable fallback orientation.
+
+
+==================================================
+PHASE 73
+SEARCH RESULT DESTINATION
+==================================================
+
+A Place result should not instantly start navigation.
+
+Flow:
+
+search
+
+→ select place
+
+→ inspect destination
+
+→ route preview
+
+→ Start Ride
+
+→ navigation
+
+This preserves rider control.
+
+
+==================================================
+PHASE 74
+ROUTE PREVIEW
+==================================================
+
+Before starting navigation:
+
+show:
+
+route
+
+distance
+
+ETA
+
+alternative routes if officially supported
+
+route preferences
+
+destination
+
+Start Ride
+
+Do not overwhelm the user.
+
+
+==================================================
+PHASE 75
+START RIDE
+==================================================
+
+When Start Ride is pressed:
+
+ensure location permission
+
+ensure valid destination
+
+initialize Navigation SDK
+
+initialize navigation session
+
+set two-wheel mode where supported
+
+set destination
+
+start guidance
+
+enter active navigation state
+
+integrate with Ride state
+
+show navigation UI
+
+
+==================================================
+PHASE 76
+STOP NAVIGATION
+==================================================
+
+Provide a clean way to stop navigation.
+
+Stopping navigation must:
+
+end navigation guidance
+
+remove navigation-specific listeners
+
+preserve the Ride if the Ride continues
+
+not delete the destination history
+
+not delete the Ride
+
+not create a duplicate finalization
+
+
+==================================================
+PHASE 77
+ARRIVAL
+==================================================
+
+When destination is reached:
+
+stop active guidance when appropriate
+
+show arrival state
+
+allow:
+
+Done
+
+Continue Ride
+
+Return to Map
+
+The Ride can continue independently.
+
+
+==================================================
+PHASE 78
+MAP + RIDE + NAVIGATION SEPARATION
+==================================================
+
+These are related but distinct:
+
+Map session
+
+Ride session
+
+Navigation session
+
+A rider can:
+
+view map without Ride
+
+Ride without navigation
+
+navigate during Ride
+
+stop navigation while Ride continues
+
+stop Ride while map remains open
+
+Design for all states.
+
+
+==================================================
+PHASE 79
+ANALYTICS
+==================================================
+
+Do not add excessive tracking.
+
+Only collect data needed by the existing product analytics architecture.
+
+Do not add private GPS history analytics.
+
+Do not store exact navigation traces unless there is an explicitly approved product reason and privacy policy.
+
+No new analytics SDK unless justified.
+
+
+==================================================
+PHASE 80
+FINAL CLEANUP
+==================================================
+
+After successful validation:
+
+delete old map code
+
+delete obsolete WebView map path
+
+delete duplicate route systems
+
+delete unused imports
+
+delete unused API methods if safe
+
+delete obsolete styles
+
+delete obsolete tests
+
+delete obsolete dependencies
+
+update generated code if the repository uses generated API/native artifacts
+
+update package lock
+
+run formatting
+
+run lint
+
+run typecheck
+
+run unit tests
+
+run integration tests
+
+run build checks
+
+
+==================================================
+PHASE 81
+MANDATORY BUILD VERIFICATION
+==================================================
+
+Run:
+
+typecheck
+
+lint where available
+
+map/navigation tests
+
+Phase 17 regression tests
+
+API tests
+
+mobile build checks
+
+iOS build/export checks
+
+Android build/export checks
+
+web build checks
+
+OpenAPI checks if map APIs changed
+
+dependency checks
+
+git diff inspection
+
+Do not finish with failing unrelated map tests.
+
+
+==================================================
+PHASE 82
+PHASE 17 REGRESSION
+==================================================
+
+Explicitly verify:
+
+background GPS still works
+
+screen lock still works
+
+Ride tracking still works
+
+offline ride outbox still works
+
+mileage remains exactly-once
+
+account isolation remains intact
+
+motorcycle isolation remains intact
+
+navigation does not double-count GPS
+
+navigation does not create duplicate rides
+
+navigation does not create duplicate mileage updates
+
+
+==================================================
+PHASE 83
+FINAL ARCHITECTURE REQUIREMENT
+==================================================
+
+The finished system should conceptually look like:
+
+RAHAL Map Screen
+
+    ├── Search
+    │     └── Google Places
+    │
+    ├── Map
+    │     └── Google Maps / Navigation SDK
+    │
+    ├── Traffic
+    │     └── Google traffic capabilities
+    │
+    ├── Route
+    │     └── Google Routes / Navigation routing
+    │
+    ├── Navigation
+    │     └── Google Navigation SDK
+    │
+    ├── Motorcycle mode
+    │     └── TWO_WHEELER where supported
+    │
+    ├── RAHAL Styling
+    │     ├── Dark
+    │     ├── Light
+    │     ├── Satellite
+    │     └── Neon Red route
+    │
+    ├── RAHAL Marker
+    │
+    ├── Ride integration
+    │
+    └── Phase 17 location integration
+
+
+==================================================
+PHASE 84
+SOURCE OF TRUTH
+==================================================
+
+One source of truth for:
+
+Map state
+
+Navigation state
+
+Location state
+
+Ride state
+
+Route state
+
+Traffic state
+
+Settings
+
+Do not allow three systems to believe they independently own GPS.
+
+
+==================================================
+PHASE 85
+FINAL REPORT
+==================================================
+
+At the end produce a detailed report with these sections:
+
+1. Executive Summary
+
+2. Old Architecture
+
+3. Problems Found
+
+4. New Architecture
+
+5. Why the Architecture Changed
+
+6. Files Added
+
+7. Files Modified
+
+8. Files Deleted
+
+9. Dependencies Added
+
+10. Dependencies Removed
+
+11. Native iOS Changes
+
+12. Native Android Changes
+
+13. Expo Changes
+
+14. Web Changes
+
+15. Google Cloud Requirements
+
+16. API Keys Required
+
+17. Map IDs Required
+
+18. Cloud Map Styles Required
+
+19. Places Configuration
+
+20. Routes Configuration
+
+21. Navigation SDK Configuration
+
+22. Two-Wheel Routing
+
+23. Traffic Visualization
+
+24. Traffic-Aware Routing
+
+25. Navigation UI
+
+26. Motorcycle Marker
+
+27. RAHAL Neon Red Route
+
+28. Dark Theme
+
+29. Light Theme
+
+30. Satellite Mode
+
+31. Search
+
+32. Arabic RTL
+
+33. Turkish
+
+34. English
+
+35. Speed-Based Control Hiding
+
+36. Battery Strategy
+
+37. Background Navigation
+
+38. Phase 17 Integration
+
+39. Ride Integration
+
+40. Privacy
+
+41. Security
+
+42. Testing
+
+43. iOS Build Result
+
+44. Android Build Result
+
+45. Web Build Result
+
+46. Real Device Validation
+
+47. Remaining External Configuration
+
+48. Known Google Limitations
+
+49. Known Regional Limitations
+
+50. Known Platform Limitations
+
+51. Final Readiness Assessment
+
+
+For each major feature use exactly one status:
+
+IMPLEMENTED
+
+IMPLEMENTED BUT REQUIRES GOOGLE CLOUD CONFIG
+
+IMPLEMENTED BUT REQUIRES REAL DEVICE VALIDATION
+
+BLOCKED BY EXTERNAL CONFIGURATION
+
+NOT SUPPORTED BY GOOGLE
+
+NOT SUPPORTED IN THIS REGION
+
+Do not use vague language.
+
+
+==================================================
+FINAL RULES
+==================================================
+
+Do not touch unrelated features.
+
+Do not modify AI.
+
+Do not modify Motorcycle Catalog.
+
+Do not modify Garage logic except where direct map integration requires it.
+
+Do not modify Passport.
+
+Do not modify Payments.
+
+Do not modify Control Center.
+
+Do not modify Community.
+
+Do not start another product repair.
+
+This task is MAP + NAVIGATION + required LOCATION/RIDE integration only.
+
+Do not add fake functionality.
+
+Do not hide limitations.
+
+Do not declare success because the code compiles.
+
+Do not leave duplicate map engines.
+
+Do not leave duplicate GPS engines.
+
+Do not leave a native map and WebView map both acting as production sources.
+
+Do not keep obsolete code for sentimental reasons.
+
+If the architecture is wrong, replace it.
+
+If the dependency is wrong, replace it.
+
+If the current map implementation must be deleted, delete it.
+
+If native configuration is required, implement it correctly.
+
+If external Google Cloud setup is required, document it precisely.
+
+If real devices are required, say so.
+
+The desired result is a clean, professional, production-grade motorcycle navigation system for RAHAL.
+
+The user should feel that RAHAL has its own premium motorcycle navigation product powered by Google Maps Platform underneath it.
+
+Not a WebView.
+
+Not a demo.
+
+Not a fake map.
+
+Not a collection of patches.
+
+A real Map + Navigation subsystem.

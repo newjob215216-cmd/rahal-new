@@ -1,0 +1,51 @@
+export * from "./generated/api";
+// The operation schemas above deliberately own these two names. Re-export the
+// remaining component types explicitly so Zod 3 builds do not get duplicate
+// type exports after Orval generation.
+export type {
+  AccountBootstrapRequest, AccountBootstrapRequestPreferredLocale,
+  AccountBootstrapResponse, AccountBootstrapResponseMigrationStatus,
+  AccountBootstrapResponsePreferredLocale, AiConversationInput,
+  AiConversationInputLocale, AiMessageInput, AiMotorcycleContext,
+  GroundedAiAnswer, GroundedAiAnswerConfidence, GroundedAiAnswerKnowledgeStatus,
+  GroundedAiConflict, GroundedAiEvidence, GroundedAiEvidenceApplicability,
+  GroundedAiEvidenceKind, GroundedAiEvidenceVerificationState,
+  HealthStatus, ListNearbyMapPlacesParams,
+  LocalMotorcycle, MapPlace, MapPlaceCategory, MapPlacesResponse,
+  KnowledgeStatusRequest, KnowledgeStatusRequestStatus,
+  ListApplicableManufacturerSourcesParams,
+  ManufacturerChunkCreateRequest, ManufacturerChunkCreateRequestVerificationState,
+  ManufacturerConflictCreateRequest, ManufacturerConflictCreateRequestConflictType,
+  ManufacturerConflictCreateRequestStatus, ManufacturerFactCreateRequest,
+  ManufacturerFactCreateRequestApplicability, ManufacturerFactCreateRequestVerificationState,
+  ManufacturerSource, ManufacturerSourceChecksumAlgorithm, ManufacturerSourceCreateRequest,
+  ManufacturerSourceProvenanceType, ManufacturerSourceSourceType, ManufacturerSourceStatus,
+  ManufacturerSourceVerificationState, ManufacturerSourceVersion,
+  ManufacturerSourceVersionChecksumAlgorithm, ManufacturerSourceVersionCreateRequest,
+  ManufacturerSourceVersionCreateRequestStatus, ManufacturerSourceVersionCreateRequestVerificationState,
+  ManufacturerSourceVersionStatus, ManufacturerSourceVersionVerificationState,
+  MigrateLocalHistoryBodyMotorcyclesItem,
+  MigrateLocalHistoryBodyRecordsItem, MigrateLocalHistoryBodyRidesItem,
+  MigrateLocalHistoryBodySchedulesItem, Motorcycle, MotorcycleInput,
+  SearchMapPlacesParams, UploadUrlRequest, UploadUrlRequestContentType,
+  UploadUrlResponse, PullSyncChangesParams, SyncChange, SyncChangePayload,
+  SyncClearRequest, SyncMutation, SyncMutationData, SyncMutationOperation,
+  SyncPullResponse, RetrievalPreviewRequest, RetrievalPreviewResponse,
+   SyncMutationEntityType, RideRoutePoint,
+   BillingEntitlements, BillingState, BillingSubscription,
+   GarageAccess, GarageMotorcycleAccess, PurchaseRestoreRequest,
+   PurchaseRestoreRequestProvider, PurchaseSyncRequest, PurchaseSyncRequestProvider,
+} from "./generated/types";
+
+export type {
+  MotorcycleConfiguration,
+  MotorcycleConfigurationPreview,
+  MotorcycleCreateInput,
+  MotorcycleUpdateInput,
+  ListCatalogModelsParams,
+  ListCatalogYearsParams,
+  ListCatalogVariantsParams,
+  ListCatalogMarketsParams,
+  ListCatalogConfigurationsParams,
+  PreviewCatalogConfigurationParams,
+} from "./generated/types";

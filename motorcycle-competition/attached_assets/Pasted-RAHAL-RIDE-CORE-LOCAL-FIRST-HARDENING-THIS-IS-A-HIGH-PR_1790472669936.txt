@@ -1,0 +1,956 @@
+RAHAL — RIDE CORE LOCAL-FIRST HARDENING
+
+THIS IS A HIGH-PRIORITY RELIABILITY FIX.
+
+We completed another real Android device test after the previous Ride changes.
+
+The GPS itself is working:
+- location tracking works
+- map follows the user
+- distance works
+- elapsed time works
+- speed works
+- background tracking works
+
+The problem is now clearly the Ride STATE / UI / SERVER COUPLING.
+
+The current Ride screen can become stuck in a server-reconciliation state where:
+- the Ride screen remains visible
+- controls disappear
+- Reset Ride does not actually recover the screen
+- the user cannot continue normally
+- the app can remain in that state even after leaving the app
+- restarting the app does not reliably recover the controls
+- server reconciliation text remains visible
+
+This is NOT acceptable.
+
+The Ride must be redesigned around a LOCAL-FIRST state model.
+
+DO NOT rebuild GPS.
+DO NOT rebuild the Android location service.
+DO NOT rebuild the map.
+DO NOT change GPS sampling.
+DO NOT add unnecessary libraries.
+DO NOT create another parallel Ride state machine.
+
+The goal is to fix the foundation.
+
+==================================================
+CORE PRINCIPLE
+==================================================
+
+The user's device owns the current Ride state.
+
+The server is NOT the source of truth for the Ride screen.
+
+The server is only a synchronization target.
+
+The UI must read Ride state from the local persistent Ride store.
+
+Network state must NEVER determine whether Ride controls exist.
+
+Network state must NEVER determine whether a Ride is currently RIDING, PAUSED, or STOPPED.
+
+Network state must NEVER remove the Ride controls.
+
+Network state must NEVER block the user from continuing a local Ride.
+
+This rule is absolute.
+
+==================================================
+RIDE STATE MACHINE
+==================================================
+
+Use one deterministic local Ride state machine.
+
+Minimum states:
+
+IDLE
+
+RIDING
+
+PAUSED
+
+STOPPED_REVIEW
+
+SAVED_LOCAL
+
+SYNC_PENDING
+
+SYNCED
+
+TRASHED
+
+IMPORTANT:
+
+SYNC_PENDING and SYNCED are synchronization states.
+
+They are NOT Ride UI control states.
+
+For example:
+
+RIDING + sync pending
+must still render RIDING controls.
+
+PAUSED + sync pending
+must still render PAUSED controls.
+
+A server error must never transform:
+
+RIDING → broken screen
+
+or:
+
+PAUSED → broken screen
+
+or:
+
+STOPPED_REVIEW → blocked Save screen
+
+==================================================
+SINGLE SOURCE OF TRUTH
+==================================================
+
+Create or formalize one local Ride Store using the existing persistent storage architecture.
+
+Before introducing a new database, inspect the existing storage.
+
+Prefer the existing durable Ride journal/storage if it can safely support:
+
+- one current live Ride
+- multiple completed local Rides
+- persistent route data
+- persistent sync status
+- restart recovery
+- trash lifecycle
+
+Do NOT introduce:
+- Room
+- CRDTs
+- Redux replacement
+- another state-management framework
+- another offline architecture
+
+unless the existing storage is demonstrably incapable of safely storing Ride data.
+
+If a dedicated SQLite store is truly required for Ride scalability or transactional safety, use the smallest possible Ride-only SQLite layer and provide a migration path. Do not migrate unrelated app data.
+
+==================================================
+CANONICAL LOCAL RIDE RECORD
+==================================================
+
+Each Ride must have an independent stable:
+
+clientRideId
+
+A local Ride record should contain at minimum:
+
+- clientRideId
+- accountId
+- motorcycleId
+- localState
+- syncStatus
+- startedAt
+- endedAt
+- duration
+- distance
+- route
+- lastKnownLocation
+- lastKnownSpeed
+- createdAt
+- updatedAt
+- savedAt
+- deletedAt if applicable
+- deletionSource if applicable
+- stable sync/idempotency identity
+
+Do not duplicate a Ride state in multiple unrelated stores.
+
+There must be one authoritative local record.
+
+==================================================
+ACTIVE RIDE POINTER
+==================================================
+
+Keep ONE live Ride at a time for the same account + motorcycle.
+
+The current active Ride pointer should point to the active clientRideId.
+
+Completed Rides must NOT occupy the live Ride slot.
+
+This means:
+
+Ride A:
+completed + local + waiting for sync
+
+Ride B:
+can start normally
+
+Ride A must NOT block Ride B.
+
+==================================================
+START
+==================================================
+
+Start must be purely local.
+
+User taps Start:
+
+1. Validate local state.
+2. Create a new clientRideId.
+3. Persist the new Ride locally.
+4. Set localState = RIDING.
+5. Update UI immediately.
+6. Start/use the existing GPS tracking pipeline.
+
+DO NOT call the server before Start succeeds.
+
+DO NOT wait for server confirmation.
+
+DO NOT check server reconciliation before showing Ride controls.
+
+==================================================
+PAUSE
+==================================================
+
+Pause must be purely local.
+
+User taps Pause:
+
+1. Update local Ride state immediately.
+2. Set localState = PAUSED.
+3. Update UI immediately.
+4. Display speed = 0 km/h.
+5. Stop GPS ingestion according to the existing working lifecycle.
+6. Do NOT create fake GPS points.
+7. Do NOT wait for server.
+
+A server error must have zero effect on Pause success.
+
+==================================================
+RESUME
+==================================================
+
+Resume must be purely local.
+
+1. Update state locally.
+2. Set localState = RIDING.
+3. Update UI immediately.
+4. Resume existing GPS tracking.
+5. Do NOT wait for server.
+
+==================================================
+STOP
+==================================================
+
+Stop must be purely local.
+
+1. Stop the current Ride locally.
+2. Quiesce GPS using the existing working architecture.
+3. Set state to STOPPED_REVIEW.
+4. Immediately display the Ride summary.
+5. Display:
+
+Save Ride
+Discard Ride
+
+The screen must remain usable even with:
+- no internet
+- bad internet
+- server unavailable
+- failed previous synchronization
+
+DO NOT call the server to make Stop succeed.
+
+==================================================
+SAVE
+==================================================
+
+Save is the ONLY normal Ride action that initiates cloud synchronization.
+
+But even Save must be LOCAL-FIRST.
+
+Correct flow:
+
+User taps Save
+↓
+Persist completed Ride locally
+↓
+Immediately place it into local Saved Rides
+↓
+Immediately show success in the UI
+↓
+Mark syncStatus = PENDING
+↓
+Attempt server upload asynchronously
+↓
+If success:
+    syncStatus = SYNCED
+↓
+If failure:
+    syncStatus = SYNC_PENDING / SYNC_FAILED
+    keep the complete Ride locally
+
+The Save button must NOT wait for the server.
+
+The user must never see:
+
+"Save is disabled because the server is unavailable."
+
+Instead show something like:
+
+"Saved on this device"
+"Syncing when connection is available"
+
+Do not expose technical wording such as:
+- reconciliation
+- outbox
+- pending command
+- server delivery
+- retry queue
+
+unless it is part of a developer/debug screen.
+
+==================================================
+SERVER SYNC
+==================================================
+
+Server synchronization is a SIDE EFFECT.
+
+It must not control the Ride UI state.
+
+Use the existing outbox if it is reliable.
+
+Do not create a second synchronization architecture.
+
+Each completed Ride must have its own:
+
+clientRideId
+syncStatus
+sync operation identity
+
+A server response for Ride A must never modify Ride B.
+
+A failed Ride A synchronization must never make Ride B's local Ride unusable.
+
+If FIFO delivery remains in the current implementation, it is acceptable for server synchronization to remain serialized for now.
+
+BUT:
+
+local data must never be blocked by that FIFO behavior.
+
+==================================================
+APP RESTART
+==================================================
+
+This is critical.
+
+When the application launches:
+
+DO NOT ask the server what Ride state the screen should show.
+
+Read the local Ride Store first.
+
+Hydrate the screen from local state.
+
+Examples:
+
+If local state says:
+
+RIDING
+→ render Ride controls
+
+PAUSED
+→ render Resume / Stop controls
+
+STOPPED_REVIEW
+→ render Save / Discard
+
+Saved local Rides waiting for sync:
+→ show them in Saved Rides
+→ do NOT block starting another Ride
+
+No network request may be required to render the basic Ride UI.
+
+==================================================
+RESET RIDE
+==================================================
+
+The existing Reset Ride button is currently unreliable.
+
+Fix it completely.
+
+Reset Ride must be a LOCAL RECOVERY action.
+
+It must NOT depend on the server.
+
+It must NOT perform a destructive reset.
+
+It must NOT delete Ride data.
+
+It must NOT delete GPS points.
+
+It must NOT create a new Ride.
+
+It must NOT wait for network.
+
+When Reset is pressed:
+
+1. Cancel/ignore stale transient UI recovery flags.
+2. Read the local Ride Store.
+3. Read the activeRide pointer.
+4. Read the current Ride record.
+5. Rebuild the Ride screen from that canonical local state.
+6. Reconcile the displayed controls.
+7. Reconnect the screen to the current Ride identity.
+8. Keep pending sync information separate.
+9. If a valid active Ride exists, restore its controls.
+10. If a valid paused Ride exists, restore paused controls.
+11. If a stopped Ride exists, restore Save/Discard.
+12. If there is no active Ride, show the normal Idle state.
+13. If only old archived/pending Rides exist, show Idle + Saved Rides.
+14. Never call the server just to reset the screen.
+
+IMPORTANT:
+
+Reset must fix the screen.
+
+It must not reset the Ride.
+
+Rename the user-facing action if needed to something clearer such as:
+
+"استعادة الحالة"
+
+or
+
+"إعادة تحميل حالة الرحلة"
+
+But the underlying behavior must be actual local recovery.
+
+==================================================
+NO INFINITE LOADING
+==================================================
+
+Do not allow Ride hydration to remain indefinitely in:
+
+- checking server
+- syncing
+- verifying
+- loading
+- recovering
+
+The UI must have a deterministic local result.
+
+A local read should resolve to a known state.
+
+If the local store is temporarily unreadable:
+
+show a bounded recovery state with a clear recovery action.
+
+Do not leave the user on a screen with no controls forever.
+
+==================================================
+CRITICAL UI RULE
+==================================================
+
+The existence of Ride controls must depend ONLY on local Ride state.
+
+Example:
+
+RIDING
+→ Pause
+→ Stop
+
+PAUSED
+→ Resume
+→ Stop
+
+STOPPED_REVIEW
+→ Save
+→ Discard
+
+SYNC_PENDING
+does NOT remove controls.
+
+SERVER_ERROR
+does NOT remove controls.
+
+NETWORK_OFFLINE
+does NOT remove controls.
+
+SERVER_RECONCILIATION
+does NOT remove controls.
+
+This specifically fixes the bug seen on the real Android device.
+
+==================================================
+SAVED RIDES
+==================================================
+
+Add a simple local Saved Rides section.
+
+Do not add a new bottom navigation tab unless absolutely necessary.
+
+Prefer a section from the Ride screen or a dedicated Ride History sub-screen.
+
+Each saved Ride should show:
+
+- date
+- local time
+- duration
+- distance
+- motorcycle
+- sync status
+
+Example status:
+
+"Saved on device"
+"Synced"
+
+The list must load from local storage first.
+
+The server must not be required to display saved Rides.
+
+==================================================
+RIDE DETAIL
+==================================================
+
+Opening a saved Ride should work offline.
+
+Show:
+
+- date
+- local time
+- duration
+- distance
+- route/map if already available locally
+- motorcycle
+- sync status
+
+It must work without internet.
+
+==================================================
+EXPORT / SHARE
+==================================================
+
+Export/share of a locally saved Ride should work from the local Ride record.
+
+Do not require server confirmation before exporting a Ride that is already saved locally.
+
+If the existing export/share implementation needs a server URL for a cloud Passport-style share, keep that as a separate cloud feature.
+
+Local export must remain available.
+
+==================================================
+DELETE / TRASH
+==================================================
+
+Create one GENERAL TRASH area.
+
+Do not destroy the existing Motorcycle Trash behavior.
+
+The Trash screen should be expandable with sections:
+
+Motorcycles
+Rides
+
+Leave the architecture extensible for future sections.
+
+Motorcycle Trash:
+KEEP the existing 30-day lifecycle exactly as it is.
+
+Ride Trash:
+Use 7 days.
+
+For a saved Ride:
+
+Saved Ride
+→ Delete
+→ Ride Trash
+→ 7 days
+→ Restore available
+
+For an unsaved stopped Ride:
+
+STOPPED_REVIEW
+→ Discard
+→ keep existing 10-second Undo window
+→ after Undo expires
+→ Ride Trash
+→ 7 days
+→ Restore available
+
+Restoring a Ride must restore the same clientRideId.
+
+Do not create a new Ride during Restore.
+
+After the 7-day user-visible Trash lifecycle:
+
+Remove it from the user's Trash.
+
+If the server already has a soft-delete/tombstone architecture, preserve the appropriate deletion metadata according to the existing retention policy.
+
+Do not silently retain full private route data forever without a defined product/privacy policy.
+
+==================================================
+TRASH UI
+==================================================
+
+Trash should be a general container.
+
+Current sections:
+
+1. Motorcycles
+2. Rides
+
+Each item should show:
+- name/identifier
+- deleted date
+- remaining days
+- Restore
+- Permanent delete if already supported safely
+
+Do not duplicate two separate trash systems in the UI.
+
+==================================================
+GPS
+==================================================
+
+DO NOT CHANGE:
+
+- GPS sampling strategy
+- distance algorithm
+- map tracking
+- background task architecture
+- Android foreground service architecture
+
+Keep the existing working GPS implementation.
+
+Only ensure that:
+
+1. The current Ride identity is protected.
+2. A late GPS callback from Ride A cannot become the first point of Ride B.
+3. Pause shows speed = 0 without creating a fake GPS point.
+4. Resume accepts new real GPS samples.
+
+==================================================
+BACKGROUND RIDE
+==================================================
+
+Background Ride must continue using the already working architecture.
+
+Do not change the Android native location implementation in this task.
+
+Do not implement notification action buttons in this task.
+
+The notification problem is separate.
+
+==================================================
+ACCOUNT SAFETY
+==================================================
+
+All local Ride records must remain scoped to:
+
+accountId
++
+motorcycleId
++
+clientRideId
+
+Account switching must not expose another account's unsynced Ride.
+
+Motorcycle switching must not expose another motorcycle's Ride.
+
+==================================================
+DATA INTEGRITY
+==================================================
+
+A local Ride must survive:
+
+- app restart
+- device reboot where existing Ride lifecycle supports recovery
+- no internet
+- server outage
+- failed sync
+- repeated Save attempts
+- repeated Reset
+- account switching
+- opening another screen
+- leaving the Ride screen
+- returning to the Ride screen
+
+Save must be idempotent.
+
+The same clientRideId must never create duplicate server Rides.
+
+==================================================
+DO NOT OVERENGINEER
+==================================================
+
+Do NOT introduce:
+
+- CRDT
+- event-sourcing framework
+- Redux replacement
+- Room migration for the whole app
+- new backend architecture
+- second Ride state machine
+- second GPS pipeline
+- second outbox
+- microservices
+- new native Ride service
+
+Use the existing architecture wherever possible.
+
+The goal is:
+
+SMALL
+DETERMINISTIC
+LOCAL-FIRST
+TESTABLE
+RECOVERABLE
+
+==================================================
+IMPLEMENTATION ORDER
+==================================================
+
+Implement in this order:
+
+PHASE A — Ride local state foundation
+1. Identify the canonical local Ride state.
+2. Separate Ride state from sync state.
+3. Remove server dependency from Start/Pause/Resume/Stop.
+4. Fix Reset as local recovery.
+5. Fix screen hydration.
+
+PHASE B — Local Saved Rides
+6. Save locally first.
+7. Create Saved Rides list.
+8. Keep sync status separate.
+9. Allow local Ride details offline.
+
+PHASE C — Sync
+10. Keep existing server Save API.
+11. Sync asynchronously after local Save.
+12. Retry safely.
+13. Never block the Ride UI.
+
+PHASE D — Trash
+14. General Trash screen.
+15. Motorcycle section retains 30 days.
+16. Ride section uses 7 days.
+17. Restore preserves the original Ride ID.
+
+PHASE E — Tests
+18. Add comprehensive focused tests.
+19. Run TypeScript.
+20. Run existing Ride tests.
+21. Run new offline/recovery tests.
+
+Do not stop after Phase A.
+Complete the full requested implementation unless a real blocking technical issue is discovered.
+
+==================================================
+REQUIRED TEST MATRIX
+==================================================
+
+TEST 1
+Start Ride with internet ON.
+
+Expected:
+Ride starts immediately.
+
+TEST 2
+Start Ride with internet OFF.
+
+Expected:
+Ride starts normally.
+
+TEST 3
+Ride for several minutes with internet OFF.
+
+Expected:
+Time, distance, GPS and speed continue.
+
+TEST 4
+Pause with internet OFF.
+
+Expected:
+Pause happens immediately.
+Speed = 0.
+Controls remain visible.
+
+TEST 5
+Resume with internet OFF.
+
+Expected:
+Resume happens immediately.
+GPS continues.
+
+TEST 6
+Stop with internet OFF.
+
+Expected:
+Stopped summary appears.
+Save and Discard appear.
+
+TEST 7
+Save with internet OFF.
+
+Expected:
+Ride immediately appears in Saved Rides.
+Status:
+Saved on device / Sync pending.
+
+NO server-dependent loading screen.
+
+TEST 8
+Close and reopen the application while a saved Ride is pending.
+
+Expected:
+Saved Ride remains visible locally.
+
+TEST 9
+Start another Ride while Ride A is waiting for sync.
+
+Expected:
+Ride B starts normally.
+
+Ride A must remain intact.
+
+TEST 10
+Save Ride B while Ride A is still pending.
+
+Expected:
+Ride B is also stored locally.
+Neither Ride overwrites the other.
+
+TEST 11
+Restore internet.
+
+Expected:
+Pending Save operations retry.
+Each Ride is confirmed independently.
+No duplicates.
+
+TEST 12
+Kill/relaunch the app during a pending Save.
+
+Expected:
+Ride remains recoverable.
+
+TEST 13
+Open Ride screen after a previous server failure.
+
+Expected:
+Screen renders from local state.
+Controls are available.
+
+TEST 14
+Press Reset Ride during a stuck/stale UI state.
+
+Expected:
+Screen recovers from local Ride state.
+No server request is required.
+Ride data is preserved.
+
+TEST 15
+Press Reset repeatedly.
+
+Expected:
+No duplicate Ride.
+No data loss.
+
+TEST 16
+Pause then leave the Ride screen and return.
+
+Expected:
+Correct controls still appear.
+
+TEST 17
+Discard stopped Ride.
+
+Expected:
+10-second Undo remains.
+After it expires:
+Ride enters 7-day Ride Trash.
+
+TEST 18
+Restore Ride from Trash.
+
+Expected:
+Same clientRideId.
+Same route.
+Same stats.
+No duplicate Ride.
+
+TEST 19
+Delete saved Ride.
+
+Expected:
+Ride enters Ride Trash for 7 days.
+
+TEST 20
+Verify Motorcycle Trash.
+
+Expected:
+Existing 30-day Motorcycle Trash behavior is unchanged.
+
+==================================================
+CRITICAL ACCEPTANCE CRITERIA
+==================================================
+
+The following must NEVER happen again:
+
+1. Ride screen waits indefinitely for server reconciliation.
+2. Ride controls disappear because of server state.
+3. Reset depends on server.
+4. Save becomes unusable because server is offline.
+5. A completed local Ride blocks starting a new Ride.
+6. Restarting the app leaves the user with a useless Ride screen.
+7. A failed server request destroys or invalidates local Ride data.
+8. Offline GPS Ride becomes unusable.
+
+==================================================
+IMPORTANT REAL-DEVICE REQUIREMENT
+==================================================
+
+Do not claim physical Android success from unit tests alone.
+
+The implementation is complete only after:
+
+- TypeScript passes
+- existing Ride tests pass
+- new tests pass
+- app preview/build succeeds
+
+Then report exactly what still requires a physical Android test.
+
+==================================================
+FINAL REPORT
+==================================================
+
+Return:
+
+1. Root cause of the stuck Ride screen.
+2. Why Reset was ineffective.
+3. New local-first architecture.
+4. Which state is local.
+5. Which state is server sync only.
+6. How Start/Pause/Resume/Stop work offline.
+7. How Save works locally first.
+8. How Saved Rides work.
+9. How Trash works.
+10. Files changed.
+11. Tests passed.
+12. Any migration or compatibility risks.
+13. Exact Android test steps for the next APK.
+
+DO NOT give me only an audit.
+
+You are authorized to inspect and implement the required changes in this task.
+
+DO NOT stop after identifying the root cause.
+
+Make the smallest clean implementation that produces the behavior described above.

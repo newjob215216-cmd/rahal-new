@@ -1,0 +1,50 @@
+# CRITICAL SYSTEM OVERRIDE: PURGE AND REBUILD MAP INTEGRATION
+
+The current map implementation is a catastrophic failure. I am seeing markers in the sea, ugly green traffic lines instead of gold routes, satellite views instead of the dark theme, and "Native Google Places search fail" errors. 
+
+**YOU MUST ABANDON ALL NATIVE MAPS AND NATIVE PLACES API SEARCHES.** We are strictly using a `react-native-webview` containing the Google Maps JavaScript API. 
+
+Execute the following fixes IMMEDIATELY:
+
+### 1. PURGE ALL NATIVE PLACES/MAPS CODE
+- DELETE any `react-native-maps` components.
+- DELETE any native fetch calls to Google Places API in React Native. 
+- The React Native side MUST ONLY do one thing: Get the user's device GPS (lat/lng) and pass it to the WebView via `injectJavaScript` or `postMessage`.
+
+### 2. FIX THE WEBVIEW HTML TEMPLATE (THE CORE)
+Inject this EXACT logic into the WebView HTML string. 
+- **Force Dark Mode:** Set `mapTypeId: 'roadmap'` and apply the RAHAL dark style array. NO SATELLITE VIEW.
+- **Remove Traffic Layer:** Remove `TrafficLayer` completely. It is causing the ugly green lines.
+- **Places Search INSIDE WebView:** Use `new google.maps.places.PlacesService(map)`. When searching for Fuel/Cafes, use the `map.getCenter()` (which should be the user's actual GPS passed from React Native).
+- **Navigation (Turn-by-Turn):** Use `google.maps.DirectionsService`. When a user clicks a destination, draw a Red (`#E53935`) route from their Current GPS to the Destination.
+
+### 3. THE GOLDEN STREETS FIX (NO MORE GREEN LINES)
+To render the cruising streets, you MUST use `DirectionsService` to snap to the road, and render it in GOLD.
+
+```javascript
+// INSIDE THE WEBVIEW SCRIPT
+const GOLDEN_STREETS = [
+  { origin: { lat: 26.3000, lng: 50.2000 }, destination: { lat: 26.2700, lng: 50.2150 }, name: "طريق الأمير تركي" },
+  { origin: { lat: 24.7010, lng: 46.7050 }, destination: { lat: 24.6980, lng: 46.6850 }, name: "شارع التحلية" }
+  // Add rest of Saudi cruising streets here
+];
+
+function renderGoldenCruisingRoutes() {
+  const directionsService = new google.maps.DirectionsService();
+  GOLDEN_STREETS.forEach(route => {
+    directionsService.route({
+      origin: route.origin,
+      destination: route.destination,
+      travelMode: 'DRIVING'
+    }, (response, status) => {
+      if (status === 'OK') {
+        new google.maps.DirectionsRenderer({
+          map: map,
+          directions: response,
+          suppressMarkers: true,
+          polylineOptions: { strokeColor: '#FFD700', strokeWeight: 6, strokeOpacity: 0.9, zIndex: 50 } // MUST BE GOLD
+        });
+      }
+    });
+  });
+}

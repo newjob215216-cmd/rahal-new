@@ -1,0 +1,390 @@
+PHASE 14 — PAYMENTS & MONETIZATION
+LITE IMPLEMENTATION PROMPT
+
+Implement ONLY Phase 14. Do not start Phase 15 or any later phase.
+
+Build the server-authoritative Payments & Monetization foundation on top of Phases 1–13.
+
+Follow the existing RAHAL architecture, security model, authentication, ownership, sync, API, OpenAPI/codegen, i18n and testing patterns.
+
+Do not rearchitect working systems unnecessarily.
+
+CORE BUSINESS MODEL
+
+Free user:
+- 1 included garage slot
+- Basic RAHAL functionality remains useful
+- Existing motorcycle data is never deleted because of billing
+
+Plus:
+- Up to 5 garage slots
+- Premium entitlement foundation for future premium AI/features
+- Subscription-based
+
+Additional garage:
+- One-time purchase
+- Permanently owned by the user
+- Does not depend on Plus subscription
+
+IMPORTANT
+
+Do not implement actual App Store or Google Play production transactions unless the existing project already has the required production billing infrastructure.
+
+Instead build a provider-agnostic billing architecture that can safely receive and verify real store transactions later.
+
+Never trust the mobile client to decide whether a user has paid.
+
+1. ENTITLEMENT SYSTEM
+
+Create a server-authoritative entitlement layer.
+
+Entitlements should represent what the user is allowed to use, independently from UI subscription state.
+
+At minimum support:
+
+- included_garage
+- purchased_garage_slots
+- plus_subscription
+- premium_ai foundation
+
+Entitlements must be calculated/validated server-side.
+
+Client values must never grant access.
+
+2. SUBSCRIPTION MODEL
+
+Support subscription states such as:
+
+- ACTIVE
+- GRACE_PERIOD
+- PAST_DUE
+- CANCELED
+- EXPIRED
+- REVOKED
+
+Keep subscription records separate from entitlement records.
+
+Store provider/product identifiers where required.
+
+Do not store payment card information.
+
+Do not invent payment success.
+
+3. GARAGE ACCESS
+
+Enforce the business rules server-side.
+
+Free:
+- 1 garage
+
+Plus:
+- maximum 5 garage slots through subscription
+
+One-time garage purchases:
+- permanently increase owned garage capacity
+
+Example:
+
+User has 1 free garage.
+User buys 1 extra garage.
+User now owns 2 garage slots permanently.
+
+If Plus activates:
+User can access up to 5 garages.
+
+If Plus expires:
+Extra subscription-only garages become LOCKED.
+They must NOT be deleted.
+Their motorcycles and history must remain stored safely.
+
+The user should retain access to permanently purchased garage slots and the included free garage.
+
+Do not allow creation of garages beyond the currently entitled capacity.
+
+4. SUBSCRIPTION EXPIRY SAFETY
+
+When Plus expires:
+
+- never delete motorcycles
+- never delete maintenance
+- never delete rides
+- never delete Passport/history
+- never delete documents
+- never transfer ownership
+- lock only access to subscription-only garage slots
+
+The system must clearly distinguish:
+
+OWNED/PERMANENT
+versus
+SUBSCRIPTION_ONLY
+
+5. BILLING PROVIDER ABSTRACTION
+
+Create a provider-neutral interface.
+
+Example conceptual capabilities:
+
+- verifyPurchase
+- syncPurchase
+- getSubscriptionStatus
+- handleRenewal
+- handleCancellation
+- handleRefund
+- handleRevocation
+
+Do not tightly couple the domain model to Apple or Google.
+
+Prepare adapters for:
+
+- Apple App Store
+- Google Play
+
+Production credentials are NOT required for this phase.
+
+6. TRANSACTION / WEBHOOK SAFETY
+
+Prepare secure server-side transaction processing.
+
+Requirements:
+
+- idempotency
+- transaction/provider transaction ID uniqueness
+- duplicate event safety
+- out-of-order event handling
+- replay safety
+- ownership checks
+- audit logging
+- no client-side entitlement escalation
+
+A duplicated renewal/purchase event must not create duplicate garage entitlements.
+
+7. PURCHASE RESTORE
+
+Build the foundation for:
+
+Restore Purchases
+
+The server must reconcile verified provider transactions with the user's RAHAL account.
+
+Do not allow arbitrary transaction IDs to grant access.
+
+8. CANCELLATION / REFUND / REVOCATION
+
+Model these states correctly.
+
+Cancellation should not immediately delete access if the provider indicates the subscription remains active until the end of the paid period.
+
+Refund/revocation must be able to remove the corresponding entitlement according to provider-confirmed state.
+
+Never delete user data because of refund/revocation.
+
+9. AUDIT
+
+Record important billing events.
+
+Examples:
+
+- purchase_verified
+- subscription_activated
+- subscription_renewed
+- subscription_canceled
+- subscription_expired
+- subscription_revoked
+- purchase_restored
+- garage_entitlement_granted
+- garage_entitlement_revoked
+
+Never log payment secrets or sensitive provider credentials.
+
+10. API
+
+Add authenticated billing endpoints following existing API conventions.
+
+At minimum support:
+
+- current billing/subscription state
+- current entitlements
+- restore purchases
+- purchase synchronization
+- garage entitlement/access check
+
+Use OpenAPI and generated clients if the existing architecture requires it.
+
+All sensitive operations must derive the user from authenticated server context.
+
+11. MOBILE UX
+
+Add a minimal monetization/settings experience.
+
+Show:
+
+- current plan
+- garages used / available
+- Plus status
+- permanently purchased garage slots
+- subscription-only locked garages
+- upgrade Plus action placeholder
+- buy additional garage action placeholder
+- restore purchases
+- billing state
+- safe expired/canceled state
+
+Do not create fake payment screens that imply a real transaction succeeded.
+
+Clearly separate product UI from actual provider purchase flow.
+
+Support:
+
+- English
+- Arabic RTL
+- Turkish
+
+12. PRICING
+
+Do not hardcode final regional prices throughout the application.
+
+Use product identifiers/configuration so prices can later come from the billing platform.
+
+Do not implement taxes, currency conversion, or payment processor fees manually in this phase.
+
+13. PROMOTION FOUNDATION
+
+Only create the minimum data structure needed for future promotion/partner codes if the existing schema requires it.
+
+Do NOT implement:
+
+- creator rewards
+- referral rewards
+- points
+- communities
+- workshop rewards
+- campaigns UI
+
+Those belong to later work.
+
+14. SECURITY
+
+Harden against:
+
+- client-side subscription spoofing
+- duplicate purchases
+- replay attacks
+- fake transaction IDs
+- unauthorized entitlement changes
+- cross-account purchase association
+- garage-capacity bypass
+- IDOR
+- race conditions
+
+Use existing authorization and ownership architecture.
+
+15. DATA INTEGRITY
+
+All entitlement changes must be transactional.
+
+Respect existing:
+
+- sync architecture
+- ownership transfer
+- account deletion
+- audit logging
+- PostgreSQL constraints
+- idempotency patterns
+
+Billing must never mutate motorcycle ownership.
+
+16. TESTING
+
+Add focused Phase 14 tests covering at minimum:
+
+- free user entitlement
+- Plus entitlement
+- permanent garage purchase
+- subscription-only garage locking
+- subscription expiry
+- cancellation before expiry
+- renewal
+- refund/revocation
+- restore purchase
+- duplicate transaction
+- replayed event
+- out-of-order event
+- cross-account transaction rejection
+- unauthorized entitlement mutation
+- garage-capacity enforcement
+- transaction concurrency
+- account isolation
+- data preservation after expiry
+
+Run all Phase 1–13 regression tests.
+
+Do not weaken existing tests.
+
+17. VALIDATION
+
+Run:
+
+- Phase 14 focused PostgreSQL/API tests
+- full Phase 1–14 regression
+- API typecheck
+- mobile typecheck
+- API build
+- Expo/mobile build or validation
+- OpenAPI generation/codegen if affected
+- migration validation if schema changed
+- git diff/checks
+- mobile preview/screenshots where available
+
+Verify API and Expo workflows start cleanly.
+
+18. OUT OF SCOPE
+
+Do NOT implement:
+
+- production Apple/Google credentials
+- real payment processor credentials
+- actual live store purchases if infrastructure is not already configured
+- points
+- rewards
+- communities
+- creator referral system
+- workshop monetization
+- marketplace payments
+- escrow
+- advanced AI
+- voice
+- sound analysis
+- background GPS
+- rider-density hotspots
+
+19. DELIVERABLE
+
+Create:
+
+RAHAL_PHASE_14_IMPLEMENTATION_REPORT.md
+
+The report must include:
+
+- architecture changes
+- entitlement model
+- subscription model
+- garage access rules
+- billing provider abstraction
+- transaction/idempotency handling
+- restore flow
+- cancellation/refund/revocation behavior
+- APIs
+- mobile UX
+- security controls
+- database migrations
+- exact test results
+- full regression results
+- typecheck/build results
+- known limitations
+- production billing prerequisites
+- explicit statement whether Phase 14 is complete
+
+STOP after Phase 14.
+
+Do not implement Phase 15.

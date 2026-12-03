@@ -1,0 +1,363 @@
+We completed a real physical Android acceptance test of the latest standalone preview-maplibre-beta APK.
+
+The MapLibre foundation is now ACCEPTED on the physical device.
+
+Confirmed working:
+- Map renders correctly
+- Light mode works
+- Dark mode works
+- Map remains stable
+- Roads and basemap render correctly
+- Location/map foundation is usable
+- Standalone APK launches directly into RAHAL
+- Ride pause/resume/stop/discard and 10-second undo work
+- Account creation UI and password confirmation work
+- Leaked-password warning works
+
+Do NOT rebuild the map renderer.
+Do NOT replace MapLibre.
+Do NOT add Google Maps yet.
+Do NOT start an EAS build.
+
+Now fix the remaining product issues from physical-device acceptance.
+
+P0 — MAP DISCOVERY / NEARBY SERVICES
+
+Do NOT remove Fuel, Maintenance, Dealers, Washes, Cafes, or Rest Areas.
+
+These are important to the future navigation product.
+
+The current problem is that the buttons often return no results or unrelated results.
+
+Trace the complete production flow:
+
+Mobile category selection
+→ latitude/longitude
+→ RAHAL map API
+→ category mapping
+→ nearby provider query
+→ radius
+→ filtering
+→ distance calculation
+→ sorting
+→ response
+→ mobile rendering
+
+Requirements:
+
+1. Nearby searches MUST be coordinate-based.
+2. Never use generic text search as the primary nearby mechanism.
+3. Use actual latitude/longitude from the user's current location.
+4. Search progressively using a sensible radius strategy such as:
+   3 km → 5 km → 10 km
+   with an additional wider fallback only when appropriate.
+5. Sort results server-side by actual geographic distance from the requested coordinates.
+6. Never prioritize famous brands.
+7. Never return unrelated categories.
+8. Fuel must return fuel stations.
+9. Maintenance must return motorcycle-relevant workshops/repair/service locations.
+10. Dealers must return motorcycle/motorcycle-brand dealers where supported by source data.
+11. Wash must return vehicle/motorcycle wash locations.
+12. Cafes/rest areas must use appropriate OSM category mappings.
+13. If a category genuinely has no results, return a clean empty state.
+14. Do not fabricate businesses.
+15. Do not silently convert one category into another unrelated category.
+16. Include distance in the response and verify that it is calculated from the user's requested coordinates.
+17. Add server tests for each category.
+18. Add tests proving that a nearby unrelated POI is rejected.
+19. Add tests proving distance sorting.
+20. Add tests for radius escalation.
+
+Important:
+The map renderer is NOT the problem.
+The discovery/POI data pipeline is the problem.
+
+P0 — RIDE RESET
+
+Physical test found:
+
+After discarding a ride and the 10-second Undo window completes, the UI can remain stuck and does not provide a clean way to start another ride.
+
+Fix the UI flow without changing the existing server ride state machine.
+
+Required flow:
+
+ACTIVE
+→ STOP
+→ DISCARD
+→ 10-second Undo
+→ DISCARDED
+→ completed state
+→ "ابدأ رحلة جديدة"
+
+The user must be able to start a new ride immediately after the previous ride reaches its final state.
+
+Do not create duplicate Ride records.
+Do not mutate the server state machine.
+Do not weaken discard semantics.
+
+Also test:
+Save → Start New Ride
+Discard → Start New Ride
+Undo → continue previous ride
+Leave app → return
+Start another ride
+
+P0 — COMPLETE HISTORY
+
+Physical test found that the full motorcycle history screen can fail and may eject the user back out of the app.
+
+Trace the full request and rendering path.
+
+Do not hide the error.
+
+Find the actual failure.
+
+Requirements:
+- authenticated owner can open full history
+- empty history renders cleanly
+- populated history renders cleanly
+- loading state
+- retry state
+- API failure state
+- no crash
+- no forced navigation out of RAHAL
+- preserve permanent Motorcycle Identity
+- preserve history integrity
+- preserve evidence levels
+
+P0 — GOLDEN ROADS EMPTY STATE
+
+Currently every Saudi region appears empty.
+
+Do NOT invent roads.
+
+Do NOT create fake Golden Roads.
+
+Because there are currently no verified published Golden Roads, change the rider UI to a clean global empty state.
+
+Do not show a large list of regions that all return zero records.
+
+Use a clean Arabic message explaining that verified Golden Roads are being prepared.
+
+Keep the data model and admin publishing workflow intact.
+
+Do not delete the Golden Roads architecture.
+
+Later we will populate verified roads region by region.
+
+P1 — PASSPORT / QR
+
+Physical test found that Passport-related UI is confusing and QR presentation is missing or incomplete in some flows.
+
+Audit:
+
+Bike Passport
+Passport sharing
+QR generation
+QR display
+Public Passport
+Share settings
+Sale Page
+Full profile sharing
+
+Use one consistent concept.
+
+Arabic primary terminology:
+
+Bike Passport = جواز سفر الدراجة
+Motorcycle Identity = هوية الدراجة
+Share = مشاركة
+Create transfer code = إنشاء رمز نقل الملكية
+Share this code = مشاركة هذا الرمز
+Ready to Ride = جاهزة للانطلاق
+Full History = السجل الكامل
+Ride History = سجل الرحلات
+Service History = سجل الصيانة
+
+Do not change the underlying security model.
+
+Do not change permanent Motorcycle Identity.
+
+Do not change Passport authorization.
+
+Do not expose private owner information.
+
+QR must be clean, centered, readable, and separated from the encoded content visually.
+
+P1 — OWNERSHIP TRANSFER
+
+The transfer-code functionality is conceptually working.
+
+Keep:
+- active transfer code
+- expiry
+- revocation
+- audit
+- one-time semantics
+- security
+
+But remove remaining English labels from the user-facing UI.
+
+Arabic UI must be used consistently.
+
+P1 — WORKSHOP VERIFICATION UI
+
+The workshop verification flow currently feels unfinished and confusing.
+
+Clean up:
+
+- workshop credential entry
+- workshop verification
+- service item selection
+- service verification state
+- verified-service presentation
+
+Do not change the underlying workshop security or evidence model.
+
+Do not allow UI changes to create false Workshop Verified evidence.
+
+P1 — SALE PAGE
+
+Do not delete Sale Page architecture.
+
+Audit the UX.
+
+Sale Page is a presentation layer over Motorcycle Passport, not a separate source of truth.
+
+Make it clear whether the user is:
+- sharing Passport
+- creating a sale page
+- sharing a full motorcycle profile
+
+Avoid duplicate/confusing buttons.
+
+Do not weaken privacy controls.
+
+P1 — ARABIC-FIRST AUDIT
+
+The physical test found many remaining English labels.
+
+RAHAL must be Arabic-first for the Arabic locale.
+
+Perform a complete user-facing string audit.
+
+Find remaining English labels in:
+- Garage
+- Motorcycle details
+- Passport
+- Transfer
+- Ride
+- Map
+- Golden Roads
+- Workshops
+- History
+- Sale Page
+- Sharing
+- Settings
+- Account
+- Auth
+
+Do not blindly translate developer diagnostics or source-code comments.
+
+Do translate all user-facing UI.
+
+Use consistent Saudi Arabic terminology where appropriate.
+
+Do not show raw developer/provider names to normal users.
+
+P1 — ACCOUNT CREATION
+
+Physical test confirmed:
+- account creation UI works
+- password confirmation works
+- leaked-password warning works
+- Arabic messaging works
+
+Keep the leaked-password warning.
+
+Do NOT reduce password security merely to make the UI shorter.
+
+Keep the existing password policy unless there is a concrete usability/security reason to change it.
+
+However:
+- make the requirement message fully Arabic
+- make it clear and concise
+- avoid unnecessary English
+- verify password mismatch
+- verify invalid email
+- verify duplicate email
+- verify successful account bootstrap
+- verify email verification flow if the configured provider supports it
+
+Do not claim email verification is verified unless a real test email is successfully received and confirmed.
+
+P2 — UI POLISH
+
+Do not start a broad redesign yet.
+
+First stabilize P0/P1.
+
+After those are fixed, we will do a dedicated UX pass for:
+- Home
+- Garage
+- Map
+- Ride
+- Passport
+- Settings
+- spacing
+- hierarchy
+- typography
+- empty states
+- Arabic RTL
+- removing visual clutter
+
+Architecture constraints:
+
+- Keep MapLibre.
+- Keep provider-neutral map architecture.
+- Keep Google inactive for beta.
+- Keep Valhalla-compatible routing architecture.
+- Keep permanent Motorcycle Identity.
+- Keep ownership transfer security.
+- Keep evidence provenance.
+- Keep deterministic maintenance engine.
+- Keep Health Score rules.
+- Keep AI credits.
+- Keep auth architecture.
+- Keep payment architecture.
+- Do not introduce fake data.
+- Do not fabricate Golden Roads.
+- Do not fabricate businesses.
+- Do not start EAS automatically.
+
+Validation required before reporting completion:
+
+1. frozen install
+2. mobile typecheck
+3. API typecheck
+4. nearby POI category tests
+5. radius escalation tests
+6. distance sorting tests
+7. unrelated-category rejection tests
+8. history loading/error/empty/populated tests
+9. Ride reset tests
+10. Passport/QR tests
+11. Arabic string audit tests
+12. ownership transfer tests
+13. workshop verification tests
+14. clean Android prebuild
+15. MapLibre present
+16. Google Navigation absent from beta
+17. release-mode JS bundle
+18. no EAS build
+
+At the end report:
+- exact root causes found
+- exact files changed
+- tests passed
+- remaining physical-device checks
+- anything that is intentionally deferred
+
+Do not claim production-ready.
+Do not start another EAS build.

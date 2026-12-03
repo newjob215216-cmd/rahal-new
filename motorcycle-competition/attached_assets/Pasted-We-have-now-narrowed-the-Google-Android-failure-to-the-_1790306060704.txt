@@ -1,0 +1,109 @@
+We have now narrowed the Google Android failure to the standalone Hosted SSO callback configuration.
+
+Do NOT start EAS.
+
+Do NOT request another device log yet.
+
+The current forensic report shows:
+- current standalone callback inferred by the app: rahal://auth
+- Clerk allowlisting for rahal://auth is NOT VERIFIED
+- Android package is com.rahal.app
+- source-level Google button / Clerk SSO implementation did not materially change
+- development and preview builds may differ in how the native callback is handled
+
+I want you to resolve the callback configuration before any new APK.
+
+Tasks:
+
+1. Inspect every place where the Google/Clerk SSO redirect URL is generated.
+2. Determine whether RAHAL is explicitly forcing:
+   rahal://auth
+   or whether this is coming from a default/helper.
+3. Inspect the current Clerk Expo SSO implementation being used.
+
+IMPORTANT:
+For the current Hosted SSO flow, prefer Clerk's documented native callback behavior rather than inventing a custom callback unless the product actually requires one.
+
+Clerk's documented default native callback is based on the Android package/bundle identifier.
+
+Therefore evaluate whether the safest fix is to remove the custom:
+rahal://auth
+
+and let Clerk use its package-derived native callback:
+
+com.rahal.app://callback
+
+Do NOT change this blindly.
+
+First report:
+A. current redirect source
+B. why rahal://auth exists
+C. whether it is required
+D. whether com.rahal.app://callback can be used safely
+E. exactly which Clerk Dashboard Native Application / Mobile SSO Redirect allowlist entry is required
+
+Then implement the least-complex correct configuration.
+
+If the custom callback is retained, the implementation must clearly document that:
+rahal://auth
+must be added to Clerk Dashboard → Native Applications → Mobile SSO redirect allowlist.
+
+If the package-derived callback is used, remove the unnecessary custom redirect override and verify the resulting callback consistently.
+
+Also verify:
+
+- Clerk Native Application package name = com.rahal.app
+- Android applicationId/package = com.rahal.app
+- Expo scheme
+- Clerk callback intent filter
+- redirect URL generated at runtime
+- preview-maplibre-beta environment does not change the Clerk instance
+- development and preview builds target the intended Clerk instance
+
+Do not expose any secret values.
+
+Add a deterministic diagnostic value that reports the callback mode, for example:
+
+CALLBACK_MODE=PACKAGE_DEFAULT
+or
+CALLBACK_MODE=CUSTOM
+
+and the callback shape only, never tokens or authorization codes.
+
+P0 X BUTTON:
+
+The source-level fix is already present.
+
+Keep:
+- dismiss when a modal exists
+- back when a stack exists
+- guest fallback otherwise
+- Android hardware back compatibility
+- adequate hit area
+- Arabic accessibility label
+
+Do not redesign the auth screen.
+
+Validation before any EAS:
+
+1. frozen install
+2. TypeScript
+3. auth tests
+4. redirect URI tests
+5. Clerk callback configuration tests
+6. Android prebuild
+7. verify package/scheme
+8. verify callback intent filter
+9. verify release JS export
+
+FINAL REPORT:
+
+1. Exact current callback URI
+2. Exact reason it is being generated
+3. Whether it is custom or package-default
+4. Exact Clerk Dashboard setting required
+5. Exact code/config change made
+6. X-button root cause and fix
+7. What still requires ONE physical APK test
+
+Do not start EAS.

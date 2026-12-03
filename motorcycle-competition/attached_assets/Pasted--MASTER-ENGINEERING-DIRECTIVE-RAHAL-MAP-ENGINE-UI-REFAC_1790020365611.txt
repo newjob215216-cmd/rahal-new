@@ -1,0 +1,102 @@
+# MASTER ENGINEERING DIRECTIVE: RAHAL MAP ENGINE & UI REFACTOR
+
+### ⚠️ CORE ARCHITECTURAL RULE
+- **DO NOT TOUCH OR CHANGE THE MAP RENDERER ENGINE.** Keep `react-native-webview` with the Google Maps JS API as the sole map renderer. DO NOT attempt to introduce `react-native-maps` or native map views.
+- The map must retain its custom RAHAL Dark Theme styling globally across iOS and Android.
+
+---
+
+### 🛠️ 1. UI/UX CLEANUP & FLOATING CONTROLS
+- Remove all 5 stacked floating category buttons to clear map visibility.
+- Implement a streamlined top floating bar with ONLY TWO primary actions:
+
+1. **[الخدمات 🛠️] (Services Button):**
+   - Clicking this opens a sleek Action Sheet / Bottom Sheet with sub-categories:
+     * ⛽ وقود (Fuel)
+     * 🔧 صيانة ووكالات (Maintenance)
+     * 🧼 مغاسل ومحطات (Car Wash & Stations)
+     * ☕ كافيهات واستراحات (Cafes & Rest Stops)
+   - Selecting a category filters the displayed markers smoothly.
+
+2. **[تجمعات الدراجين 🏍️] (Biker Hotspots - Gold Accent `#FFD700`):**
+   - A prominent gold-styled feature button.
+   - Clicking this automatically highlights and displays:
+     * Biker-friendly cafes and meetup points.
+     * Snapped-to-road `GOLDEN_STREETS` polylines (`strokeColor="#FFD700"`, `strokeWidth=5`).
+     * Cruising corridors (Riyadh Anas bin Malik, Tahlia, Jeddah Corniche, Khobar Turki).
+
+---
+
+### 🗺️ 2. IN-APP NAVIGATION & ROUTING (OSRM ENGINE)
+- **STRICT REQUIREMENT:** DO NOT use `Linking.openURL` or push users out to external mapping apps. All routing MUST happen inside RAHAL.
+- Use the OSRM Routing API (`http://router.project-osrm.org/route/v1/driving/{start_lon},{start_lat};{end_lon},{end_lat}?overview=full&geometries=geojson`).
+- Fetch the route geometry, parse the GeoJSON coordinates, and draw a dynamic route Polyline on the map canvas (`strokeColor="#E53935"`, `strokeWidth=6`).
+
+---
+
+### 🛡️ 3. LOCAL DATA FALLBACK (PREVENT BLANK SCREENS & ERRORS)
+- **CRITICAL:** If Google Places API calls fail, return 403, or are rate-limited, DO NOT show red fatal toast errors or "لا توجد أماكن مطابقة".
+- Instead, gracefully fall back to a built-in local dataset for Biker Hotspots and Fuel stations, and ALWAYS render the `GOLDEN_STREETS` polylines. The user must ALWAYS see points and routes on the map when clicking buttons.
+
+---
+
+### 📦 4. DATASET: GOLDEN STREETS CONSTANT
+Ensure `constants/goldenStreets.ts` contains dense road-curved coordinates:
+
+```typescript
+export const GOLDEN_STREETS = [
+  {
+    id: "riyadh_anas",
+    city: "الرياض",
+    street_name: "طريق أنس بن مالك (تجمعات Drive-thru)",
+    description: "أشهر مقاهي السيارات وتجمعات الدراجين شمال الرياض",
+    type: "CRUISING_STREET",
+    coordinates: [
+      { latitude: 24.8250, longitude: 46.6150 },
+      { latitude: 24.8235, longitude: 46.6200 },
+      { latitude: 24.8200, longitude: 46.6350 },
+      { latitude: 24.8180, longitude: 46.6450 }
+    ],
+    markerLocation: { latitude: 24.8215, longitude: 46.6275 }
+  },
+  {
+    id: "riyadh_tahlia",
+    city: "الرياض",
+    street_name: "شارع التحلية",
+    description: "استعراضات ومقاهي فاخرة",
+    type: "CRUISING_STREET",
+    coordinates: [
+      { latitude: 24.6980, longitude: 46.6850 },
+      { latitude: 24.6995, longitude: 46.6950 },
+      { latitude: 24.7010, longitude: 46.7050 }
+    ],
+    markerLocation: { latitude: 24.6995, longitude: 46.6950 }
+  },
+  {
+    id: "jeddah_corniche",
+    city: "جدة",
+    street_name: "الكورنيش الشمالي",
+    description: "مسيرات الدراجين البحرية ونقاط التجمع",
+    type: "CRUISING_STREET",
+    coordinates: [
+      { latitude: 21.6200, longitude: 39.1000 },
+      { latitude: 21.6150, longitude: 39.1020 },
+      { latitude: 21.6050, longitude: 39.1050 },
+      { latitude: 21.5800, longitude: 39.1100 }
+    ],
+    markerLocation: { latitude: 21.6050, longitude: 39.1050 }
+  },
+  {
+    id: "khobar_turki",
+    city: "الخبر",
+    street_name: "طريق الأمير تركي",
+    description: "واجهة الخبر وتجمعات الشرقية المسائية",
+    type: "CRUISING_STREET",
+    coordinates: [
+      { latitude: 26.3000, longitude: 50.2000 },
+      { latitude: 26.2900, longitude: 50.2050 },
+      { latitude: 26.2800, longitude: 50.2100 }
+    ],
+    markerLocation: { latitude: 26.2900, longitude: 50.2050 }
+  }
+];

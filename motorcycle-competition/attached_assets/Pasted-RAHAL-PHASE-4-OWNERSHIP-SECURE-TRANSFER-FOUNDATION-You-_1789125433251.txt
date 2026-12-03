@@ -1,0 +1,875 @@
+RAHAL PHASE 4 — OWNERSHIP & SECURE TRANSFER FOUNDATION
+
+You are now implementing Phase 4 of RAHAL Motorcycle Companion.
+
+PHASE STATUS BEFORE START
+
+Phase 0 — PASS
+Phase 1 — PASS
+Phase 2 — PASS
+Phase 3 — PASS
+
+Phase 3 established the permanent server-generated rahalMotorcycleId.
+
+IMPORTANT
+
+This phase must build ONLY the ownership and secure motorcycle transfer foundation.
+
+Do not implement Phase 5 or any future product features.
+
+Do not redesign unrelated architecture.
+
+Do not modify or weaken the permanent Motorcycle Identity architecture from Phase 3.
+
+Do not silently introduce public sharing, Passport, Health Score, RAG, manufacturer knowledge, communities, payments, admin roles, maps, background GPS, or storage abstraction.
+
+==================================================
+1. PHASE 4 OBJECTIVE
+==================================================
+
+Build a secure ownership model and ownership-transfer foundation around the permanent RAHAL Motorcycle ID.
+
+The central rule is:
+
+A motorcycle is a persistent identity.
+
+Ownership can change.
+
+The Motorcycle ID must NOT change.
+
+Example:
+
+Owner A
+    ↓
+RAHAL-MC-ABC123...
+    ↓
+Ownership Transfer
+    ↓
+Owner B
+    ↓
+Same RAHAL-MC-ABC123...
+
+The motorcycle must never be recreated merely because ownership changes.
+
+All existing motorcycle relationships, maintenance records, rides, documents, expenses, parts, sync records, tombstones, and identity data must remain attached to the same motorcycle identity.
+
+==================================================
+2. CORE OWNERSHIP MODEL
+==================================================
+
+Introduce a proper ownership history model.
+
+Do NOT simply overwrite motorcycles.ownerId and lose historical ownership information.
+
+Create an ownership history structure that can represent:
+
+- motorcycle
+- owner
+- ownership start
+- ownership end
+- current ownership state
+- transfer metadata
+- timestamps
+- audit information
+
+The model must support:
+
+- exactly one current owner for an active motorcycle
+- historical previous owners
+- ownership start/end timestamps
+- safe ownership transitions
+- ownership records that cannot overlap for the same motorcycle
+- ownership history that survives future transfers
+
+Use the permanent rahalMotorcycleId as the stable motorcycle identity.
+
+Do not use VIN as the identity.
+
+VIN remains separate metadata.
+
+==================================================
+3. OWNERSHIP HISTORY
+==================================================
+
+Create a server-authoritative ownership history table/model.
+
+Suggested conceptual structure:
+
+motorcycleOwnerships
+
+Fields should include appropriate equivalents of:
+
+- id
+- motorcycleId
+- ownerId
+- status
+- startedAt
+- endedAt
+- createdAt
+- updatedAt
+
+Use a controlled status such as:
+
+CURRENT
+HISTORICAL
+
+Do not allow arbitrary ownership statuses.
+
+The exact schema naming is up to the existing architecture, but the semantics above are mandatory.
+
+Historical ownership must remain immutable except for carefully controlled administrative/system correction paths if such paths already exist.
+
+Normal users must not be able to rewrite ownership history.
+
+==================================================
+4. SECURE TRANSFER CREDENTIAL
+==================================================
+
+Create a separate secure transfer credential system.
+
+This is NOT the same thing as:
+
+- rahalMotorcycleId
+- motorcycles.id
+- public share ID
+- Passport/history share link
+- operationId
+- sync receipt
+- cursor
+- VIN
+
+The transfer credential exists ONLY to authorize a motorcycle ownership transfer.
+
+It must not be a permanent motorcycle identifier.
+
+It must not grant general access to the motorcycle.
+
+It must not be usable as a public motorcycle URL.
+
+==================================================
+5. TRANSFER CREDENTIAL SECURITY
+==================================================
+
+The transfer credential must be:
+
+- cryptographically random
+- server-generated
+- sufficiently high entropy
+- never derived from motorcycle ID
+- never derived from owner ID
+- never derived from VIN
+- never sequential
+- never predictable
+- stored securely
+- preferably stored hashed rather than plaintext
+- revocable
+- expirable
+- single-use
+
+The server must be able to validate a credential without exposing the stored secret.
+
+Do not return the stored/hash representation to clients.
+
+If the UI needs to display a transfer credential to the current owner, return the plaintext credential only at the controlled creation moment.
+
+After that, the server must not expose the secret again.
+
+==================================================
+6. TRANSFER CREDENTIAL LIFECYCLE
+==================================================
+
+Implement a lifecycle similar to:
+
+CREATE
+    ↓
+ACTIVE
+    ↓
+USED / REVOKED / EXPIRED
+
+A credential must have:
+
+- motorcycle association
+- issuing owner
+- createdAt
+- expiresAt
+- usedAt
+- revokedAt
+- status
+- secure hash
+
+Only one active transfer credential should normally exist for a motorcycle at a time.
+
+Creating a new credential should invalidate the previous active credential.
+
+Credential expiration must be enforced server-side.
+
+A used credential must never work again.
+
+A revoked credential must never work again.
+
+An expired credential must never work again.
+
+==================================================
+7. TRANSFER FLOW
+==================================================
+
+Implement a secure ownership transfer flow.
+
+The conceptual flow is:
+
+CURRENT OWNER
+    ↓
+Select motorcycle
+    ↓
+Request transfer credential
+    ↓
+RAHAL generates secure one-time credential
+    ↓
+Current owner gives credential to new owner
+    ↓
+New owner enters credential
+    ↓
+RAHAL validates credential
+    ↓
+New owner confirms transfer
+    ↓
+Server performs atomic ownership transfer
+    ↓
+Old owner becomes HISTORICAL
+    ↓
+New owner becomes CURRENT
+    ↓
+Motorcycle ID remains unchanged
+
+The transfer must be transactional.
+
+There must never be a state where:
+
+- both owners are CURRENT
+- nobody is CURRENT
+- motorcycle ownership changes but credential remains usable
+- ownership history is partially written
+- motorcycle is duplicated
+
+==================================================
+8. TRANSFER CONFIRMATION
+==================================================
+
+Do not allow a transfer merely because someone knows a Motorcycle ID.
+
+Knowing:
+
+RAHAL-MC-XXXXXXXX
+
+must provide ZERO transfer authority.
+
+The transfer credential is required.
+
+The current owner must be the one who creates or authorizes the transfer credential.
+
+The recipient must explicitly confirm the transfer.
+
+If the architecture supports authenticated users, require the recipient to be authenticated before completing ownership transfer.
+
+Do not create anonymous ownership of a motorcycle unless the existing product architecture explicitly requires it.
+
+Do not weaken Clerk authentication.
+
+==================================================
+9. OLD OWNER ACCESS
+==================================================
+
+After a successful transfer:
+
+Old owner:
+
+- must no longer have normal owner access
+- must not be able to edit motorcycle data as owner
+- must not be able to create maintenance records as current owner
+- must not be able to modify mileage as current owner
+- must not be able to delete the motorcycle as owner
+- must not be able to generate another transfer credential
+- must not be able to initiate another transfer
+
+New owner:
+
+- becomes the sole current owner
+- receives normal owner access
+- can manage the motorcycle normally
+
+IMPORTANT
+
+Do not automatically delete the old owner's historical relationship.
+
+Ownership history must remain recorded.
+
+Do not expose private information about the new owner to the old owner.
+
+Do not expose private information about the old owner to the new owner unless explicitly required by the transfer UI.
+
+==================================================
+10. MOTORCYCLE IDENTITY AFTER TRANSFER
+==================================================
+
+The permanent:
+
+rahalMotorcycleId
+
+must remain EXACTLY unchanged.
+
+The internal:
+
+motorcycles.id
+
+must also remain unchanged.
+
+Do not clone the motorcycle.
+
+Do not create a second motorcycle.
+
+Do not create a new Motorcycle ID.
+
+Do not regenerate identity.
+
+All existing child records must remain attached to the same motorcycle.
+
+This is one of the most important requirements of Phase 4.
+
+==================================================
+11. DATA ACCESS AFTER TRANSFER
+==================================================
+
+Carefully define what the previous owner can and cannot access.
+
+For this phase, implement the minimum secure behavior:
+
+Current owner:
+- normal private motorcycle access
+
+Previous owner:
+- no current-owner permissions
+
+Do NOT implement public history sharing yet.
+
+Do NOT implement Passport yet.
+
+Do NOT implement sale pages yet.
+
+Do NOT create public URLs.
+
+Do NOT expose maintenance history to previous owners unless the existing architecture already explicitly requires it.
+
+The historical ownership record should exist server-side without automatically becoming visible as a public profile.
+
+==================================================
+12. AUDIT LOGGING
+==================================================
+
+Ownership events must be auditable.
+
+Record events such as:
+
+- ownership created
+- transfer credential created
+- transfer credential revoked
+- transfer credential expired
+- transfer attempted
+- transfer failed
+- transfer completed
+
+Do not log plaintext transfer credentials.
+
+Do not log secrets.
+
+Do not log unnecessary personal data.
+
+The audit record should identify:
+
+- motorcycle
+- acting account
+- event type
+- timestamp
+- success/failure where appropriate
+- safe metadata necessary for investigation
+
+Use the existing audit architecture from previous phases where possible.
+
+Do not create an unrelated second audit system.
+
+==================================================
+13. API DESIGN
+==================================================
+
+Add server-authoritative endpoints for the ownership workflow.
+
+The exact route names may follow the existing architecture, but the API must support concepts equivalent to:
+
+1. Get current ownership state
+2. Get ownership history for the authenticated owner where appropriate
+3. Create transfer credential
+4. Revoke transfer credential
+5. Validate transfer credential
+6. Confirm ownership transfer
+
+All endpoints must enforce authentication and authorization.
+
+Never authorize transfer based only on:
+
+- Motorcycle ID
+- motorcycle database ID
+- VIN
+- operationId
+- public identifiers
+
+The transfer credential must be validated server-side.
+
+Do not expose credential hashes.
+
+==================================================
+14. IDEMPOTENCY
+==================================================
+
+Transfer operations must be retry-safe.
+
+A network retry must not:
+
+- create duplicate ownership records
+- transfer the motorcycle twice
+- create two current owners
+- consume the credential inconsistently
+- create duplicate audit events where the existing idempotency architecture can prevent them
+
+Reuse the Phase 1 idempotency/receipt architecture where appropriate.
+
+Do not invent a conflicting second idempotency system.
+
+==================================================
+15. CONCURRENCY
+==================================================
+
+The ownership transfer must be safe under concurrent requests.
+
+Test scenarios such as:
+
+- two devices attempting to consume the same transfer credential
+- same recipient submitting confirmation twice
+- old owner trying to create another transfer while one is being completed
+- two transfer credentials being generated concurrently
+- transfer completion concurrent with credential revocation
+- transfer completion concurrent with another ownership mutation
+
+Only one valid transfer may succeed.
+
+The database transaction must guarantee ownership consistency.
+
+Use PostgreSQL transactional guarantees and appropriate locking/constraints.
+
+Do not rely only on application-level checks.
+
+==================================================
+16. DATABASE CONSTRAINTS
+==================================================
+
+Enforce important invariants at database level wherever practical.
+
+Examples:
+
+- one current ownership record per motorcycle
+- valid ownership status
+- valid transfer credential status
+- unique credential identifiers/hashes
+- no duplicate active transfer credential for one motorcycle
+- valid timestamps
+- required foreign keys
+- appropriate cascade/restrict behavior
+
+Do not rely exclusively on frontend validation.
+
+==================================================
+17. ACCOUNT DELETION
+==================================================
+
+Integrate carefully with the existing account deletion behavior from Phase 1 and Phase 2.
+
+Do not allow account deletion to silently transfer ownership.
+
+Do not silently assign a motorcycle to another user.
+
+Do not destroy the permanent Motorcycle ID.
+
+If an account owning a motorcycle is deleted, define and implement a safe deterministic behavior.
+
+The behavior must preserve database integrity and must not create an invalid state.
+
+Document the chosen behavior clearly.
+
+Do not invent a marketplace or recovery owner system in this phase.
+
+==================================================
+18. SYNC COMPATIBILITY
+==================================================
+
+Phase 1 sync architecture must remain intact.
+
+Do not break:
+
+- sync_operations
+- sync_changes
+- sync_entities
+- sync_owner_state
+- revisions
+- tombstones
+- receipts
+- cursors
+- clear epochs
+
+Ownership transfer must be represented safely in sync behavior.
+
+After transfer:
+
+- old owner's client must not regain ownership through stale offline writes
+- stale old-owner mutations must be rejected
+- new owner must become authoritative
+- old owner tombstones/cache state must not resurrect the motorcycle
+
+This is critical.
+
+Test offline old-device behavior.
+
+==================================================
+19. OFFLINE SAFETY
+==================================================
+
+Explicitly test:
+
+Device A = old owner
+
+Device B = new owner
+
+Sequence:
+
+1. Old owner has motorcycle locally.
+2. Transfer is completed.
+3. Old owner's device goes online later.
+4. Old device attempts stale mutation.
+5. Server rejects it.
+6. Motorcycle is not duplicated.
+7. New ownership remains authoritative.
+
+Do not allow stale local ownership state to overwrite the server.
+
+==================================================
+20. FRONTEND
+==================================================
+
+Only add the minimum UI required to support Phase 4.
+
+Possible screens/components:
+
+- Ownership information
+- Transfer motorcycle
+- Generate transfer credential
+- Credential expiry/revocation state
+- Enter transfer credential
+- Confirm ownership transfer
+- Transfer success/failure
+
+Keep the UI simple and consistent with the existing RAHAL design.
+
+Do not build:
+
+- Passport UI
+- public sale page
+- marketplace
+- public history
+- community
+- payment
+- dealer/workshop system
+
+==================================================
+21. PRIVACY
+==================================================
+
+Ownership information is private.
+
+Do not expose:
+
+- owner email
+- phone
+- address
+- exact location
+- private documents
+- transfer credential
+- credential hash
+- private account metadata
+
+Do not put owner information inside the Motorcycle ID.
+
+Do not put owner information inside transfer credentials.
+
+==================================================
+22. SECURITY TESTING
+==================================================
+
+Add real PostgreSQL integration tests for at least:
+
+A. First ownership creation
+
+B. Current owner retrieval
+
+C. Transfer credential generation
+
+D. Credential entropy/format behavior
+
+E. Credential expiration
+
+F. Credential revocation
+
+G. Credential single-use
+
+H. Successful transfer
+
+I. Same Motorcycle ID before and after transfer
+
+J. Same database motorcycle ID before and after transfer
+
+K. Previous owner loses access
+
+L. New owner gains access
+
+M. Cross-account credential misuse
+
+N. Knowing Motorcycle ID does not transfer ownership
+
+O. Duplicate confirmation
+
+P. Concurrent credential consumption
+
+Q. Concurrent transfer attempts
+
+R. Concurrent credential creation
+
+S. Stale old-owner offline mutation rejection
+
+T. Sync after transfer
+
+U. Account isolation
+
+V. Tombstone compatibility
+
+W. Audit event creation
+
+X. No secret leakage in logs/API responses
+
+Y. Account deletion behavior
+
+Z. Transfer retry/idempotency
+
+Tests must use real PostgreSQL where database behavior matters.
+
+Do not claim PASS based only on mocks.
+
+==================================================
+23. MIGRATION SAFETY
+==================================================
+
+Create a new additive migration.
+
+Do not modify previously applied migrations.
+
+The migration must work with:
+
+- clean database
+- existing Phase 3 database
+- existing motorcycles
+- existing sync data
+- existing maintenance/ride data
+
+Existing motorcycles must receive valid ownership records without recreating motorcycles.
+
+The permanent rahalMotorcycleId must remain unchanged.
+
+Migration must be:
+
+- repeat-safe
+- transactionally safe
+- compatible with the Phase 2 migration discipline
+- covered by migration tests
+
+==================================================
+24. PHASE 3 REGRESSION
+==================================================
+
+After implementation, run all relevant existing regression suites.
+
+At minimum verify:
+
+- workspace typecheck
+- API build
+- API/client tests
+- Phase 1 PostgreSQL integration
+- Phase 2 migration/recovery suite
+- Phase 3 identity tests
+- GPS regression tests
+- database metadata/schema validation
+- migration validation
+- clean database rebuild
+- existing-data migration
+- git diff --check
+- mobile preview
+
+Do not declare Phase 4 PASS if previous phases regress.
+
+==================================================
+25. ARCHITECTURAL RULE
+==================================================
+
+Keep these concepts permanently separate:
+
+motorcycles.id
+    = private database relationship key
+
+rahalMotorcycleId
+    = permanent motorcycle identity
+
+ownership record
+    = who currently/historically owns it
+
+transfer credential
+    = temporary authorization for ownership transfer
+
+public share ID
+    = FUTURE public sharing identifier
+
+Passport/history link
+    = FUTURE controlled history sharing
+
+These must never be collapsed into one identifier.
+
+==================================================
+26. DO NOT IMPLEMENT
+==================================================
+
+Explicitly DO NOT implement:
+
+- public share IDs
+- public motorcycle pages
+- Passport
+- History sharing
+- marketplace
+- seller pages
+- buyer/seller chat
+- payments
+- subscriptions
+- communities
+- community ownership
+- rider hotspots
+- Health Score
+- manufacturer RAG
+- AI knowledge retrieval
+- background GPS
+- map expansion
+- dealer/workshop accounts
+- admin roles
+- storage provider abstraction
+
+Those belong to later phases.
+
+==================================================
+27. REQUIRED FINAL REPORT
+==================================================
+
+When finished, do NOT simply say "PASS".
+
+Create:
+
+RAHAL_PHASE_4_IMPLEMENTATION_REPORT.md
+
+The report must contain sections A-Z.
+
+Include:
+
+A. Implementation Summary
+B. Ownership Model
+C. Ownership History
+D. Transfer Credential Architecture
+E. Credential Security
+F. Transfer Flow
+G. Transfer Transactionality
+H. Authorization
+I. Previous Owner Behavior
+J. New Owner Behavior
+K. Motorcycle Identity Preservation
+L. Sync Compatibility
+M. Offline Safety
+N. Audit Logging
+O. API Changes
+P. Database Constraints
+Q. Migration
+R. Account Deletion Behavior
+S. Security Review
+T. Test Coverage
+U. Exact Test Results
+V. Regression Results
+W. Known Limitations
+X. Anything NOT Implemented
+Y. Production Impact
+Z. Final PASS/FAIL Recommendation
+
+For every important claim, provide concrete file names, route names, schema names, and test names.
+
+Include exact test counts.
+
+Distinguish clearly between:
+
+PASS
+PARTIAL
+NOT IMPLEMENTED
+KNOWN LIMITATION
+
+Do not hide failures.
+
+Do not call a feature PASS because code exists if the required integration test does not exist.
+
+==================================================
+28. FINAL STOP CONDITION
+==================================================
+
+After Phase 4 implementation and validation:
+
+STOP.
+
+Do not start Phase 5.
+
+Do not implement Passport.
+
+Do not implement public sharing.
+
+Do not implement marketplace.
+
+Do not implement any other future feature.
+
+Wait for architectural review.
+
+==================================================
+FINAL RULE
+==================================================
+
+RAHAL must preserve the permanent identity of the motorcycle while allowing ownership to change securely.
+
+The core invariant is:
+
+ONE MOTORCYCLE
+ONE PERMANENT RAHAL MOTORCYCLE ID
+MANY HISTORICAL OWNERS
+ONE CURRENT OWNER
+ONE SECURE TRANSFER AUTHORIZATION AT A TIME
+NO PUBLIC ACCESS FROM THE MOTORCYCLE ID
+NO TRANSFER AUTHORITY FROM THE MOTORCYCLE ID
+NO DUPLICATION DURING TRANSFER
+NO STALE OFFLINE WRITE MAY RESTORE OLD OWNERSHIP
+
+Implement Phase 4 only.
+Run the required tests.
+Produce the A-Z report.
+Stop.

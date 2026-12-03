@@ -1,0 +1,747 @@
+RAHAL PHASE 1 — CLOUD DATA INTEGRITY & SYNC FOUNDATION
+
+You completed Phase 0 successfully.
+
+Your Phase 0 audit identified the most important current architectural risk as cloud data integrity and synchronization.
+
+We are now starting PHASE 1.
+
+IMPORTANT
+
+This is an IMPLEMENTATION phase.
+
+Do not treat this as another audit.
+
+Implement the required changes in the existing RAHAL codebase.
+
+However, this phase has a VERY STRICT scope.
+
+The objective is to make authenticated user data durable, synchronized, recoverable, idempotent, and resistant to duplication, resurrection, and data loss.
+
+DO NOT implement unrelated future features.
+
+PHASE 1 SCOPE ONLY
+
+This phase is ONLY about
+
+1. Cloud data integrity
+2. Authenticated user data persistence
+3. Local cache and offline outbox reliability
+4. Server-authoritative synchronization
+5. Idempotent sync operations
+6. Conflict handling
+7. Deletion and tombstone behavior
+8. Preventing deleted records from resurrecting
+9. Safe local-to-cloud migration
+10. Sync retry and recovery
+11. Database consistency required for synchronization
+12. Tests proving the above behavior
+
+DO NOT implement in this phase
+
+- Motorcycle ID system
+- Public Share ID
+- Ownership Transfer Credential
+- Ownership transfer
+- Motorcycle Passport
+- Health Score
+- Manufacturer knowledge
+- RAG
+- AI provider abstraction
+- New AI features
+- Background GPS
+- Map redesign
+- Communities
+- Rider hotspots
+- Payments
+- Subscriptions
+- Partner/referral system
+- Admin roles
+- Major UI redesign
+- New monetization features
+- Replit migration
+- Storage provider abstraction
+
+Those belong to later phases.
+
+Do not silently combine future phases into this implementation.
+
+==================================================
+1. SOURCE OF TRUTH
+==================================================
+
+For authenticated users
+
+PostgreSQL/server data must become the authoritative source of truth.
+
+AsyncStorage/local state must be treated as
+
+- local cache
+- offline working state
+- pending operation/outbox storage
+
+It must NOT become an independent permanent source of truth for authenticated cloud data.
+
+After successful synchronization, the server must contain the durable state.
+
+A user must be able to
+
+create motorcycle
+→ save to server
+→ close/reload app
+→ logout
+→ login again
+→ see the same motorcycle
+
+The same data must also be recoverable from another device after login.
+
+Do not solve this by simply copying local data into another local storage key.
+
+==================================================
+2. DURABLE SYNC MODEL
+==================================================
+
+Inspect the existing history-sync implementation and redesign it where necessary so synchronization is durable.
+
+The implementation should support, using the architecture you judge most appropriate
+
+- operation IDs / client request IDs
+- idempotent writes
+- server-side timestamps
+- deterministic ordering
+- record versions or equivalent concurrency control
+- deletedAt tombstones or an equivalent durable deletion mechanism
+- sync cursor/version/token or an equivalent incremental synchronization mechanism
+- retry-safe operations
+- conflict detection
+- deterministic conflict resolution
+- safe replay of pending operations
+
+Do not create a fake sync system that only works for the current UI.
+
+The synchronization protocol must be server-authoritative and reusable by future RAHAL features.
+
+==================================================
+3. IDEMPOTENCY
+==================================================
+
+Every important client-originated mutation must be safe to retry.
+
+For example
+
+Client sends create motorcycle
+→ network times out
+→ client does not know whether server received it
+→ client retries
+
+The retry must NOT create a duplicate motorcycle.
+
+The same principle must apply to applicable
+
+- motorcycle creation
+- motorcycle updates
+- motorcycle deletion
+- maintenance records
+- rides
+- fuel logs
+- expenses
+- parts
+- documents
+- other currently synchronized entities
+
+Use durable database constraints and server-side idempotency where appropriate.
+
+Do not rely only on client-side checks.
+
+==================================================
+4. DELETE AND TOMBSTONE SAFETY
+==================================================
+
+Fix the deletion behavior identified in the Phase 0 audit.
+
+Current audit finding
+
+clearGarage is local-only and server rows can remain and later resurrect.
+
+This must be corrected.
+
+When an authenticated user deletes a motorcycle or performs a supported garage deletion operation
+
+- the server must receive the deletion
+- deletion must be durable
+- synchronization must know that the record was deleted
+- deleted records must not return during normal synchronization
+- stale local copies must not recreate deleted server records
+- retrying the delete must be safe
+- reconnecting after an offline delete must correctly apply the delete
+
+Use tombstones or another durable mechanism if required.
+
+Do NOT simply physically delete the parent row if doing so would allow stale clients to recreate it.
+
+If physical deletion is still appropriate for some entity, prove that its synchronization semantics cannot cause resurrection.
+
+==================================================
+5. OFFLINE OPERATION
+==================================================
+
+The existing offline outbox should be made reliable.
+
+When the user performs supported actions while offline
+
+- operations are stored locally
+- operations have stable identifiers
+- operations survive app reload
+- operations are retried after reconnect
+- successful operations are removed/acknowledged
+- failed operations remain recoverable
+- retrying does not duplicate server data
+
+Do not silently discard pending operations.
+
+If an operation cannot be safely replayed, report the reason and implement an explicit recovery path.
+
+==================================================
+6. CONFLICT HANDLING
+==================================================
+
+The Phase 0 audit identified that the current remote-first merge can overwrite concurrent edits.
+
+Implement a deterministic conflict policy.
+
+At minimum, the system must detect stale updates rather than blindly overwriting newer server state.
+
+Use a mechanism such as
+
+- record version
+- updatedAt comparison with server enforcement
+- optimistic concurrency control
+- server revision
+- or another robust equivalent
+
+The important requirement is
+
+A stale client must not silently overwrite newer server data.
+
+Document the chosen conflict policy in the codebase.
+
+Keep the implementation simple and deterministic.
+
+==================================================
+7. LOCAL TO CLOUD MIGRATION
+==================================================
+
+The existing explicit account migration endpoint must be made safe and idempotent.
+
+A user may have existing local data before logging in.
+
+Migration must
+
+- preserve valid local data
+- avoid duplicates
+- safely upload pending data
+- tolerate retries
+- not overwrite newer cloud data incorrectly
+- not delete local data before cloud confirmation
+- complete safely after network interruption
+- be safe if the migration request is accidentally repeated
+
+Do not assume the user will perform migration only once.
+
+The migration process must be recoverable.
+
+==================================================
+8. AUTHENTICATED DATA RELOAD
+==================================================
+
+Verify and correct the complete authenticated loading lifecycle.
+
+Required conceptual lifecycle
+
+SIGN IN
+→ fetch authoritative server state
+→ reconcile local cache
+→ restore pending outbox operations safely
+→ display current server state
+
+LOGOUT
+→ authenticated cloud data must not become mixed with another account
+
+LOGIN WITH ANOTHER ACCOUNT
+→ previous user's motorcycles/data must not appear
+
+LOGIN AGAIN WITH ORIGINAL ACCOUNT
+→ server data must be restored
+
+Do not use shared global local storage that can leak one user's data into another user's account.
+
+==================================================
+9. MULTI-DEVICE BEHAVIOR
+==================================================
+
+The architecture must support this scenario
+
+DEVICE A
+
+User logs in
+Creates motorcycle
+Server sync succeeds
+
+DEVICE B
+
+User logs in
+Motorcycle appears
+
+DEVICE B
+
+User changes mileage
+
+Server sync succeeds
+
+DEVICE A
+
+User refreshes/reopens
+Latest server state appears
+
+Also test a stale-client scenario.
+
+DEVICE A has old motorcycle data
+
+DEVICE B changes the motorcycle
+
+DEVICE A attempts to save its old version
+
+The server must not silently destroy the newer data.
+
+You may simulate multiple devices using isolated client states/test fixtures if physical devices are not available.
+
+Do NOT claim physical device testing unless you actually performed it.
+
+==================================================
+10. DATABASE INTEGRITY
+==================================================
+
+Inspect the current schema and add only the database structures required to support this phase.
+
+Use proper database constraints where appropriate.
+
+Examples may include
+
+- unique idempotency keys
+- revision/version fields
+- timestamps
+- tombstone fields
+- synchronization metadata
+
+Do not make destructive schema changes.
+
+Do not drop existing user data.
+
+If schema changes are required
+
+- use the project's proper Drizzle migration mechanism
+- make the migration reproducible
+- make it safe for existing data
+- report exactly what changed
+
+The existing Phase 0 audit noted that there are no proper migration files under lib/db.
+
+Do not ignore this issue if the Phase 1 implementation requires schema changes.
+
+==================================================
+11. SERVER TRANSACTIONS
+==================================================
+
+Where a mutation changes multiple related records, use database transactions where necessary.
+
+The server must not reach a state where
+
+Record A was updated
+but the related required operation failed
+
+and the client believes the complete operation succeeded.
+
+Pay particular attention to
+
+- motorcycle mutations
+- ride creation and mileage changes
+- maintenance completion
+- migration
+- deletion
+- synchronization acknowledgements
+
+Do not redesign unrelated business logic.
+
+==================================================
+12. SYNC API
+==================================================
+
+Review the current API design.
+
+If existing endpoints can support reliable synchronization, improve them.
+
+If a dedicated sync endpoint/protocol is required, implement it cleanly.
+
+Do not create a collection of ad-hoc endpoints that are specific to the current screen.
+
+The protocol should be suitable for future RAHAL entities.
+
+It should have clear semantics for
+
+- push local operations
+- receive server acknowledgements
+- fetch server changes
+- deleted records
+- conflicts
+- retries
+- synchronization state
+
+Keep the API minimal and well documented.
+
+==================================================
+13. SECURITY
+==================================================
+
+All synchronized records must remain scoped to the authenticated user.
+
+Do not trust ownerId supplied by the client.
+
+The server must derive authorization from the authenticated session.
+
+A user must never be able to
+
+- read another user's records
+- modify another user's records
+- delete another user's records
+- submit synchronization operations for another user
+
+Test authorization failures.
+
+Do not weaken existing Clerk authentication.
+
+==================================================
+14. ERROR RECOVERY
+==================================================
+
+Network interruption must not corrupt data.
+
+Test scenarios such as
+
+- request timeout
+- server temporarily unavailable
+- duplicate request
+- reconnect after offline work
+- app reload with pending outbox
+- stale local record
+- delete while offline
+- migration interrupted halfway
+- retry after failed operation
+
+The user should never silently lose confirmed server data.
+
+==================================================
+15. MINIMAL UI CHANGES ONLY
+==================================================
+
+Do not redesign the UI.
+
+Only make minimal UI changes if necessary to correctly communicate synchronization state or errors.
+
+Examples
+
+- syncing
+- pending changes
+- sync failed
+- retry
+
+Do not spend this phase polishing screens.
+
+Functionality and data integrity are the priority.
+
+==================================================
+16. TEST REQUIREMENTS
+==================================================
+
+This is mandatory.
+
+Do not only run typecheck.
+
+Add meaningful automated tests for the synchronization system.
+
+At minimum cover
+
+TEST 1
+
+Create motorcycle
+→ server save
+→ reload
+→ motorcycle remains
+
+TEST 2
+
+Create motorcycle
+→ logout
+→ login
+→ motorcycle remains
+
+TEST 3
+
+Create motorcycle on account A
+→ login as account B
+→ account A motorcycle is not visible
+
+TEST 4
+
+Create motorcycle
+→ simulate duplicate request
+→ exactly one motorcycle exists
+
+TEST 5
+
+Update motorcycle
+→ duplicate update request
+→ no corrupted state
+
+TEST 6
+
+Delete motorcycle
+→ server confirms deletion
+→ reload
+→ motorcycle does not return
+
+TEST 7
+
+Delete while offline
+→ reconnect
+→ server deletion occurs
+→ deleted motorcycle does not resurrect
+
+TEST 8
+
+Offline create
+→ app reload
+→ pending operation remains
+→ reconnect
+→ exactly one server record
+
+TEST 9
+
+Migration
+→ partially interrupted migration
+→ retry
+→ no duplicate records
+→ no lost records
+
+TEST 10
+
+Two simulated clients
+→ client B updates record
+→ client A has stale version
+→ client A attempts update
+→ newer server data is not silently overwritten
+
+TEST 11
+
+Unauthorized synchronization attempt
+→ server rejects it
+
+TEST 12
+
+Logout/login isolation
+→ account A data cannot appear in account B
+
+TEST 13
+
+Ride-related synchronization
+→ retry does not duplicate ride or incorrectly increment mileage twice
+
+TEST 14
+
+Maintenance-related synchronization
+→ retry does not duplicate maintenance record
+
+If the current architecture makes one of these impossible, do not fake the test.
+
+Explain what is missing and implement the correct foundation.
+
+==================================================
+17. TEST EXECUTION
+==================================================
+
+Run
+
+- relevant unit tests
+- integration tests
+- database tests where available
+- API tests
+- typecheck
+- existing tests
+
+Do not report "tests pass" unless the tests were actually executed.
+
+For every test category report
+
+- command
+- number passed
+- number failed
+- relevant output
+- what was not tested
+
+Do not claim real Android/iPhone testing.
+
+Physical device testing will happen later when we reach the appropriate phase, especially the GPS phase.
+
+==================================================
+18. DATA SAFETY
+==================================================
+
+Before making potentially destructive changes
+
+- inspect the current database state and schema
+- avoid destructive migrations
+- preserve existing data
+- do not reset the production database
+- do not delete user data as part of testing
+
+If the environment has a safe database backup/snapshot mechanism available, use it before risky schema/data operations and report evidence.
+
+Do not invent backup evidence.
+
+==================================================
+19. DOCUMENTATION
+==================================================
+
+Update only the documentation necessary for this phase.
+
+Document
+
+- source of truth
+- sync architecture
+- outbox behavior
+- idempotency strategy
+- conflict policy
+- tombstone/delete behavior
+- migration behavior
+- recovery behavior
+
+Do not rewrite the entire project documentation.
+
+==================================================
+20. DEFINITION OF DONE
+==================================================
+
+Phase 1 is complete only if all of the following are true
+
+[ ] Authenticated server data is durable
+
+[ ] Server is authoritative for authenticated users
+
+[ ] Local storage is treated as cache/offline outbox
+
+[ ] Offline operations are durable
+
+[ ] Sync operations are retry-safe
+
+[ ] Duplicate requests do not create duplicate records
+
+[ ] Deletes cannot resurrect through stale local state
+
+[ ] clearGarage or equivalent deletion is server-authoritative
+
+[ ] Migration is idempotent and recoverable
+
+[ ] Stale updates cannot silently overwrite newer server state
+
+[ ] User account data is isolated correctly
+
+[ ] Multi-device synchronization architecture works in automated simulation
+
+[ ] Relevant database constraints exist
+
+[ ] Required migrations are reproducible
+
+[ ] Relevant operations use transactions where necessary
+
+[ ] Authorization is enforced server-side
+
+[ ] Tests cover the required scenarios
+
+[ ] Existing functionality still passes
+
+[ ] No unrelated future phase was implemented
+
+==================================================
+21. REQUIRED FINAL REPORT
+==================================================
+
+When implementation is complete, DO NOT simply say "done".
+
+Return a detailed Phase 1 implementation report using exactly this structure
+
+A. Implementation Summary
+
+B. Files Changed
+
+C. Database Changes
+
+D. Migration Changes
+
+E. Sync Architecture
+
+F. Idempotency Strategy
+
+G. Conflict Strategy
+
+H. Delete/Tombstone Strategy
+
+I. Offline Outbox Behavior
+
+J. Local-to-Cloud Migration Behavior
+
+K. Authentication and Account Isolation
+
+L. API Changes
+
+M. Transaction Safety
+
+N. Tests Added
+
+O. Tests Executed
+
+P. Test Results
+
+Q. Existing Tests Before vs After
+
+R. Data Safety Assessment
+
+S. Known Limitations
+
+T. Anything NOT Implemented
+
+U. Exact Commands Run
+
+V. Phase 1 PASS/FAIL Recommendation
+
+For every important claim, provide actual file paths and relevant function/table/route names.
+
+Do not provide vague statements such as "improved sync".
+
+Explain exactly what was changed.
+
+IMPORTANT FINAL RULE
+
+Do not start Phase 2.
+
+Do not implement Motorcycle Identity.
+
+Do not implement Ownership Transfer.
+
+Do not implement RAG.
+
+Do not implement GPS.
+
+Do not implement Maps.
+
+Stop after Phase 1 and return the complete report.
+
+I will review the report before we move to Phase 2.

@@ -1,0 +1,63 @@
+# MASTER ARCHITECTURE DIRECTIVE: FULL GOOGLE MAPS INTELLIGENCE IN WEBVIEW
+
+### 🛑 CRITICAL DIAGNOSIS OF CURRENT BUGS
+1. **Dumb Polylines:** The `GOLDEN_STREETS` are currently rendering as straight direct lines cutting through buildings because they lack road-snapping geometry.
+2. **Fake/Static Data:** The app is using hardcoded mock data for KSA, causing 2,000+ km distance errors when the user is testing from Izmir, Turkey.
+3. **Missing Routing:** The route preview functionality is disabled/mocked.
+
+### 🏗️ THE SOLUTION: PURE GOOGLE MAPS JS API (WEBVIEW)
+You MUST implement the map strictly as a `react-native-webview` component injecting a full HTML document. You MUST load the Google Maps JS API with all required libraries: `places,geometry,directions`. 
+
+Implement the following Javascript logic INSIDE the WebView HTML string:
+
+#### 1. SMART PLACES INTEGRATION (LIVE DATA)
+- Remove the hardcoded mock arrays for gas stations and cafes.
+- Use `google.maps.places.PlacesService(map)`.
+- When the user clicks a filter (e.g., Fuel ⛽ or Cafes ☕), execute a `nearbySearch` dynamically based on the **current map center** (`map.getCenter()`). 
+- This ensures that if the user is in Izmir, Turkey, they see actual gas stations in Izmir, sourced directly from Google's live servers.
+
+#### 2. SMART GOLDEN STREETS (ROAD-SNAPPING)
+- Do NOT draw straight polylines using hardcoded coordinate arrays.
+- Use `google.maps.DirectionsService`. 
+- To draw a Golden Street (e.g., Tahlia Street), define a `origin` and `destination`. Call `DirectionsService.route()`.
+- Take the resulting route geometry and render it using `google.maps.DirectionsRenderer` with `{ polylineOptions: { strokeColor: '#FFD700', strokeWidth: 5, zIndex: 100 } }`. This forces the golden line to beautifully snap to the actual road curves.
+
+#### 3. IN-APP NAVIGATION (LIVE ROUTING)
+- Enable the "معاينة المسار" (Preview Route) button in the Bottom Sheet.
+- When clicked, send a message to the WebView to calculate a route from the user's current GPS location (or map center) to the selected Marker's location.
+- Render this route dynamically on the map using a red polyline (`#E53935`). 
+
+#### 4. HTML/JS INJECTION TEMPLATE
+Your WebView source must look fundamentally like this:
+```javascript
+const htmlContent = `
+<!DOCTYPE html>
+<html>
+  <head>
+    <script src="[https://maps.googleapis.com/maps/api/js?key=$](https://maps.googleapis.com/maps/api/js?key=$){GOOGLE_API_KEY}&libraries=places,geometry,directions"></script>
+    <style> body, html { margin: 0; padding: 0; height: 100%; } #map { height: 100%; } </style>
+  </head>
+  <body>
+    <div id="map"></div>
+    <script>
+      let map, placesService, directionsService, directionsRenderer;
+      
+      function initMap() {
+        map = new google.maps.Map(document.getElementById('map'), {
+          center: { lat: 24.7136, lng: 46.6753 }, // Fallback, update dynamically via postMessage
+          zoom: 13,
+          styles: ${JSON.stringify(RAHAL_DARK_STYLE)},
+          disableDefaultUI: true
+        });
+        
+        placesService = new google.maps.places.PlacesService(map);
+        directionsService = new google.maps.DirectionsService();
+        directionsRenderer = new google.maps.DirectionsRenderer({ map: map, suppressMarkers: true });
+      }
+      
+      // Implement message listeners here to trigger Places searches, routing, and Golden Streets rendering based on React Native UI clicks.
+      window.onload = initMap;
+    </script>
+  </body>
+</html>
+`;

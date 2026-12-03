@@ -1,0 +1,388 @@
+RAHAL — REAL DEVICE FINDINGS / CORE STABILIZATION
+
+The physical testing exposed several concrete issues.
+
+Do not expand the product scope.
+
+Do not redesign Control Center.
+
+Do not implement Rider Spots.
+
+Do not implement Workshop Network yet.
+
+Do not publish Golden Roads.
+
+Do not replace the current map architecture.
+
+This pass is only for core authentication, account creation, and ride/GPS reliability.
+
+==================================================
+1. APPLE SIGN-IN — P0
+==================================================
+
+On a real iPhone, Apple sign-in currently shows:
+
+"@clerk/expo: Apple Authentication is not available on this device."
+
+The previous strategy error is no longer the observed error.
+
+Trace the complete native Apple authentication path:
+
+- iOS native capability
+- Expo/Clerk native configuration
+- Apple entitlement
+- bundle identifier
+- Sign in with Apple configuration
+- Clerk configuration
+- native hook invocation
+- callback/session establishment
+- bearer token
+- API bootstrap
+- persisted session
+
+Do not weaken authentication.
+
+Do not replace Apple with a web workaround just to make the button appear to work.
+
+Google must remain working.
+
+==================================================
+2. CREATE ACCOUNT — P0
+==================================================
+
+Real-device testing exposed:
+
+"first_name is not a valid parameter for this request."
+
+Fix the account-creation contract correctly.
+
+Do not pass unsupported Clerk parameters.
+
+Separate:
+
+- internal Clerk identity
+- RAHAL account identity
+- display name
+- public username
+
+The user's display name must support:
+- Arabic
+- English
+- Turkish
+- normal Unicode names
+
+Do not force a username to behave as the account's technical identity.
+
+==================================================
+3. USERNAME — FOUNDATION ONLY
+==================================================
+
+Create a proper public username model.
+
+Requirements:
+
+- normalized server-side
+- uniqueness enforced server-side
+- Unicode-safe
+- Arabic/English/Turkish supported
+- reserved system names
+- profanity filtering architecture for Arabic, English, and Turkish
+- no client-only validation
+- clear availability/error states
+
+Username changes should be rate-limited.
+
+Prepare the model for a 14-day change interval.
+
+Do not make the username feature block account creation.
+
+Display name and username are separate concepts.
+
+==================================================
+4. RIDE ENGINE — P0
+==================================================
+
+The Ride feature is a core RAHAL system.
+
+Treat a Ride as a server-backed state machine.
+
+States:
+
+IDLE
+ACTIVE
+PAUSED
+STOPPING
+SAVED
+DISCARDED
+
+Required transitions:
+
+IDLE -> ACTIVE
+ACTIVE -> PAUSED
+PAUSED -> ACTIVE
+ACTIVE -> STOPPING
+PAUSED -> STOPPING
+STOPPING -> SAVED
+STOPPING -> DISCARDED
+
+Prevent invalid transitions.
+
+==================================================
+5. PAUSE / RESUME
+==================================================
+
+Implement reliable Pause and Resume semantics.
+
+Pause means:
+
+- ride timer pauses
+- ride distance accumulation pauses
+- ride state is persisted
+- resuming continues the same Ride ID
+- no duplicate ride is created
+
+The implementation must survive app lifecycle events as far as the platform permits.
+
+==================================================
+6. STOP / SAVE / DISCARD
+==================================================
+
+When the user stops a ride:
+
+show:
+
+Save Ride
+Discard Ride
+
+If Discard is selected:
+
+do NOT immediately destroy the event.
+
+Provide a 10-second Undo window.
+
+During that window:
+
+- ride remains recoverable
+- user can undo discard
+- no duplicate ride is created
+
+After the window:
+
+mark the ride DISCARDED.
+
+==================================================
+7. DISCARDED RIDE AUDIT EVENT
+==================================================
+
+A discarded ride must NOT become an official historical Ride.
+
+However, the server should retain a minimal internal RideAttempt/event record containing:
+
+- motorcycle identity
+- account identity
+- start timestamp
+- stop/discard timestamp
+- approximate recorded distance
+- duration
+- discard reason/state
+- device/session metadata necessary for integrity
+
+This internal event must NOT:
+
+- increase official motorcycle mileage
+- appear as a saved ride
+- inflate ride statistics
+- appear as a verified Passport history item
+
+This exists for recovery, diagnostics, abuse detection, and future ride-integrity analysis.
+
+==================================================
+8. GPS / RIDE DATA
+==================================================
+
+Preserve the current working Android foreground behavior.
+
+Do not assume Expo Go background behavior is production behavior.
+
+The real device screenshot showed:
+
+"Background location is limited in Expo Go"
+
+Therefore:
+
+- do not claim background GPS is validated
+- preserve the native background architecture
+- make the development-build path explicit
+- ensure the ride engine is capable of consuming background location events
+- ensure duplicate GPS samples do not double-count distance
+- ensure GPS jumps/outliers do not corrupt distance
+
+Use server-authoritative finalization where appropriate.
+
+==================================================
+9. RIDE DATA MODEL — PREPARE FOR BLACK BOX
+==================================================
+
+Do NOT implement the full Black Box intelligence yet.
+
+Prepare the Ride model/event pipeline so future sensor data can be attached.
+
+Future inputs:
+
+- GPS
+- speed
+- acceleration
+- gyroscope
+- accelerometer
+- timestamps
+- heading
+- accuracy
+
+Future RAHAL Ride Integrity layer may calculate:
+
+- GPS confidence
+- distance confidence
+- acceleration patterns
+- braking events
+- anomalous jumps
+- route consistency
+- ride integrity
+
+Do not claim sensors can mathematically prove that a ride was performed on a motorcycle.
+
+Use a future confidence/integrity model instead.
+
+==================================================
+10. IOS GPS
+==================================================
+
+The iPhone currently does not provide the expected Ride/GPS behavior.
+
+Trace:
+
+- location permission
+- foreground location
+- background location
+- Expo/native implementation
+- ride subscription
+- lifecycle
+- app switching
+- session state
+- location event delivery
+- distance calculation
+- finalization
+
+Find the actual failure point.
+
+Do not rewrite the whole GPS system without identifying the failure.
+
+==================================================
+11. MAP
+==================================================
+
+The map is a separate tracked blocker.
+
+Do NOT redesign it in this pass.
+
+Keep:
+
+- MapLibre beta architecture
+- Google default profile
+- Photon
+- Valhalla
+- provider abstraction
+- Golden Roads unpublished
+
+The current device message:
+
+"native navigation unavailable in this release"
+
+must be treated as an explicit capability/fallback state.
+
+Do not claim native MapLibre or navigation is verified until a real native build proves it.
+
+==================================================
+12. DO NOT TOUCH YET
+==================================================
+
+Defer these to later phases:
+
+- Ride notification/Live Activity controls
+- full Black Box
+- advanced Ride Integrity
+- Passport 2.0 visual redesign
+- Sale Presentation redesign
+- Workshop Network
+- workshop discounts
+- workshop map network
+- Control Center 2.0
+- Rider Spots
+- Golden Roads publication
+- signed PDF production service
+
+Keep these documented as future phases.
+
+==================================================
+13. REGRESSION
+==================================================
+
+After implementation:
+
+Run focused tests for:
+
+- account creation
+- username
+- Apple auth contracts
+- Ride state machine
+- pause/resume
+- stop/save
+- discard/undo
+- discarded RideAttempt
+- GPS distance deduplication
+- GPS outlier handling
+- authorization
+- persistence
+- lifecycle recovery
+
+Then run:
+
+mobile typecheck
+API typecheck
+API build
+mobile tests
+API tests
+architecture checks
+
+Do not modify unrelated passing tests merely to increase the count.
+
+==================================================
+14. FINAL REPORT
+==================================================
+
+Report separately:
+
+A. Apple native authentication
+B. Google authentication
+C. account creation
+D. username
+E. iOS foreground GPS
+F. iOS background GPS
+G. Android foreground GPS
+H. Android background GPS
+I. Ride state machine
+J. Pause/Resume
+K. Save
+L. Discard/Undo
+M. RideAttempt persistence
+N. Map status
+
+Use:
+
+VERIFIED
+FAILED
+BLOCKED
+NOT TESTED
+
+Do not claim physical-device validation unless the result actually came from a physical device.
+
+Keep published Golden Roads = 0.

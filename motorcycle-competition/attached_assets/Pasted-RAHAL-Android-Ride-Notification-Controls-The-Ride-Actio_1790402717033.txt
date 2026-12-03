@@ -1,0 +1,368 @@
+RAHAL — Android Ride Notification Controls
+
+The Ride Action Coordinator foundation is now accepted as the authoritative Ride action layer.
+
+Current verified baseline:
+
+- Ride Reset / Recovery Hardening completed.
+- Background Ride hardening completed.
+- Shared Ride Action Coordinator completed.
+- Start, Pause, Resume, Stop, Discard, Reset use the shared coordinator.
+- 71 focused Ride tests passed.
+- TypeScript passed.
+- Web preview loaded.
+- No Android notification actions have been implemented yet.
+- No iOS Live Activities have been implemented yet.
+
+Now implement ONLY the Android Ride notification controls.
+
+Do NOT modify:
+
+- Health
+- Maintenance
+- Passport
+- QR
+- Subscription
+- Payments
+- Comprehensive History
+- Motorcycle Photo
+- AI
+- iOS
+- unrelated Ride UI
+
+--------------------------------------------------
+STEP 1 — INSPECT BEFORE CHANGING
+--------------------------------------------------
+
+Before changing anything, inspect the current implementation again.
+
+Confirm:
+
+1. Expo SDK version.
+2. Installed expo-location version.
+3. Existing Android native project.
+4. Existing Expo Location foreground service implementation.
+5. Current Ride notification creation.
+6. Current notification channel.
+7. Current notification ID behavior.
+8. Current Android application lifecycle.
+9. Current Ride Action Coordinator.
+10. Current operation-id/idempotency system.
+
+Search the entire Android project and JS/TS project for any existing notification action implementation.
+
+DO NOT create duplicate notification systems.
+
+Return a short implementation plan before making changes.
+
+--------------------------------------------------
+STEP 2 — HARD REQUIREMENT
+--------------------------------------------------
+
+The existing Expo Location Ride foreground service must remain the SINGLE GPS/background tracking service.
+
+Do NOT create:
+
+- another GPS service
+- another foreground service
+- another location task
+- another Ride journal
+- another outbox
+- another notification that duplicates the existing Ride notification
+
+The goal is to add actions to the existing Ride foreground-service notification if technically maintainable.
+
+--------------------------------------------------
+STEP 3 — NOTIFICATION ACTIONS
+--------------------------------------------------
+
+When Ride state is RIDING:
+
+Show appropriate Android notification controls:
+
+- Pause
+- Stop
+
+When Ride state is PAUSED:
+
+Show:
+
+- Resume
+- Stop
+
+Do not show invalid actions.
+
+START remains an in-app action.
+
+Discard, Undo, Save, and Reset remain in their existing guarded UI flows.
+
+STOP from the notification must continue through the existing Stop semantics.
+
+STOP is NOT automatically SAVE.
+
+Do not bypass existing Ride rules.
+
+--------------------------------------------------
+STEP 4 — NATIVE ACTION DELIVERY
+--------------------------------------------------
+
+Implement the minimum safe native Android integration required for notification actions.
+
+The notification action receiver must be capable of handling:
+
+- app process alive
+- app process recreated
+- app process not currently rendering Ride screen
+
+Do NOT depend on a React component closure.
+
+The native action must reach the existing shared Ride Action Coordinator through a safe bridge/entry point.
+
+Do not create a second Ride business-logic implementation in Kotlin/Java.
+
+--------------------------------------------------
+STEP 5 — OPERATION SAFETY
+--------------------------------------------------
+
+Every notification action must use the same authoritative Ride action coordinator.
+
+The coordinator must:
+
+- validate account scope
+- validate motorcycle scope
+- validate Ride state
+- prevent invalid transitions
+- preserve stable operation identity
+- persist intent
+- use the existing outbox
+- recover after interruption
+- never falsely report server success
+
+If the app process was recreated, rehydrate the current scoped Ride state before executing the action.
+
+Do not trust stale notification payload state alone.
+
+--------------------------------------------------
+STEP 6 — DUPLICATE ACTIONS
+--------------------------------------------------
+
+The notification action must be safe if:
+
+- user taps twice
+- Android retries/delivers an intent more than once
+- process is recreated
+- command is already pending
+- command was already acknowledged
+
+Do not create duplicate:
+
+- PAUSE
+- RESUME
+- STOP
+- Ride events
+- server commands
+
+Reuse the coordinator's existing stable operation identity.
+
+--------------------------------------------------
+STEP 7 — AUTHENTICATION
+--------------------------------------------------
+
+Do NOT store long-lived user authentication credentials inside the notification payload.
+
+Do NOT make the native notification receiver directly call authenticated server APIs with a separately stored token.
+
+The action should enter the existing authenticated/local journal + outbox architecture.
+
+If the user is no longer authenticated:
+
+- do not falsely claim success
+- preserve the recoverable intent according to the existing rules
+- show/restore an appropriate state when the app is opened
+
+--------------------------------------------------
+STEP 8 — NOTIFICATION STATE
+--------------------------------------------------
+
+The notification must reflect the authoritative Ride state.
+
+Examples:
+
+RIDING:
+
+RAHAL
+Ride in progress
+12.4 km · 42:18
+
+Actions:
+Pause
+Stop
+
+PAUSED:
+
+RAHAL
+Ride paused
+12.4 km · 42:18
+
+Actions:
+Resume
+Stop
+
+Do not invent exact UI wording if the existing localization system already has appropriate translations.
+
+Use Arabic, English, and Turkish localization.
+
+Do not claim distance/time that is not actually available.
+
+If OS notification updates cannot safely update every second, use meaningful/event-driven updates rather than aggressive polling.
+
+--------------------------------------------------
+STEP 9 — PROCESS DEATH / RECREATION
+--------------------------------------------------
+
+Test and design for:
+
+1. Ride active.
+2. User locks screen.
+3. Notification remains.
+4. User presses Pause.
+5. App process is recreated or not running.
+6. Pause intent reaches the coordinator safely.
+7. Journal/outbox preserves the action.
+8. Ride state recovers correctly.
+
+Repeat for:
+
+- Resume
+- Stop
+
+If the installed Expo Location architecture makes a direct action receiver unsafe or impossible to maintain, STOP implementation before creating a brittle workaround.
+
+Instead report the exact limitation and the minimum viable native architecture required.
+
+--------------------------------------------------
+STEP 10 — EXPO LOCATION INTEGRATION
+--------------------------------------------------
+
+This is critical.
+
+Do NOT assume Expo Location exposes a supported public API for notification action buttons.
+
+Determine whether the installed Expo Location Android foreground-service notification can safely be extended.
+
+If it cannot be extended through a supported API, evaluate the smallest maintainable project-local native integration.
+
+Possible approaches may include:
+
+- project-local native patch
+- maintained native module
+- config plugin plus native implementation
+- controlled Expo Location patch/fork
+
+Choose based on actual installed code and compatibility.
+
+Do NOT replace Expo Location blindly.
+
+Do NOT create a second foreground service.
+
+Document why the chosen approach is maintainable across future EAS builds.
+
+--------------------------------------------------
+STEP 11 — TESTS
+--------------------------------------------------
+
+Add focused automated tests where possible for:
+
+1. RIDING → Pause.
+2. RIDING → Stop.
+3. PAUSED → Resume.
+4. PAUSED → Stop.
+5. Invalid action rejection.
+6. Duplicate Pause.
+7. Duplicate Resume.
+8. Duplicate Stop.
+9. Pending command.
+10. Process recreation.
+11. Account mismatch.
+12. Motorcycle mismatch.
+13. Existing Reset behavior.
+14. Existing Ride coordinator tests.
+
+Run the full focused Ride suite.
+
+Run TypeScript.
+
+--------------------------------------------------
+STEP 12 — DO NOT CLAIM DEVICE VALIDATION
+--------------------------------------------------
+
+Automated tests are not physical Android validation.
+
+Clearly separate:
+
+- code verified
+- automated tests
+- emulator tested
+- physical Android tested
+
+If no physical Android device was tested, say so.
+
+--------------------------------------------------
+STEP 13 — FINAL REPORT
+--------------------------------------------------
+
+Return:
+
+### Existing Android implementation
+
+### Root limitation
+
+### Implementation chosen
+
+### Why this implementation was chosen
+
+### Native files changed
+
+### JS/TS files changed
+
+### Packages changed
+
+### EAS/build implications
+
+### Notification behavior
+
+### Pause behavior
+
+### Resume behavior
+
+### Stop behavior
+
+### Process recreation behavior
+
+### Idempotency behavior
+
+### Localization
+
+### Tests
+Exact numbers.
+
+### TypeScript
+
+### Physical-device validation
+Clearly state whether it happened.
+
+### Remaining risks
+
+IMPORTANT:
+
+Do NOT implement iOS Live Activity.
+
+Do NOT modify Health.
+
+Do NOT modify Maintenance.
+
+Do NOT modify Passport.
+
+Do NOT modify unrelated features.
+
+STOP after Android notification controls are complete and reported.

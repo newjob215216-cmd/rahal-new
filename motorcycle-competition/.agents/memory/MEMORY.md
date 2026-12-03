@@ -1,0 +1,58 @@
+- [Generated Zod compatibility](generated-zod-compatibility.md) — OpenAPI regeneration emits Zod 4 helpers while this workspace uses Zod 3; repair generated validators after codegen.
+- [Expo map platform boundary](expo-map-platform-boundary.md) — keep react-native-maps behind native-only component resolution so one import cannot break the entire web bundle.
+- [Sync concurrency invariants](sync-concurrency-invariants.md) — changed payloads need new receipt IDs; mutate and clear must share one owner lock and epoch barrier.
+- [Migration ordering and locking](migration-ordering-locking.md) — prepended baselines need older timestamps; serialize Drizzle migrations with a PostgreSQL advisory lock.
+- [Permanent motorcycle identities](permanent-motorcycle-identities.md) — separate public-safe identity from sync key and globally reserve issued identities forever.
+- [Ownership transfer invariants](ownership-transfer-invariants.md) — preserve both motorcycle IDs; consume hashed credentials atomically with ownership and sync handoff.
+- [Manufacturer knowledge invariants](manufacturer-knowledge-invariants.md) — exact UNKNOWN-aware applicability, provenance-bound trust, append-only evidence, and deny-by-default operators.
+- [Verified RAG invariants](verified-rag-invariants.md) — use one exact-filtered, bounded, referential bundle across generation, status, audit, persistence, and response.
+- [Maintenance intelligence invariants](maintenance-intelligence-invariants.md) — deterministic fact-backed schedules, bounded recurrence, append-only completion, and account-safe offline replay.
+- [Complete history invariants](complete-history-invariants.md) — compose authoritative sources; redact transfer-private data; keep corrections append-only and account-scoped.
+- [Health intelligence invariants](health-intelligence-invariants.md) — scores are deterministic record projections; insufficiency, provenance, epochs, and server authority prevent false certainty.
+- [Passport sharing invariants](passport-sharing-invariants.md) — hash-only epoch-bound credentials, explicit consent, live authoritative reads, stable representations, and account-safe token handling.
+- [Sale trust layer invariants](sale-trust-layer-invariants.md) — live authoritative composition, exact lifecycle, epoch-bound credentials, explicit privacy, and account-safe display.
+- [Workshop network invariants](workshop-network-invariants.md) — public-safe identities, hash-only QR association, explicit provenance, authority separation, and transfer-safe history.
+- [Map intelligence invariants](map-intelligence-invariants.md) — authenticated owner context, request-scoped location, bounded fixed-origin providers, and evidence-based branch claims.
+- [Billing authority invariants](billing-authority-invariants.md) — provider-verified entitlements, permanent/subscription capacity separation, fail-closed locking, and owner-first concurrency.
+- [AI credit and context invariants](ai-credit-context-invariants.md) — atomic rolling-cycle credits, exact replay binding, bounded transfer-safe context, and fail-closed media authorization.
+- [Production hardening invariants](production-hardening-invariants.md) — layered distributed abuse limits, explicit proxy trust, head-aware readiness, and canonical-new/legacy-safe storage.
+- [Background ride invariants](background-ride-invariants.md) — one scoped durable journal, shared serialized GPS ingestion, stable replay IDs, and mileage only on authoritative finalization.
+- [Control Center admin authority](control-center-admin-authority.md) — platform ADMIN is database-owned, server-enforced, audit-backed, and provisioned only through trusted operations.
+- [Expo published web boundary](expo-published-web-boundary.md) — production must export browser assets alongside native bundles and route `/` plus deep links to the web app.
+- [Motorcycle deletion retention](motorcycle-deletion-retention.md) — deletion is a 30-day owner-scoped tombstone with immediate public revocation, exact restore convergence, and complete private purge.
+- [Resumable catalog ingestion](resumable-catalog-ingestion.md) — large external catalog imports need durable per-task checkpoints, atomic provenance writes, bounded requests, and honest regional labels.
+- [Clerk Expo web logout](clerk-expo-web-logout.md) — web logout needs Clerk’s redirectUrl for a clean auth reload; client-side routing alone can leave Clerk loading indefinitely.
+- [Clerk bootstrap bearer boundary](clerk-bootstrap-bearer-boundary.md) — attach a fresh bearer, resolve verified email server-side, and hand off signup names before session activation.
+- [Clerk Expo OAuth origins](clerk-expo-oauth-origins.md) — restrict web origins, keep native on the app scheme, and never infer provider-open state from a thrown browser-SSO hook.
+- [Expo-domain HTML ownership](expo-domain-html-ownership.md) — verify first-paint behavior on the published origin; do not patch Expo packages to alter generated HTML.
+- [Test module isolation](test-module-isolation.md) — test environment-sensitive policy without resetting the API graph and recreating database pools.
+- [Expo Router auth startup](expo-router-auth-startup.md) — keep the navigator mounted while redirecting signed-out root traffic; screen declarations alone do not restrict filesystem routes.
+- [Deferred queue reference capture](deferred-queue-reference-capture.md) — capture the previous promise before publishing a deferred queue result, or work can wait on itself forever.
+- [Curated catalog provenance](curated-catalog-provenance.md) — internal rider-facing curation must preserve exact IDs and never imply manufacturer verification or licensed media.
+- [Developer mock session boundary](developer-mock-session-boundary.md) — fixed mock identity requires independent client/server development gates and must never accept a client-chosen owner.
+- [Live weather context boundary](live-weather-context-boundary.md) — resolve location only after idempotency acceptance; expose labels and bounded facts, never coordinates.
+- [Voice transcription lifecycle](voice-transcription-lifecycle.md) — native iOS voice uses AAC/M4A multipart; raw audio stays in bounded request memory and is never persisted.
+- [Development credit fixture boundary](development-credit-fixture-boundary.md) — fixed mock credits need matching DB constraints and a one-time grant, never request-by-request refill.
+- [Expo physical-device API origin](expo-physical-api-origin.md) — native bundles use the shared Replit origin for APIs; the `.expo.` host is only the packager endpoint.
+- [Native navigation migration boundary](native-google-maps-key-binding.md) — preserve Google; freeze map changes until a real-device defect, and use clean embedded native profiles for validation.
+- [Garage foundation compatibility](garage-foundation-compatibility.md) — accept unchanged legacy sync echoes without restoring client authority; append trusted foundation events across all creation paths.
+- [Expo web image editing boundary](expo-web-image-editing-boundary.md) — native picker editing and React Native alerts do not supply usable browser photo editing/confirmation.
+- [Private object cleanup invariants](private-object-cleanup-invariants.md) — transaction-bound receipts, lease-safe retries, live-reference guards, and retention-aware purge.
+- [Expo IAP web boundary](expo-iap-web-boundary.md) — a native purchase module can crash the web plan screen before a platform guard runs; validate linked destinations.
+- [Expo web stale browser context](expo-web-stale-context.md) — a reused browser can show old UI after Metro restart and hard reload; compare the live bundle and test in a fresh context.
+- [Native private upload MIME](native-private-upload-mime.md) — mobile Blob PUT can lose provider content type despite correct bytes; completion 409 is not necessarily a motorcycle revision conflict.
+- [Native acceptance gate](native-acceptance-gate.md) — freeze accepted ride, account-creation, and username behavior until signed-device evidence identifies a concrete defect.
+- [Golden Roads publication boundary](golden-roads-publication-boundary.md) — official road descriptions are research leads, not proof of motorcycle access or verified road geometry.
+- [Standalone artifact builds](standalone-artifact-builds.md) — shell builds do not inherit managed workflow variables; supply required non-secret service configuration explicitly.
+- [Workspace package install targeting](workspace-package-install-targeting.md) — the package callback may target monorepo root and reject pnpm's workspace-root guard; do not mistake that for package incompatibility.
+- [pnpm cold-install script policy](pnpm-cold-install-script-policy.md) — warm installs hide blocked lifecycle scripts; review them on a cold install before trusting cloud-build readiness.
+- [Expo prebuild manifest rewrite](expo-prebuild-manifest-rewrite.md) — no-install prebuild can still rewrite package dependency placement; compare and restore unrelated changes before frozen installs.
+- [Expo CLI peer resolution](expo-cli-peer-resolution.md) — test Router peer imports from the installed project CLI before changing SDK packages for a tunnel-only module error.
+- [Clerk native Apple sign-in](clerk-native-apple-boundary.md) — iOS needs Clerk's native Apple ID-token hook, not the generic SSO strategy; device validation remains essential.
+- [Expo Babel preset ownership](expo-babel-preset-ownership.md) — pnpm's transitive Expo preset may not resolve from app Babel config in a clean EAS release bundle; declare it directly.
+- [Guest-to-account boundary](guest-to-account-boundary.md) — persisted guest opt-in must not select screens after sign-in; retain local records until explicit, replay-safe migration.
+- [Android Ride service lifecycle](android-ride-service-lifecycle.md) — paused Ride must retain one service without GPS; journal-gated restoration precedes every resumed subscription.
+- [Ride Trash and offline recovery](ride-trash-offline-recovery.md) — seven-day visibility differs from bounded offline replay; retain account-scoped unsynced routes across logout.
+- [Ride local-first authority](ride-local-first-authority.md) — journal controls never wait for server/native effects; late native cleanup must not restore old GPS ownership.
+- [Isolated beta infrastructure](isolated-beta-infrastructure.md) — use a separate Railway project/database and separate Clerk test tenant; never point beta at production resources.
+- [Canonical source export boundary](canonical-source-export-boundary.md) — begin with a curated clean commit; historical attachments and an exposed map key make a full-history push unsafe without separate approval.
