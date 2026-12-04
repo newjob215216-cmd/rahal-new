@@ -1,0 +1,334 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/physicalCatalogFile.node.test.ts b/artifacts/rahal/lib/rawEvidence/persistence/physicalCatalogFile.node.test.ts
+index ff77d6b..9f4cfc8 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/physicalCatalogFile.node.test.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/physicalCatalogFile.node.test.ts
+@@ -6,9 +6,9 @@
+  */
+ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
+-import { copyFileSync, constants, lstatSync, mkdtempSync, readFileSync,
++import { copyFileSync, constants, existsSync, lstatSync, mkdtempSync, readFileSync,
+   readdirSync, realpathSync, rmdirSync, statSync, unlinkSync } from 'node:fs';
+-import { join, sep } from 'node:path';
++import { dirname, join, sep } from 'node:path';
+ import { createHash } from 'node:crypto';
+ import { withInspectionCleanup } from './inspectionCleanup.node.ts';
+ 
+@@ -21,11 +21,12 @@ const sqlite = await import('node:sqlite') as unknown as {
+   Database: new (path: string, options?: object) => Db;
+ };
+ const { V2_RETAINED_SCHEMA_SQL, V2_METADATA, V2_CATALOG_SQL_PLAN, V2_CATALOG_QUERY_SHAPES,
+-  V2_CONNECTION_PROFILE, V2_SQLITE_LIMIT_NAMES, applyV2ScratchLimits,
++  V2_CONNECTION_PROFILE, V2_FOREIGN_KEYS, V2_SQLITE_LIMIT_NAMES, applyV2ScratchLimits,
+   compareV2PhysicalCatalog } = await import('./sqlite.node.ts');
+ const { A24_SQL_LIMITS } = await import('./inspectionEnvelopeA24.node.ts');
+ const { BoundedV2PhysicalObservation } = await import('./boundedObservation.node.ts');
+-const { compareBoundedV2 } = await import('./boundedComparator.node.ts');
++const { compareBoundedV2, A23_DIFFERENCE } = await import('./boundedComparator.node.ts');
++const { INVOCATION_FIELDS, JOURNAL_FIELDS } = await import('./model.ts');
+ import type { V2PhysicalObservation } from './sqlite.node.ts';
+ type Cell = string | number | null;
+ type Stmt = { iterate(): IterableIterator<Record<string, Cell>>; run(...args: Cell[]): unknown; close(): void };
+@@ -90,7 +91,8 @@ function binary(projections: Record<string, Cell>[][]) {
+   header.writeBigUInt64BE(BigInt(length), 16); header.writeBigUInt64BE(BigInt(totalRows), 24);
+   return Buffer.concat([header, ...parts], length);
+ }
+-function fixture<T>(use: (db: Db, source: string) => T, schema = V2_RETAINED_SCHEMA_SQL): T {
++function fixture<T>(use: (db: Db, source: string) => T, schema = V2_RETAINED_SCHEMA_SQL,
++  observeConnection?: (db: Db, path: string) => void): T {
+   const directory = mkdtempSync(join(root!, 'physical-catalog-'));
+   assert.ok(directory.startsWith(root! + sep) && realpathSync(directory) === directory);
+   const source = join(directory, 'original.sqlite'), scratch = join(directory, 'scratch.sqlite');
+@@ -99,6 +101,7 @@ function fixture<T>(use: (db: Db, source: string) => T, schema = V2_RETAINED_SCH
+     'scratch.sqlite', 'scratch.sqlite-wal', 'scratch.sqlite-shm']);
+   return withInspectionCleanup(() => {
+     const db = new sqlite.Database(assertFixturePath(source));
++    observeConnection?.(db, source);
+     withInspectionCleanup(() => {
+       applyV2ScratchLimits(db, limits);
+       const identity = rows(db, 'SELECT sqlite_version() AS version, sqlite_source_id() AS source', 1)[0];
+@@ -124,6 +127,7 @@ function fixture<T>(use: (db: Db, source: string) => T, schema = V2_RETAINED_SCH
+     assert.equal(statSync(scratch).size, checkpointBytes);
+     return withInspectionCleanup(() => {
+       const inspected = new sqlite.Database(assertFixturePath(scratch));
++      observeConnection?.(inspected, scratch);
+       return withInspectionCleanup(() => { profile(inspected); return use(inspected, source); }, () => inspected.close());
+     }, () => assert.equal(digest(source), original, 'ORIGINAL_FIXTURE_IMMUTABILITY'));
+   }, () => {
+@@ -173,3 +177,276 @@ test('physical catalog: consumer failure preserves the original fixture and perf
+   const primary = new Error('controlled-consumer-failure');
+   assert.throws(() => fixture(() => { throw primary; }), error => error === primary);
+ });
++
++/** Additional fixture-only witnesses. No operational admission or provider
++ * evidence is manufactured by constructing ordinary rows in these private DBs. */
++function witnessedFixture<T>(name: string, use: (db: Db, observer: () => Db) => T,
++  schema = V2_RETAINED_SCHEMA_SQL): T {
++  let opened = 0, closed = 0, prepared = 0, finalized = 0;
++  let source = '', scratch = '', originalBefore = '', originalAfter = '';
++  let sqliteIdentity: Record<string, Cell> | undefined;
++  const observe = (db: Db, path: string) => {
++    opened++;
++    const nativePrepare = db.prepare.bind(db), nativeClose = db.close.bind(db);
++    if (path.endsWith('/original.sqlite')) source = path;
++    if (path.endsWith('/scratch.sqlite')) scratch = path;
++    db.prepare = sql => {
++      const statement = nativePrepare(sql); prepared++;
++      let done = false;
++      return {
++        *iterate() {
++          for (const row of statement.iterate()) {
++            if (sql === 'SELECT sqlite_version() AS version, sqlite_source_id() AS source') sqliteIdentity = row;
++            yield row;
++          }
++        },
++        run: (...values) => statement.run(...values),
++        close() { assert.equal(done, false); statement.close(); done = true; finalized++; },
++      };
++    };
++    db.close = () => {
++      nativeClose(); closed++;
++      if (path === source) originalBefore = digest(source);
++      if (path === scratch) originalAfter = digest(source);
++    };
++  };
++  return withInspectionCleanup(() =>
++    fixture(db => use(db, () => {
++      const observer = new sqlite.Database(assertFixturePath(scratch), { readOnly: true });
++      observe(observer, scratch);
++      try {
++        applyV2ScratchLimits(observer, limits);
++        observer.exec('PRAGMA foreign_keys=ON');
++        assert.equal(rows(observer, 'PRAGMA foreign_keys', 1)[0].foreign_keys, 1);
++        return observer;
++      } catch (error) {
++        return withInspectionCleanup<Db>(() => { throw error; }, () => observer.close());
++      }
++    }), schema, observe), () => {
++    assert.equal(finalized, prepared, 'ALL_EXPLICIT_FIXTURE_STATEMENTS_CLOSED');
++    assert.equal(closed, opened, 'ALL_FIXTURE_CONNECTIONS_CLOSED');
++    assert.match(originalBefore, /^[a-f0-9]{64}$/);
++    assert.equal(originalAfter, originalBefore, 'ORIGINAL_BYTES_AFTER_SCRATCH_CONNECTION_CLOSE');
++    assert.equal(existsSync(dirname(source)), false, 'OWNED_FIXTURE_DIRECTORY_REMOVED');
++    console.info('R5_FIXTURE_WITNESS '+JSON.stringify({ name, sqliteIdentity,
++      connectionsOpened: opened, connectionsClosed: closed, statementsPrepared: prepared,
++      statementsClosed: finalized, originalBefore, originalAfter,
++      knownOwnedCleanupVerified: true, operationallyAccepted: false }));
++  });
++}
++function run(db: Db, sql: string, values: Cell[] = []) {
++  const statement = db.prepare(sql);
++  return withInspectionCleanup(() => statement.run(...values), () => statement.close());
++}
++function insert(db: Db, table: 'invocations' | 'invocation_evidence', fields: readonly string[], value: Record<string, Cell>) {
++  run(db, `INSERT INTO ${table} (${fields.join(',')}) VALUES (${fields.map(() => '?').join(',')})`,
++    fields.map(field => value[field]));
++}
++function foreignKeysOn(db: Db) {
++  assert.equal(rows(db, 'PRAGMA foreign_keys', 1)[0].foreign_keys, 1);
++  assert.equal(rows(db, 'PRAGMA defer_foreign_keys', 1)[0].defer_foreign_keys, 0,
++    'DO_NOT_GLOBALLY_DEFER_IMMEDIATE_CONSTRAINTS');
++}
++function namespace(db: Db) {
++  db.exec(`INSERT INTO scopes VALUES ('fk-scope','fk-account','fk-ride',1,0);
++    INSERT INTO sessions VALUES ('fk-session','fk-scope','OPEN',1,NULL,'fk-ride');
++    INSERT INTO streams VALUES ('fk-stream','fk-session',1,'fixture-verifier',0,NULL,
++      'OPEN','LIVE',1,NULL,NULL,NULL,NULL)`);
++}
++/** Minimal initial-admission projection from the retained field order and SQL
++ * CHECKs (model.ts initial projection shape). Not a production admission call,
++ * a reservation receipt, a fabricated publication or a Guard acceptance oracle. */
++function admissionPair() {
++  const id = 'raw-invocation:v1:'+JSON.stringify(['physical-fixture', 1]);
++  const eventId = 'raw-invocation-event:v1:'+JSON.stringify([id, 1]);
++  const invocation: Record<string, Cell> = Object.fromEntries(INVOCATION_FIELDS.map(k => [k, null]));
++  Object.assign(invocation, { id, scope_key: 'fk-scope', session_id: 'fk-session', stream_id: 'fk-stream',
++    origin: 'COORDINATOR', original_writer_epoch: 1, invocation_no: 1, creation_counter: 1,
++    core_admitted: 1, resolution_relationship: 'NONE', disposition: 'AWAITING_CANDIDATE',
++    settled: 0, capture_fact: 'PENDING', storage_status: 'PENDING', failure_observed: 0,
++    reserve_record: 1, reserve_ride: 1, reserved_payload_bytes: 1, reserved_evidence_events: 0,
++    reserved_evidence_bytes: 0, head_event_no: 1, head_event_id: eventId });
++  const journal: Record<string, Cell> = Object.fromEntries(JOURNAL_FIELDS.map(k => [k, null]));
++  Object.assign(journal, { event_id: eventId, invocation_id: id, event_no: 1,
++    event_type: 'INVOCATION_ADMITTED', actor_category: 'CORE_WRITER', scope_key: 'fk-scope',
++    session_id: 'fk-session', stream_id: 'fk-stream', original_writer_epoch: 1,
++    evidence_kind: 'DURABLE_ADMISSION', comparison_result: 'NOT_PERFORMED',
++    granted_evidence_events: 0, granted_evidence_bytes: 0, result_projection: JSON.stringify(invocation) });
++  return { invocation, journal };
++}
++function deferredId(db: Db) {
++  const six = V2_FOREIGN_KEYS.filter(f => f.timing === 'DEFERRABLE INITIALLY DEFERRED');
++  assert.equal(six.length, 6);
++  const target = six.find(f => f.table === 'invocation_evidence' && f.parent === 'invocations')!;
++  assert.ok(target);
++  assert.deepEqual(target.columns, ['invocation_id','scope_key','session_id','stream_id','original_writer_epoch']);
++  assert.equal(target.parentKey, 'invocations_scope_identity');
++  const observed = rows(db, 'PRAGMA foreign_key_list(invocation_evidence)', 128);
++  const match = observed.find(row => row.table === target.parent && row.from === target.columns[0])!;
++  assert.ok(match);
++  assert.deepEqual(observed.filter(row => row.id === match.id).sort((a,b) => Number(a.seq)-Number(b.seq))
++    .map(row => [row.from,row.to]), target.columns.map((column,n) => [column,target.parentColumns[n]]));
++  return match.id;
++}
++function pendingDeferred(db: Db, id: Cell) {
++  const pending = rows(db, 'PRAGMA foreign_key_check', 2);
++  assert.equal(pending.length, 1);
++  assert.equal(pending[0].table, 'invocation_evidence');
++  assert.equal(pending[0].parent, 'invocations');
++  assert.equal(pending[0].fkid, id);
++  return pending;
++}
++function counts(db: Db) {
++  const row = rows(db, `SELECT (SELECT count(*) FROM invocations) AS invocations,
++    (SELECT count(*) FROM invocation_evidence) AS events,
++    (SELECT next_namespace FROM meta) AS next_namespace,
++    (SELECT next_publication FROM meta) AS next_publication`, 1)[0];
++  assert.deepEqual(Object.keys(row).sort(), ['events','invocations','next_namespace','next_publication']);
++  // SQLite returns null-prototype rows. Compare exact named scalar values,
++  // not their driver-owned container prototype; retain strict value checks.
++  return { invocations: row.invocations, events: row.events,
++    next_namespace: row.next_namespace, next_publication: row.next_publication };
++}
++function fkFailure(phase: string, use: () => void) {
++  assert.throws(use, error => {
++    assert.ok(error instanceof Error);
++    assert.equal(Reflect.get(error, 'errcode'), 787, 'SQLITE_CONSTRAINT_FOREIGNKEY_NOT_ARBITRARY_FAILURE');
++    assert.match(error.message, /FOREIGN KEY constraint failed/);
++    console.info('R5_FK_FAILURE '+JSON.stringify({ phase, errcode: Reflect.get(error, 'errcode'), message: error.message }));
++    return true;
++  });
++}
++test('R5 extension: actual deferred Journal/Invocation edge resolves before COMMIT', () =>
++  witnessedFixture('deferred-resolves-before-commit', (db, openObserver) => {
++    foreignKeysOn(db); namespace(db);
++    const id = deferredId(db), pair = admissionPair(), observer = openObserver();
++    withInspectionCleanup(() => {
++      db.exec('BEGIN IMMEDIATE');
++      try {
++        insert(db, 'invocation_evidence', JOURNAL_FIELDS, pair.journal);
++        const pending = pendingDeferred(db, id);
++        assert.deepEqual(counts(observer), { invocations: 0, events: 0, next_namespace: 1, next_publication: 1 });
++        insert(db, 'invocations', INVOCATION_FIELDS, pair.invocation);
++        assert.deepEqual(rows(db, 'PRAGMA foreign_key_check', 1), []);
++        assert.equal(rows(db, 'SELECT row_projection FROM invocations', 1)[0].row_projection, pair.journal.result_projection);
++        db.exec('COMMIT');
++        console.info('R5_FK_COMMIT '+JSON.stringify({ pendingBeforeParent: pending, committed: counts(observer) }));
++      } catch (error) { db.exec('ROLLBACK'); throw error; }
++      assert.deepEqual(counts(observer), { invocations: 1, events: 1, next_namespace: 1, next_publication: 1 });
++    }, () => observer.close());
++  }));
++test('R5 extension: unresolved deferred COMMIT fails, rollback isolates effects, exact retry is unique', () =>
++  witnessedFixture('deferred-failure-rollback-retry', (db, openObserver) => {
++    foreignKeysOn(db); namespace(db);
++    const id = deferredId(db), pair = admissionPair(), observer = openObserver();
++    withInspectionCleanup(() => {
++      const initial = counts(observer);
++      db.exec('BEGIN IMMEDIATE');
++      insert(db, 'invocation_evidence', JOURNAL_FIELDS, pair.journal);
++      pendingDeferred(db, id);
++      fkFailure('COMMIT', () => db.exec('COMMIT'));
++      pendingDeferred(db, id); // Failed COMMIT leaves an unresolved private transaction, not an accepted state.
++      assert.deepEqual(counts(observer), initial);
++      db.exec('ROLLBACK');
++      assert.deepEqual(rows(db, 'PRAGMA foreign_key_check', 1), []);
++      assert.deepEqual(counts(db), initial); assert.deepEqual(counts(observer), initial);
++      db.exec('BEGIN IMMEDIATE');
++      try {
++        insert(db, 'invocation_evidence', JOURNAL_FIELDS, pair.journal);
++        insert(db, 'invocations', INVOCATION_FIELDS, pair.invocation);
++        db.exec('COMMIT');
++      } catch (error) { db.exec('ROLLBACK'); throw error; }
++      const after = counts(observer);
++      assert.deepEqual(after, { invocations: 1, events: 1, next_namespace: 1, next_publication: 1 });
++      assert.deepEqual(rows(db, 'PRAGMA foreign_key_check', 1), []);
++      console.info('R5_FK_ROLLBACK_RETRY '+JSON.stringify({ initial, after, duplicateEffects: false }));
++    }, () => observer.close());
++  }));
++test('R5 extension: actual immediate Session/Scope edge fails at INSERT, not COMMIT', () =>
++  witnessedFixture('immediate-insert-failure', (db, openObserver) => {
++    foreignKeysOn(db);
++    const spec = V2_FOREIGN_KEYS.find(f => f.table === 'sessions' && f.parent === 'scopes')!;
++    assert.equal(spec.timing, 'NOT DEFERRABLE INITIALLY IMMEDIATE');
++    assert.equal(spec.parentKey, 'scopes_ride_identity');
++    const observer = openObserver();
++    withInspectionCleanup(() => {
++      db.exec('BEGIN IMMEDIATE');
++      fkFailure('INSERT sessions', () => db.exec(
++        "INSERT INTO sessions VALUES ('fk-session','fk-scope','OPEN',1,NULL,'fk-ride')"));
++      assert.equal(rows(db, 'SELECT count(*) AS n FROM sessions', 1)[0].n, 0);
++      assert.equal(rows(observer, 'SELECT count(*) AS n FROM sessions', 1)[0].n, 0);
++      assert.deepEqual(rows(db, 'PRAGMA foreign_key_check', 1), []);
++      db.exec('ROLLBACK'); namespace(db);
++      assert.equal(rows(observer, 'SELECT count(*) AS n FROM sessions', 1)[0].n, 1);
++      assert.deepEqual(rows(db, 'PRAGMA foreign_key_check', 1), []);
++    }, () => observer.close());
++  }));
++function replaceOnce(needle: string, replacement: string) {
++  assert.equal(V2_RETAINED_SCHEMA_SQL.split(needle).length, 2, 'EXACTLY_ONE_RETAINED_FIXTURE_MUTATION');
++  return V2_RETAINED_SCHEMA_SQL.replace(needle, replacement);
++}
++type Negative = { name: string; schema?: () => string; mutate?: (db: Db) => void;
++  differences: string[]; bounded: { projection: number; bit: number } | 'CARDINALITY_REFUSED' };
++const scopesPosition = V2_CATALOG_QUERY_SHAPES.tables.findIndex(t => t.name === 'scopes');
++const sessionsPosition = V2_CATALOG_QUERY_SHAPES.tables.findIndex(t => t.name === 'sessions');
++const negatives: Negative[] = [
++  { name: 'changed stored generated expression', schema: () => replaceOnce(
++    "comparison_result = 'PURGED' THEN 1 ELSE 0 END", "comparison_result = 'PURGED' THEN 0 ELSE 0 END"),
++    differences: ['SCHEMA_SQL:invocation_evidence'], bounded: { projection: 1, bit: A23_DIFFERENCE.SCHEMA_SQL } },
++  { name: 'changed CHECK definition', schema: () => replaceOnce(
++    'CONSTRAINT sc_revoked CHECK (revoked IN (0, 1))', 'CONSTRAINT sc_revoked CHECK (revoked IN (0, 1, 2))'),
++    differences: ['SCHEMA_SQL:scopes'], bounded: { projection: 1, bit: A23_DIFFERENCE.SCHEMA_SQL } },
++  { name: 'changed column nullability', schema: () => replaceOnce(
++    'account_key TEXT NOT NULL COLLATE BINARY', 'account_key TEXT COLLATE BINARY'),
++    differences: ['SCHEMA_SQL:scopes','COLUMN_ATTRIBUTES:scopes'],
++    bounded: { projection: 2+3*scopesPosition, bit: A23_DIFFERENCE.COLUMN_ATTRIBUTES } },
++  { name: 'changed STRICT column type', schema: () => replaceOnce(
++    'account_key TEXT NOT NULL COLLATE BINARY', 'account_key ANY NOT NULL COLLATE BINARY'),
++    differences: ['SCHEMA_SQL:scopes','COLUMN_ATTRIBUTES:scopes'],
++    bounded: { projection: 2+3*scopesPosition, bit: A23_DIFFERENCE.COLUMN_ATTRIBUTES } },
++  { name: 'missing actual composite FK', schema: () => replaceOnce(
++    ',\n  CONSTRAINT fk_sessions_scope FOREIGN KEY (scope_key, ride_key) REFERENCES scopes (key, ride_key) ON UPDATE NO ACTION ON DELETE NO ACTION NOT DEFERRABLE INITIALLY IMMEDIATE', ''),
++    differences: ['SCHEMA_SQL:sessions','FOREIGN_KEY_ATTRIBUTES:sessions'], bounded: 'CARDINALITY_REFUSED' },
++  { name: 'altered actual composite FK action', schema: () => replaceOnce(
++    'CONSTRAINT fk_sessions_scope FOREIGN KEY (scope_key, ride_key) REFERENCES scopes (key, ride_key) ON UPDATE NO ACTION ON DELETE NO ACTION',
++    'CONSTRAINT fk_sessions_scope FOREIGN KEY (scope_key, ride_key) REFERENCES scopes (key, ride_key) ON UPDATE NO ACTION ON DELETE CASCADE'),
++    differences: ['SCHEMA_SQL:sessions','FOREIGN_KEY_ATTRIBUTES:sessions'],
++    bounded: { projection: 3+3*sessionsPosition, bit: A23_DIFFERENCE.FOREIGN_KEY_ATTRIBUTES } },
++  { name: 'extra actual index', mutate: db => db.exec('CREATE INDEX extra_fixture_index ON scopes(epoch)'),
++    differences: ['UNEXPECTED_OBJECT:extra_fixture_index','INDEX_LIST:scopes'], bounded: 'CARDINALITY_REFUSED' },
++  { name: 'altered retained index direction', mutate: db => db.exec(
++    'DROP INDEX scopes_account; CREATE INDEX scopes_account ON scopes(account_key DESC,key)'),
++    differences: ['SCHEMA_SQL:scopes_account','INDEX_XINFO:scopes_account'],
++    bounded: { projection: 29+V2_CATALOG_QUERY_SHAPES.indexes.findIndex(i => i.name === 'scopes_account'),
++      bit: A23_DIFFERENCE.INDEX_XINFO } },
++  { name: 'incompatible application identity header', mutate: db => db.exec('PRAGMA application_id=1'),
++    differences: ['METADATA'], bounded: { projection: 84, bit: A23_DIFFERENCE.METADATA } },
++  { name: 'absent required catalog metadata', mutate: db => db.exec('DELETE FROM meta'),
++    differences: ['METADATA'], bounded: 'CARDINALITY_REFUSED' },
++];
++for (const entry of negatives) test('R5 extension: '+entry.name, () =>
++  witnessedFixture(entry.name, db => {
++    entry.mutate?.(db);
++    const { projections, observation } = capture(db), physical = compareV2PhysicalCatalog(observation);
++    assert.equal(physical.status, 'INCOMPATIBLE'); assert.equal(physical.operationallyAccepted, false);
++    for (const expected of entry.differences) assert.ok(physical.differences.includes(expected), expected);
++    const bytes = binary(projections), hash = createHash('sha256').update(bytes).digest('hex');
++    if (entry.bounded === 'CARDINALITY_REFUSED') {
++      assert.throws(() => BoundedV2PhysicalObservation.fromFixture(bytes, hash, 262144), /A23_BINARY_HEADER/);
++      console.info('R5_CATALOG_REJECTION '+JSON.stringify({ name: entry.name,
++        structural: physical.differences, boundedAcquisition: 'A23_BINARY_HEADER' }));
++    } else {
++      const bounded = compareBoundedV2(BoundedV2PhysicalObservation.fromFixture(bytes, hash, 262144), 'U2_PRE_ENFORCEMENT');
++      assert.equal(bounded.status, 'INCOMPATIBLE'); assert.equal(bounded.operationallyAccepted, false);
++      const bit = Number.parseInt(bounded.differenceBitsHex.slice(entry.bounded.projection*4, entry.bounded.projection*4+4),16);
++      assert.equal(bit & entry.bounded.bit, entry.bounded.bit);
++      console.info('R5_CATALOG_REJECTION '+JSON.stringify({ name: entry.name,
++        structural: physical.differences, boundedDifferenceBitsHex: bounded.differenceBitsHex }));
++    }
++  }, entry.schema?.()));
++test('R5 extension: escaping consumer failure still closes all handles and preserves the original', () => {
++  const primary = new Error('r5-controlled-failure');
++  assert.throws(() => witnessedFixture('escaping-consumer-failure', db => {
++    rows(db, 'SELECT 1 AS fixture_only', 1); throw primary;
++  }), error => error === primary);
++});

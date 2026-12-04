@@ -1,0 +1,35 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.ts
+index 1e6a2d1..69ca133 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.ts
+@@ -11,6 +11,7 @@ import { synchronousTransaction, type Binding, type Observer, type Row, type Sto
+ import { V2_DESIGN_GUARD_SPECIFICATION } from './guardSpecification.node.ts';
+ import {openStoreConnection29,prepareGuardianRegistration413,type PrivateConnection29} from './privateConnectionA29.node.ts';
+ import type {CompiledOperation29} from './operationBoundaryA29.node.ts';
++import { withInspectionCleanup } from './inspectionCleanup.node.ts';
+ 
+ interface StatementApi {
+   run(...v: Binding[]): { changes: number | bigint };
+@@ -1119,11 +1120,11 @@ export function configureV2ScratchPragmas(db: V2ScratchConnection, policy: Polic
+   }
+   for (const [key, value] of Object.entries(expected)) {
+     const stmt = db.prepare(`PRAGMA ${key}`);
+-    try {
++    withInspectionCleanup(() => {
+       const row = stmt.get();
+       const field = key === 'busy_timeout' ? 'timeout' : key;
+       insist(row && Object.hasOwn(row, field) && scratchPragmaNumber(row[field]) === value, `V2_SCRATCH_PROFILE_MISMATCH:${key}`);
+-    } finally { stmt.close(); }
++    }, () => stmt.close());
+   }
+   return Object.freeze(expected);
+ }
+@@ -1155,7 +1156,7 @@ export function measureV2ScratchCatalogLogical(db: Pick<V2ScratchConnection, 'pr
+   const scalar = (sql: string) => {
+     insist(Buffer.byteLength(sql, 'utf8') <= requested.sqlLength, 'V2_CATALOG_SCALAR_SQL_LENGTH');
+     const stmt = db.prepare(sql);
+-    try { return stmt.get(); } finally { stmt.close(); }
++    return withInspectionCleanup(() => stmt.get(), () => stmt.close());
+   };
+   insist(scalar('PRAGMA encoding')?.encoding === 'UTF-8', 'V2_CATALOG_LOGICAL_ENCODING_UNSUPPORTED');
+   const plan = V2_CATALOG_SQL_PLAN.map(q => {

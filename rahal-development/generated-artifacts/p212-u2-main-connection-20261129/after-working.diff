@@ -1,0 +1,649 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c b/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
+index fd442bf..4af8fd0 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
+@@ -546,6 +546,14 @@ int sqlite3_catalogreader28_init(sqlite3 *db,char **error,const sqlite3_api_rout
+     atomic_flag_clear_explicit(&reader_claim405,memory_order_release);
+     return SQLITE_BUSY;
+   }
++  if(mainSchema){
++    R436Grant original={0};
++    if(!r436_association(db,&original)){
++      atomic_flag_clear_explicit(&reader_claim405,memory_order_release);
++      *error=sqlite3_mprintf("A436_AUTHENTICATED_ORIGINAL_ROLE_REQUIRED");
++      return SQLITE_AUTH;
++    }
++  }
+   Reader *s=&reader_arena405;memset(s,0,sizeof(*s));s->db=db;s->original426=db;
+   s->refs=1;s->mainSchema=mainSchema;
+   const char *names[]={"a28_catalog_begin","a28_catalog_next","a28_catalog_finish",
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h
+index ca63a52..79007e0 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h
+@@ -111,6 +111,7 @@ typedef struct {
+ } R405VfsFile;
+ static sqlite3_vfs r405_vfs;
+ static R405VfsHost r405_vfs_host;
++#include "originalVfsA436.node.h"
+ static atomic_flag r405_vfs_mutex=ATOMIC_FLAG_INIT;
+ static unsigned r405_vfs_registered,r405_vfs_live;
+ static uint64_t r407_vfs_connection;
+@@ -646,6 +647,7 @@ static int r422_vfs_filename405(const char *path,const R420FilePolicy *policy){
+ }
+ static int r405_vfs_open405(sqlite3_vfs *v,const char *path,sqlite3_file *file,int flags,int *out){
+   if(!file)return SQLITE_MISUSE;
++  if(r436_index(path)>=0)return r436_open(v,path,file,flags,out);
+   file->pMethods=NULL;
+   ((R405VfsHandle *)file)->slot=NULL;
+   if(out)*out=0;
+@@ -730,6 +732,7 @@ static int r405_vfs_open405(sqlite3_vfs *v,const char *path,sqlite3_file *file,i
+   return SQLITE_OK;
+ }
+ static int r405_vfs_delete405(sqlite3_vfs *v,const char *path,int sync){
++  if(r436_index(path)>=0)return SQLITE_READONLY;
+   int category=r405_vfs_category405(path);if(category<0)return SQLITE_IOERR_DELETE;
+   if(category==0||category==2)return SQLITE_IOERR_DELETE;
+   /* Deletion can itself leave an unresolved ticket/object. It therefore owns
+@@ -773,6 +776,18 @@ static int r405_vfs_delete405(sqlite3_vfs *v,const char *path,int sync){
+ }
+ static int r405_vfs_access405(sqlite3_vfs *v,const char *path,int flags,int *out){
+   if(!out)return SQLITE_MISUSE;
++  int original=r436_index(path);
++  if(original>=0){
++    *out=0;
++    if(flags!=SQLITE_ACCESS_EXISTS&&flags!=SQLITE_ACCESS_READ&&flags!=SQLITE_ACCESS_READWRITE)
++      return SQLITE_MISUSE;
++    if(!r436_refresh())return SQLITE_AUTH;
++    if(original==3)return r436_grant.journalAbsent==1?SQLITE_OK:SQLITE_AUTH;
++    if(flags!=SQLITE_ACCESS_EXISTS&&flags!=SQLITE_ACCESS_READ&&
++      flags!=SQLITE_ACCESS_READWRITE)return SQLITE_MISUSE;
++    *out=flags!=SQLITE_ACCESS_READWRITE&&r436_grant.source[original].ino!=0;
++    return SQLITE_OK;
++  }
+   *out=0;int category=r405_vfs_category405(path);
+   if(category<0||(flags!=SQLITE_ACCESS_EXISTS&&flags!=SQLITE_ACCESS_READWRITE&&
+     flags!=SQLITE_ACCESS_READ))return SQLITE_CANTOPEN;
+@@ -796,6 +811,10 @@ static int r405_vfs_access405(sqlite3_vfs *v,const char *path,int flags,int *out
+ static int r405_vfs_fullpath405(sqlite3_vfs *v,const char *path,int size,char *out){
+   if(!out||size<1)return SQLITE_CANTOPEN;
+   out[0]=0;
++  if(r436_index(path)>=0){
++    if(strlen(path)>=(size_t)size)return SQLITE_CANTOPEN;
++    memcpy(out,path,strlen(path)+1);return SQLITE_OK;
++  }
+   if(r405_vfs_category405(path)<0||strlen(path)>=(size_t)size)return SQLITE_CANTOPEN;
+   (void)v;memcpy(out,path,strlen(path)+1);return SQLITE_OK;
+ }
+@@ -841,7 +860,10 @@ static inline int r405_vfs_register405(const R405VfsHost *host){
+     r405_vfs_unlock405();return SQLITE_CANTOPEN;
+   }
+   r405_vfs_host=*host;
+-  r405_vfs=(sqlite3_vfs){.iVersion=1,.szOsFile=sizeof(R405VfsHandle),
++  int original=r436_prepare();
++  if(original!=SQLITE_OK){r405_vfs_unlock405();return original;}
++  r405_vfs=(sqlite3_vfs){.iVersion=1,
++    .szOsFile=sizeof(R436File)>sizeof(R405VfsHandle)?sizeof(R436File):sizeof(R405VfsHandle),
+     .mxPathname=R405_VFS_PATH-1,.zName=R405_VFS_NAME,.pAppData=parent,
+     .xOpen=r405_vfs_open405,.xDelete=r405_vfs_delete405,.xAccess=r405_vfs_access405,
+     .xFullPathname=r405_vfs_fullpath405,.xDlOpen=r405_vfs_dlopen405,
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+index 666268c..0ffb9c6 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+@@ -1104,7 +1104,7 @@ int main(int argc,char **argv){
+     unsigned n=packet->fdCount;memcpy(fds,packet->fds,n*sizeof(int));packet->fdCount=0;
+     if(m.type==A27_SOURCE){
+       need(n==1&&m.index<3&&source[m.index]>=0&&!(source_mask&(1U<<m.index)),"source-descriptor");A27Source check;
+-      need(!a27_source(fds[0],root,m.index,&check)&&!memcmp(&check,&state.sources[m.index],sizeof(check)),"transferred-source-match");
++      need(!a27_source(fds[0],root,m.index,&check)&&r431_source_same(&check,&state.sources[m.index]),"transferred-source-match");
+       need(r431_prepare(m.index,fds[0],m.originalFd,&check),"original-source-authenticated-custody");
+       int source_closed431=close(source[m.index])==0;
+       need(r431_complete(m.index,source_closed431),"original-source-previous-pin-close-uncertain");
+@@ -1196,6 +1196,29 @@ int main(int argc,char **argv){
+       }
+     }else if(m.type==A27_SCRATCH){
+       need(0,"legacy-unregistered-scratch-disabled");
++    }else if(m.type==A27_PHASE&&memchr(m.phase,0,sizeof(m.phase))&&!strcmp(m.phase,R436_DISPOSITION)){
++      R436Disposition query={0};memcpy(&query,m.stage,sizeof(query));
++      need(n==0&&m.owner==state.owner&&query.epoch==lifecycle424.epoch&&
++        query.namespaceId==lifecycle424.namespaceId&&query.generation==lifecycle424.generation&&
++        !query.noReferences,"A436_DISPOSITION_IDENTITY");
++      R428Holders holders=r428_local_holders(query.epoch,query.namespaceId,query.generation);
++      query.noReferences=r428_local_retired(&holders)&&terminal_authority424&&
++        terminal_authority424(query.epoch,query.namespaceId,query.generation)==R40_REFS_NONE&&
++        r424_provider_released(&provider40)&&
++        r424_final_allowed(&lifecycle424,&bootstrap403,&engine39,&provider40);
++      reply=m;reply.type=A27_ACK;memset(reply.stage,0,sizeof(reply.stage));
++      memcpy(reply.stage,&query,sizeof(query));
++    }else if(m.type==A27_PHASE&&memchr(m.phase,0,sizeof(m.phase))&&!strcmp(m.phase,R436_INFO)){
++      R436Grant grant;
++      need(!n&&m.owner==state.owner&&r431_original_grant436(&grant),"original-source-namespace-authority");
++      _Static_assert(sizeof(grant)<=sizeof(reply.stage),"source grant frame");
++      reply=m;reply.type=A27_ACK;memset(reply.stage,0,sizeof(reply.stage));
++      memcpy(reply.stage,&grant,sizeof(grant));
++      snprintf(reply.path,sizeof(reply.path),"%s",state.source);
++    }else if(m.type==A27_PHASE&&memchr(m.phase,0,sizeof(m.phase))&&
++      (!strcmp(m.phase,R436_BOUND)||!strcmp(m.phase,R436_RETIRED))){
++      need(!n&&r431_wrapper_event436(&m),"original-source-wrapper-observation");
++      reply=m;reply.type=A27_ACK;
+     }else if(r434_close_phase(&m)){
+       need(!n&&r431_owner_close_event(&m),"original-source-close-observation");
+       reply=m;reply.type=A27_ACK;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c b/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c
+index 6954d9c..163ba34 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c
+@@ -10,7 +10,15 @@
+ #include "preleaseWave4.node.h"
+ #include "productionInspectionProtocol.node.h"
+ #include "sourceCloseProtocolA434.node.h"
++#include "originalBridgeA436.node.h"
++static R436Grant source_grant436;
++static unsigned source_grant_valid436;
++static R436Disposition source_disposition436;
++static unsigned production_cleanup_complete436;
++static int source_closed_fd436[3]={-1,-1,-1};
+ static napi_status a27_properties(napi_env,napi_value,size_t,const napi_property_descriptor*);
++static napi_value production_source_closed436(napi_env,napi_callback_info);
++static napi_value production_finalize436(napi_env,napi_callback_info);
+ static napi_status a27_exclusive(napi_env,napi_value,bool*);
+ #define napi_define_properties a27_properties
+ #define napi_get_value_bool a27_exclusive
+@@ -110,6 +118,23 @@ static int exchange(A27Message *message,const int *fds,unsigned count){
+   }
+   if(interruptions)dprintf(2,"{\"event\":\"native-exchange-retried\",\"owner\":%ld,\"messageType\":%u,\"interruptions\":%u,\"absoluteBudgetMs\":15000}\n",
+     (long)getpid(),message->type,interruptions);
++  if(message->type==A27_PHASE&&!strcmp(message->phase,R436_DISPOSITION)){
++    R436Disposition wanted={0},received={0};
++    memcpy(&wanted,message->stage,sizeof(wanted));memcpy(&received,reply.stage,sizeof(received));
++    if(reply.owner!=getpid()||n||received.epoch!=wanted.epoch||
++      received.namespaceId!=wanted.namespaceId||received.generation!=wanted.generation||
++      received.noReferences>1){lost=1;return -1;}
++    source_disposition436=received;
++  }
++  if(message->type==A27_PHASE&&!strcmp(message->phase,R436_INFO)){
++    R436Grant grant;memcpy(&grant,reply.stage,sizeof(grant));
++    if(n||reply.owner!=getpid()||grant.abi!=436||grant.bytes!=sizeof(grant)||
++      grant.epoch!=a27_start(getpid())||!grant.namespaceId||
++      !grant.namespaceGeneration||!grant.reservation||!grant.object||
++      !grant.sourceToken||!memchr(reply.path,0,sizeof(reply.path))||
++      strcmp(reply.path,source_root)){lost=1;return -1;}
++    source_grant436=grant;source_grant_valid436=1;
++  }
+   return 0;
+ }
+ static int phase(const char *name){
+@@ -302,9 +327,20 @@ static napi_value production_preflight_r4(napi_env e,napi_callback_info i){
+   if(exchange(&m,NULL,0))return fail(e,"R4_GUARDIAN_PREFLIGHT_REFUSED_LEASE_RETAINED");
+   napi_value value;napi_get_undefined(e,&value);return value;
+ }
++static napi_value production_scratch_r4(napi_env e,napi_callback_info i){
++  if(!production_verify_r4(e,i))return NULL;
++  production_cleanup_complete436=0;
++  return scratch_create30(e,i); /* SAME issuer, admission and journal paths */
++}
++static napi_value production_cleanup_r4(napi_env e,napi_callback_info i){
++  if(!production_verify_r4(e,i))return NULL;
++  napi_value result=scratch_clean30(e,i);
++  if(result)production_cleanup_complete436=1;
++  return result; /* never lease/provider release from local cleanup */
++}
+ static napi_status a27_properties(napi_env e,napi_value exports,size_t n,const napi_property_descriptor *in){
+   if(n>8)return napi_invalid_arg;
+-  napi_property_descriptor p[14];memcpy(p,in,n*sizeof(*p));
++  napi_property_descriptor p[18];memcpy(p,in,n*sizeof(*p));
+   for(size_t k=0;k<n;k++){
+     if(!strcmp(p[k].utf8name,"acquire"))p[k].method=guarded_acquire;
+     if(!strcmp(p[k].utf8name,"verify"))p[k].method=guarded_verify;
+@@ -317,6 +353,10 @@ static napi_status a27_properties(napi_env e,napi_value exports,size_t n,const n
+   p[n++]=(napi_property_descriptor){.utf8name="productionVerifyR4",.method=production_verify_r4};
+   p[n++]=(napi_property_descriptor){.utf8name="productionRootR4",.method=production_root_r4};
+   p[n++]=(napi_property_descriptor){.utf8name="productionPreflightR4",.method=production_preflight_r4};
++  p[n++]=(napi_property_descriptor){.utf8name="productionScratchR4",.method=production_scratch_r4};
++  p[n++]=(napi_property_descriptor){.utf8name="productionCleanupR4",.method=production_cleanup_r4};
++  p[n++]=(napi_property_descriptor){.utf8name="productionLocalSourceClosedR4",.method=production_source_closed436};
++  p[n++]=(napi_property_descriptor){.utf8name="productionFinalizeR4",.method=production_finalize436};
+   return napi_define_properties(e,exports,n,p);
+ }
+ static struct {dev_t dev;ino_t ino;R403Operation operation;} copy_objects35[4];
+@@ -364,6 +404,13 @@ static void opened(int fd,const char *path,int flags){
+  * copier path. Direct syscalls and other actors still require the tracer/VFS
+  * authority; this interposer is not advertised as their accounting boundary. */
+ static int create_preflight40(const char *path,int flags){
++  if(active&&path&&(flags&(O_CREAT|O_TRUNC|O_RDWR|O_WRONLY))){
++    for(unsigned i=0;i<3;i++){
++      char original[8192];
++      snprintf(original,sizeof(original),"%s/%s",source_root,a27_names[i]);
++      if(!strcmp(path,original)){errno=EACCES;return -1;}
++    }
++  }
+   if(inside||!active)return -2;
+   if(!(flags&(O_CREAT|O_TRUNC))&&((flags&O_TMPFILE)!=O_TMPFILE))return -2;
+   if(lost||syscall(SYS_gettid)!=getpid()||(flags&O_TRUNC)||((flags&O_TMPFILE)==O_TMPFILE)){
+@@ -433,7 +480,7 @@ int close(int fd){
+  int failed=exchange(&m,NULL,0);inside=prior;
+  if(failed){lost=1;source_owner_close434[index]=3;errno=EIO;return -1;}
+  source_owner_close434[index]=result==0?2:3;
+- if(result==0)source_owner_fd434[index]=-1;
++ if(result==0){source_closed_fd436[index]=fd;source_owner_fd434[index]=-1;}
+  errno=savedError;return result;
+ }
+ /* Unsupported actual mutation APIs are refused BEFORE their libc/syscall
+@@ -678,3 +725,4 @@ ssize_t splice(int in,off64_t *at,int out,off64_t *to,size_t n,unsigned flags){
+   ssize_t(*real)(int,off64_t*,int,off64_t*,size_t,unsigned)=dlsym(RTLD_NEXT,"splice");
+   if(!real){errno=ENOSYS;return -1;}return real(in,at,out,to,n,flags);
+ }
++#include "originalOwnerBridgeA436.node.h"
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/originalSourceCustodyA431.node.h b/artifacts/rahal/lib/rawEvidence/persistence/originalSourceCustodyA431.node.h
+index 7239bd1..86cfe64 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/originalSourceCustodyA431.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/originalSourceCustodyA431.node.h
+@@ -5,6 +5,7 @@
+ #ifndef RAHAL_ORIGINAL_SOURCE_CUSTODY431
+ #define RAHAL_ORIGINAL_SOURCE_CUSTODY431
+ #include "sourceCloseProtocolA434.node.h"
++#include "originalBridgeA436.node.h"
+ enum {R431_EMPTY,R431_TRANSFERRING,R431_PINNED,R431_UNCERTAIN,R431_LOCAL_CLOSED};
+ typedef struct {
+  unsigned phase,index,ownerWrapperUnknown;
+@@ -12,6 +13,8 @@ typedef struct {
+  uint32_t diagnosticOwnerFd;
+  unsigned ownerFdState; /* 0 outstanding, 1 closing, 2 observed close, 3 uncertain */
+  uint64_t ownerCloseSerial;
++ uint64_t wrapperSerial;
++ unsigned wrapperState;
+  uint64_t epoch,namespaceId,namespaceGeneration,reservation,ownerStart;
+  pid_t owner;
+  A27Source identity;
+@@ -108,4 +111,52 @@ static int r431_owner_close_event(const A27Message *m){
+   * mapping, duplicate or inherited actor released its obligations. */
+  return 1;
+ }
++static int r431_original_grant436(R436Grant *out){
++ if(!out||!sealed_baseline||!intact()||!engine_root_held39()||
++  !r403_metadata_valid(&bootstrap403)||!r403_provider_valid(&bootstrap403)||
++  source_controls423.issuer!=&engine39||source_controls423.root!=root||
++  !source_controls423.initialized||source_controls423.namespaceEpoch!=state.ownerStart||
++  !source_controls423.namespaceId||!source_controls423.namespaceGeneration)return 0;
++ struct stat journal;
++ if(!fstatat(root,"catalog.sqlite-journal",&journal,AT_SYMLINK_NOFOLLOW)||errno!=ENOENT)return 0;
++ const R40LocalObject *baseline=&source_controls423.objects[R40_LOCAL_SLOTS-2];
++ R422MetadataSlot *slot=r422_dynamic_slot(&engine39,baseline->reservation);
++ if(baseline->fd!=baseline_fd||!baseline->sourceToken||!slot||
++  slot->state!=R422_META_SETTLED||slot->accepted.context!=&source_controls423||
++  slot->accepted.index!=R40_LOCAL_SLOTS-2||
++  slot->accepted.reservation!=baseline->reservation||
++  slot->accepted.object!=baseline->generation||!slot->accepted.serial||
++  slot->accepted.phase!=R402_SYNC_COMMITTED||!slot->accepted.sequence||
++  !slot->accepted.referenceSequence||!r40_hash(slot->accepted.baseHash)||
++  !r40_hash(slot->accepted.referenceHash))return 0;
++ R436Grant grant={.abi=436,.bytes=sizeof(grant),.epoch=state.ownerStart,
++  .namespaceId=source_controls423.namespaceId,
++  .namespaceGeneration=source_controls423.namespaceGeneration,
++  .reservation=root_reservation39,.object=sealed_baseline->sources[0].ino,.sourceToken=baseline->sourceToken,
++  .journalAbsent=1};
++ _Static_assert(sizeof(R436Identity)==sizeof(A27Source),"source identity native ABI");
++ memcpy(grant.source,sealed_baseline->sources,sizeof(grant.source));
++ for(unsigned i=0;i<32;i++){
++  unsigned n=0;
++  if(sscanf(slot->accepted.baseHash+2*i,"%2x",&n)!=1)return 0;
++  grant.checkpoint[i]=(unsigned char)n;
++ }
++ *out=grant;return 1;
++}
++static int r431_wrapper_event436(const A27Message *m){
++ if(!m||!memchr(m->phase,0,sizeof(m->phase))||m->index>=3||m->owner!=state.owner||!m->offset34||
++  m->rootDev!=state.rootDev||m->rootIno!=state.rootIno)return 0;
++ R431OriginalCustody *s=&original_custody431[m->index];
++ if(s->phase!=R431_PINNED||s->owner!=state.owner||s->ownerStart!=state.ownerStart||
++  s->reservation!=root_reservation39||s->diagnosticOwnerFd!=m->originalFd)return 0;
++ if(!strcmp(m->phase,R436_BOUND)){
++  if(s->wrapperState||s->wrapperSerial||s->ownerFdState||m->bytes34!=1)return 0;
++  s->wrapperSerial=m->offset34;s->wrapperState=1;return 1;
++ }
++ if(strcmp(m->phase,R436_RETIRED)||s->wrapperState!=1||
++  s->wrapperSerial!=m->offset34||m->bytes34>1)return 0;
++ s->wrapperState=m->bytes34&&s->ownerFdState==2?2:3;
++ if(s->wrapperState==2)s->ownerWrapperUnknown=0;
++ return 1; /* local observation only: other holders still gate global release */
++}
+ #endif
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/pinnedImageA415.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/pinnedImageA415.node.ts
+index 51c5e61..9966f76 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/pinnedImageA415.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/pinnedImageA415.node.ts
+@@ -128,12 +128,17 @@ export function inheritedProductionLease415():Readonly<{
+   productionVerifyR4(handle:unknown):void;
+   productionRootR4(handle:unknown):string;
+   productionPreflightR4(handle:unknown):void;
++  productionScratchR4(handle:unknown):unknown;
++  productionCleanupR4(handle:unknown):unknown;
++  productionLocalSourceClosedR4(handle:unknown):void;
++  productionFinalizeR4(handle:unknown):void;
+ }>{
+   if(!inheritedLease415||inheritedLease415.state!=='ready')
+     throw new Error('R4_INHERITED_PRODUCTION_LEASE_IMAGE_REQUIRED');
+   verifyPin415(inheritedLease415.image);
+   const api=inheritedLease415.module.exports as Record<string,unknown>;
+-  for(const name of ['productionAcquireR4','productionVerifyR4','productionRootR4','productionPreflightR4']){
++  for(const name of ['productionAcquireR4','productionVerifyR4','productionRootR4','productionPreflightR4',
++    'productionScratchR4','productionCleanupR4','productionLocalSourceClosedR4','productionFinalizeR4']){
+     const descriptor=Object.getOwnPropertyDescriptor(api,name);
+     if(!descriptor||typeof descriptor.value!=='function'||descriptor.writable||descriptor.configurable)
+       throw new Error('R4_PINNED_PRODUCTION_LEASE_API_REQUIRED');
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
+index 59faad8..a83e838 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
+@@ -79,6 +79,38 @@ export function prepareGuardianRegistration413():void{
+   insist(installedNative29&&guardianExtension413,'A413_NATIVE_RUNTIME_NOT_BOUND');
+   registerGuardianAnchor413(guardianExtension413.path,guardianExtension413.digest);
+ }
++/** Private source owner. No database/statement, arbitrary SQL or numeric
++ * source capability escapes. MAIN selection is authenticated by the native
++ * original role of the SAME registered VFS, never by the URI alone. */
++export function inspectOriginalMain436(path:string,memoryBudget:number){
++  requireWholeInspectionMaterialization29(memoryBudget);
++  insist(installedNative29&&guardianExtension413,'A436_PINNED_RUNTIME_NOT_INSTALLED');
++  // sqlite.node.ts itself uses this connection boundary. Import its catalog
++  // consumer only after module initialization and preventive admission, not
++  // through a schema -> connection -> observation -> schema startup cycle.
++  return import('./catalogAcquireA28.node.ts').then(({acquirePrivateRowBody28})=>{
++  requireWholeInspectionMaterialization29(memoryBudget);
++  prepareGuardianRegistration413();
++  const extension=guardianExtension413!;
++  const image=pinImage415('/proc/self/fd/22',extension.digest);
++  const api=sqlite as unknown as {DatabaseSync:new(p:string,o:object)=>{
++    exec(s:string):void;prepare(s:string):Statement;loadExtension(p:string,e:string):void;
++    enableLoadExtension(v:boolean):void;close():void;
++  }};
++  const db=new api.DatabaseSync(guardianSqliteUri413(path,'ro'),{
++    readOnly:true,allowExtension:true,defensive:true,enableDoubleQuotedStringLiterals:false,
++    limits:{attach:0,column:64,exprDepth:32,sqlLength:16384,vdbeOp:4096},
++  });
++  // A partial load/open may own native wrappers. Each cleanup is attempted
++  // once and retains the original error; no lease/provider release is inferred.
++  return withInspectionCleanup(()=>{
++    db.exec('PRAGMA trusted_schema=OFF;PRAGMA temp_store=MEMORY;PRAGMA cache_size=-32;PRAGMA mmap_size=0');
++    db.loadExtension(image.loaderPath,'sqlite3_catalogreader28_init');
++    verifyPin415(image);db.enableLoadExtension(false);db.exec('BEGIN');
++    return withInspectionCleanup(()=>acquirePrivateRowBody28(db),()=>db.exec('ROLLBACK'));
++  },()=>withInspectionCleanup(()=>db.enableLoadExtension(false),()=>db.close()));
++  });
++}
+ /** Internal only. Store invokes this only after its unchanged before-open gate.
+  * All application opening remains refused. No public fixture opener bypasses it. */
+ export function openStoreConnection29(path:string):PrivateConnection29{
+@@ -201,7 +233,7 @@ function throwBeforeOpening29():void{
+ /** Actual inspection-only factory entry, separate from the still-refused
+  * writable Store factory. Lazy loading leaves fixture imports unchanged.
+  * It cannot accept a FixtureBinding, native host or fabricated lease. */
+-export async function prepareProductionStoreInspection29(root:string,waitMs:number,memoryBudget:number):Promise<never>{
++export async function prepareProductionStoreInspection29(root:string,waitMs:number,memoryBudget:number){
+   // Deterministic canonical refusal precedes even loading the session entry.
+   requireWholeInspectionMaterialization29(memoryBudget);
+   const {beginProductionInspectionSession,prepareProductionInspection}=
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/productionBackupA426.node.h b/artifacts/rahal/lib/rawEvidence/persistence/productionBackupA426.node.h
+index 47ad129..e4a127c 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/productionBackupA426.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/productionBackupA426.node.h
+@@ -81,26 +81,54 @@ static int r426_idle426(const R426Backup *s){
+   !s->destinationCloseUnknown&&!s->statementUncertain;
+ }
+ static int r426_terminal426(const R426Backup *s){
+- /* Native Guardian all-holder terminal acknowledgement is not yet supplied.
+-  * Local SQLite/FD closure is deliberately insufficient, including success. */
+- (void)s;return 0;
++ /* The native service checks the EXISTING all-holder authority, provider
++  * release and canonical destruction. Missing evidence stays UNKNOWN. */
++ return s&&!s->sourceBorrowed&&!s->sourceCloseUnknown&&!s->source&&
++  !s->destination&&!s->backup&&!s->statement&&!s->destinationCloseUnknown&&
++  !s->statementUncertain&&r436_bridge&&r436_bridge->terminal&&
++  r436_bridge->terminal(s->scratch.epoch,s->scratch.namespaceId,
++    s->scratch.namespaceGeneration)==1;
+ }
+-/* No caller callback, environment flag, SQL value or fabricated capability.
+- * The actual A413 supplier currently authenticates only its single Scratch
+- * namespace. It cannot issue the independent original role or whole-engine
+- * admission. Refuse BEFORE open/profile/prepare/backup allocation. This is the
+- * precise outstanding native supplier capability, not a second local issuer. */
++/* Original authority originates in Guardian's baseline/custody reply and the
++ * actual unix-VFS open handoff. Destination authority is the existing A413
++ * host, then its actual acquired file slot. No pathname/test descriptor is an
++ * issuer. Before destination opening only its NAMESPACE is populated. */
+ static int r426_native_binding426(sqlite3 *source,R426Authority *original,
+  R426Authority *scratch){
+- (void)original;(void)scratch;
+- if(!source||!r413_registered||!r405_vfs_ready405()||
++ if(!source||!original||!scratch||!r413_registered||!r405_vfs_ready405()||
+   r413_binding.engine!=sqlite3_api||sqlite3_db_readonly(source,"main")!=1||
+   sqlite3_get_autocommit(source)||!catalog_limits38_profile(source,0,0))
+   return SQLITE_AUTH;
+- /* Source and Scratch cannot both be relabeled from r413_binding.host.
+-  * Missing authenticated original MAIN/WAL/SHM + accepted checkpoint, native
+-  * per-effect memory admission and terminal/recovery service remain refused. */
+- return SQLITE_AUTH;
++ if(backup426.phase>=R426_OPEN&&(!sqlite3_api->txn_state||
++   sqlite3_txn_state(source,"main")!=SQLITE_TXN_READ))return SQLITE_AUTH;
++ R436Grant grant={0};
++ if(!r436_association(source,&grant)||grant.epoch!=r413_binding.host.epoch||
++  grant.namespaceId==r413_binding.host.namespaceId)return SQLITE_AUTH;
++ *original=(R426Authority){.role=R426_ORIGINAL,.epoch=grant.epoch,
++  .namespaceId=grant.namespaceId,.namespaceGeneration=grant.namespaceGeneration,
++  .generation=grant.namespaceGeneration,.reservation=grant.reservation,
++  .object=grant.object,.sourceToken=grant.sourceToken,.engine=sqlite3_api};
++ memcpy(original->checkpoint,grant.checkpoint,32);
++ for(unsigned i=0;i<3;i++){
++  const R436Identity *s=&grant.source[i];
++  original->topology[i]=(R426Part){.device=s->dev,.inode=s->ino,.mount=s->mount,
++    .bytes=s->size,.present=s->ino!=0,.known=1};
++ }
++ *scratch=(R426Authority){.role=R426_SCRATCH,.epoch=r413_binding.host.epoch,
++  .namespaceId=r413_binding.host.namespaceId,
++  .namespaceGeneration=r413_binding.host.namespaceGeneration,.engine=sqlite3_api};
++ if(!backup426.destination)return SQLITE_OK; /* not an issued file capability */
++ sqlite3_file *file=NULL;
++ if(sqlite3_file_control(backup426.destination,"main",SQLITE_FCNTL_FILE_POINTER,&file)!=SQLITE_OK||
++  !file||(file->pMethods!=&r405_vfs_methods&&file->pMethods!=&r409_vfs_methods1&&
++    file->pMethods!=&r409_vfs_methods2))return SQLITE_AUTH;
++ R405VfsFile *slot=((R405VfsHandle *)file)->slot;int owned=0;
++ for(unsigned i=0;i<R405_VFS_FILES;i++)if(slot==&r405_vfs_files[i]&&r405_vfs_slot_used[i])owned=1;
++ if(!owned||slot->failed||slot->unsettled||!slot->objectLive||slot->category||
++  !slot->connection||!slot->reservation.value||!slot->generation||!slot->token)return SQLITE_AUTH;
++ scratch->reservation=slot->reservation.value;scratch->generation=slot->generation;
++ scratch->sourceToken=slot->token;scratch->object=slot->connection;
++ return SQLITE_OK;
+ }
+ static int r426_finalize426(R426Backup *s){
+  if(!s->statement)return SQLITE_OK;
+@@ -212,7 +240,7 @@ static int r426_target_file426(R426Backup *s){
+   if(slot==&r405_vfs_files[i]&&r405_vfs_slot_used[i])owned=1;
+  if(!owned)return 0;
+  return !slot->failed&&!slot->unsettled&&slot->objectLive&&
+-  slot->category==0&&slot->connection&&slot->reservation.value==s->scratch.reservation&&
++  slot->category==0&&slot->connection==s->scratch.object&&slot->reservation.value==s->scratch.reservation&&
+   slot->generation==s->scratch.generation&&slot->token==s->scratch.sourceToken&&
+   r413_binding.host.epoch==s->scratch.epoch&&
+   r413_binding.host.namespaceId==s->scratch.namespaceId&&
+@@ -234,12 +262,20 @@ static int r426_retire426(R426Backup *s){
+    if(rc==SQLITE_OK)rc=s->closeResult;
+   }
+  }
+- s->sourceCloseUnknown=s->sourceBorrowed;
++ if(s->sourceBorrowed)s->sourceCloseUnknown=1;
+  if(s->sourceBorrowed||s->destinationCloseUnknown||s->statementUncertain||
+   s->primary||!r426_terminal426(s))s->phase=R426_RETAINED;
+  else s->phase=R426_CLOSED_LOCAL;
+  return s->primary?s->primary:rc;
+ }
++static void r426_source_retired436(void *context,int known){
++ R426Backup *s=context;
++ if(s!=&backup426||!s->sourceBorrowed)return;
++ /* Do not dereference the borrowed sqlite3* after real wrapper retirement.
++  * Unknown fd/wrapper effects remain retained, including a close error. */
++ s->source=NULL;s->sourceBorrowed=0;s->sourceCloseUnknown=known!=1;
++ (void)r426_retire426(s);
++}
+ static int r426_backup426(sqlite3 *source){
+  R426Backup *s=&backup426;
+  if(!r426_idle426(s))return SQLITE_BUSY;
+@@ -247,10 +283,26 @@ static int r426_backup426(sqlite3 *source){
+  R426Authority original={0},scratch={0};
+  int rc=r426_native_binding426(source,&original,&scratch);
+  if(rc!=SQLITE_OK)return rc;
+- if(!r426_pair426(&original,&scratch,sqlite3_api))return SQLITE_AUTH;
++ if(original.role!=R426_ORIGINAL||scratch.role!=R426_SCRATCH||
++  !original.topology[0].present||!r426_nonzero426(original.checkpoint,32)||
++  !original.namespaceId||!scratch.namespaceId||original.namespaceId==scratch.namespaceId||
++  original.epoch!=scratch.epoch||original.engine!=sqlite3_api||scratch.engine!=sqlite3_api)
++  return SQLITE_AUTH;
+  s->original=original;s->scratch=scratch;s->source=source;
+  s->sourceBorrowed=1;s->phase=R426_BOUND;
++ if(!r436_track_close(source,r426_source_retired436,s)){
++  r426_quarantine426(s,SQLITE_AUTH);return SQLITE_AUTH;
++ }
+  rc=r426_profile426(s,source,0,1);if(rc!=SQLITE_OK)goto failed;
++ /* BEGIN alone is deferred: it does not pin a pager/WAL read snapshot.
++  * Use the existing bounded scalar owner to establish the real read
++  * transaction BEFORE destination effects and before Backup's first step. */
++ rc=r426_scalar426(s,source,
++  "SELECT EXISTS(SELECT rootpage FROM main.sqlite_schema LIMIT 1)",1);
++ if(rc!=SQLITE_OK)goto failed;
++ if(!sqlite3_api->txn_state||sqlite3_txn_state(source,"main")!=SQLITE_TXN_READ){
++  rc=SQLITE_AUTH;goto failed;
++ }
+  char path[R405_VFS_PATH];
+  int n=snprintf(path,sizeof(path),"%s/catalog.sqlite",r413_binding.host.root);
+  if(n<=0||n>=(int)sizeof(path)){rc=SQLITE_CANTOPEN;goto failed;}
+@@ -262,6 +314,14 @@ static int r426_backup426(sqlite3 *source){
+   SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE|SQLITE_OPEN_NOMUTEX,r405_vfs.zName);
+  if(rc!=SQLITE_OK||!s->destination){if(rc==SQLITE_OK)rc=SQLITE_CANTOPEN;goto failed;}
+  s->phase=R426_OPEN;
++ R426Authority openedSource={0},openedTarget={0};
++ rc=r426_native_binding426(source,&openedSource,&openedTarget);
++ if(rc!=SQLITE_OK||!r426_source_same426(&s->original,&openedSource)||
++  !r426_pair426(&openedSource,&openedTarget,sqlite3_api)){
++  if(rc==SQLITE_OK)rc=SQLITE_AUTH;
++  goto failed;
++ }
++ s->scratch=openedTarget;scratch=openedTarget;
+  if(!r426_target_file426(s)){rc=SQLITE_AUTH;goto failed;}
+  rc=r426_profile426(s,s->destination,1,0);if(rc!=SQLITE_OK)goto failed;
+  s->backup=sqlite3_backup_init(s->destination,"main",source,"main");
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/productionInspectionSession.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/productionInspectionSession.node.ts
+index 061a576..3937cee 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/productionInspectionSession.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/productionInspectionSession.node.ts
+@@ -1,16 +1,19 @@
+ /**
+- * Inspection-only Owner boundary. No FixtureBinding, SQLite opener, caller
+- * authority callback or release API. The SAME native retained lock is issued
++ * Inspection-only Owner boundary. No FixtureBinding, raw connection, caller
++ * authority callback or release API escapes. The SAME native lock is issued
+  * only after the existing private Supervisor/Guardian prelease + HELLO/ACK.
+  */
+ import {inheritedProductionLease415} from './pinnedImageA415.node.ts';
+ import {requireWholeInspectionMaterialization29} from './inspectionAdmissionA29.node.ts';
+ import {insist} from './model.ts';
++import {inspectOriginalMain436} from './privateConnectionA29.node.ts';
++import {join} from 'node:path';
++import {withInspectionCleanup} from './inspectionCleanup.node.ts';
+ 
+ export type ProductionInspectionSession = Readonly<{kind:'R4_PRODUCTION_INSPECTION_SESSION'}>;
+ type State = {
+   native:ReturnType<typeof inheritedProductionLease415>;handle:unknown;root:string;
+-  phase:'ACQUIRING'|'LEASE_HELD'|'PREFLIGHT_RUNNING'|'GUARDIAN_CONTROL_CHECKED'|'RETAINED_UNCERTAIN';
++  phase:'ACQUIRING'|'LEASE_HELD'|'PREFLIGHT_RUNNING'|'GUARDIAN_CONTROL_CHECKED'|'SOURCE_INSPECTING'|'SOURCE_CLOSED_LOCAL'|'FINAL_REQUESTED'|'CLOSED_AUTHENTICATED'|'RETAINED_UNCERTAIN';
+ };
+ const sessions=new WeakMap<ProductionInspectionSession,State>();
+ // A dropped JS token, failed acquire, callback return or local close must not
+@@ -51,9 +54,14 @@ export function beginProductionInspectionSession(root:string,waitMs:number,memor
+ }
+ export function productionInspectionState(token:ProductionInspectionSession){
+   const state=stateFor(token);
+-  return Object.freeze({phase:state.phase,leaseDisposition:'RETAINED' as const,
+-    ownerSourceOpened:false as const,physicalCatalogInspected:false as const,
+-    scratchCreated:false as const,sqliteOpened:false as const,
++  const locallyClosed=state.phase==='SOURCE_CLOSED_LOCAL'||state.phase==='CLOSED_AUTHENTICATED';
++  return Object.freeze({phase:state.phase,
++    leaseDisposition:state.phase==='CLOSED_AUTHENTICATED'?'CLOSED_AFTER_GUARDIAN_FINAL_ACK':'RETAINED',
++    ownerSourceOpened:locallyClosed?true:
++      state.phase==='SOURCE_INSPECTING'||state.phase==='RETAINED_UNCERTAIN'?null:false,
++    physicalCatalogInspected:locallyClosed,
++    scratchCreated:locallyClosed?true:null,
++    sqliteOpened:locallyClosed?true:null,
+     applicationAdmission:'CLOSED' as const,capacityStatus:'NOT_RESERVED' as const,
+     accountingComplete:false as const,inspectionComplete:false as const});
+ }
+@@ -62,7 +70,7 @@ export function productionInspectionState(token:ProductionInspectionSession){
+  * even if future canonical evidence permits the early check. No source open,
+  * Backup or Scratch open is reachable while whole
+  * engine memory, close-effects and runtime authority remain unproved. */
+-export function prepareProductionInspection(token:ProductionInspectionSession,memoryBudget:number):never{
++export function prepareProductionInspection(token:ProductionInspectionSession,memoryBudget:number){
+   const state=stateFor(token);
+   insist(state.phase==='LEASE_HELD','R4_INSPECTION_RETRY_REQUIRES_RECOVERY');
+   // Consume the transition before calling native verification/transport.
+@@ -70,10 +78,35 @@ export function prepareProductionInspection(token:ProductionInspectionSession,me
+   state.phase='PREFLIGHT_RUNNING';
+   try{
+     current(state);
+-    state.native.productionPreflightR4(state.handle);
+-    state.phase='GUARDIAN_CONTROL_CHECKED';
+     // Existing canonical policy, not a caller's complete/ready/reserved flag.
+     requireWholeInspectionMaterialization29(memoryBudget);
++    // Arm cleanup before creation: loss after a successful native effect must
++    // still enter the real Guardian cleanup path, never drop the lease.
++    const work=async()=>{
++      state.native.productionScratchR4(state.handle);
++      state.native.productionPreflightR4(state.handle);
++      state.phase='GUARDIAN_CONTROL_CHECKED';
++      state.phase='SOURCE_INSPECTING';
++      const result=await inspectOriginalMain436(join(state.root,'catalog.sqlite'),memoryBudget);
++      // sqlite3_close can discard an xClose error. Require the real correlated
++      // native wrapper/fd observations, not just a successful JS close().
++      state.native.productionLocalSourceClosedR4(state.handle);
++      state.phase='SOURCE_CLOSED_LOCAL';
++      return result;
++    };
++    const cleanup=()=>state.native.productionCleanupR4(state.handle);
++    return work().then(
++      result=>withInspectionCleanup(()=>result,cleanup),
++      error=>withInspectionCleanup(()=>{throw error;},cleanup),
++    ).then(result=>{
++      state.phase='FINAL_REQUESTED';
++      state.native.productionFinalizeR4(state.handle);
++      state.phase='CLOSED_AUTHENTICATED';
++      return result; // inspection only, NEVER U2 or application acceptance
++    }).catch(error=>{
++      state.phase='RETAINED_UNCERTAIN';
++      throw new AggregateError([error],'R4_INSPECTION_REFUSED_LEASE_RETAINED');
++    });
+   }catch(error){
+     state.phase='RETAINED_UNCERTAIN';
+     // A fixture A22Refusal.safeToCleanup must never escape as permission to
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts
+index 7924b58..564e0b0 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts
+@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
+ import {freezeData} from '../serialization.ts';
+ 
+ export const RUNTIME_ALLOCATION_BINDINGS=Object.freeze({
+-  'productionBackupA426.node.h':'94e30fda050b817985cfc1012d5207f0a5aee4aa98c685772012a48433512ebc',
++  'productionBackupA426.node.h':'93c8b8743694143afad8a71ea2698e3e3ae8ef7b3951a196177d031b884ef98c',
+   'runtimeClosureA28.node.ts':'178f6476644bff99d207f45ee732e142262dab58010572c6dfe6716312bb6d23',
+   'mappingEvidenceA33.node.ts':'97fbea8900c5606825dc9b3f440b739d0dd4fc6c9842a55040cb630a11baedf9',
+   'causalTransportA39.node.ts':'918bca9f26bf6d53f3c5146c3071a7d7f6728334eb48c4bdc993356efaf9dc85',
+@@ -25,8 +25,8 @@ export const RUNTIME_ALLOCATION_BINDINGS=Object.freeze({
+   'localPoolA405.node.h':'b1b7b51b42a5f345e202081bc214a39c4736b7ff5d09f0664c4824cf2c50403e',
+   'metadataLifecycleWave2.node.h':'00c9df96bb42bfe04d5947c4f28abd77933039aa96b71057886f9316642000c9',
+   'localStorageA40.node.h':'c28893c816b210fbfbc8a697074250396127c979d096184ddc6c6e224a90f380',
+-  'privateConnectionA29.node.ts':'7c0a91c733f6b6dd65b4ea180e83b8569cbfbbbd18c4d6cc7cd315fa83dcea9e',
+-  'pinnedImageA415.node.ts':'49af46fef6fd15335869b1befc2efe4b9e90fb6385d0014d9d261885bf60535d',
++  'privateConnectionA29.node.ts':'440b08d9f463b8a1a542b5a60577804a14c6c4c689b2129b195ba584faf339c5',
++  'pinnedImageA415.node.ts':'ad1eb2dfea2e872d794d5114d3e942768e9eeefd5ea3747fe940868bee5455d6',
+ } as const);
+ type File=keyof typeof RUNTIME_ALLOCATION_BINDINGS;
+ export type RuntimeAllocationSources=Readonly<Record<File,string>>;

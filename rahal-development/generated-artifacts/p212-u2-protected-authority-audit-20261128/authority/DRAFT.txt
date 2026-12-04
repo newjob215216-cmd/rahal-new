@@ -1,0 +1,491 @@
+# RAHAL P2.12 U2
+## Owner Decision Record
+### Terminal Settlement, Recovery Authority and U2 Closeout
+
+Version: 1.0
+
+Status: PROPOSED — AWAITING OWNER REVIEW
+
+This document proposes the missing Owner decisions identified during the Wave 4 infrastructure review.
+
+It supplements the existing Owner Decision Register and does not replace P2.12 LOCKSTEP.
+
+No implementation of new persisted semantics is authorized until the Owner approves the applicable decisions and issues a bounded implementation directive.
+
+U1 remains unchanged.
+
+U2 remains OPEN.
+
+U3 and U4 remain NOT ACTIVATED.
+
+---
+
+## Decision 1 — Durable Terminal Settlement Representation
+
+### Problem
+
+The existing frozen A403, A402 and A418 persisted formats do not define an accepted durable transaction for recording authenticated provider release and final terminal settlement.
+
+The existing RESERVED predicates must not be bypassed.
+
+The existing fields and enum values must not receive new meanings through implicit reuse.
+
+### Options
+
+A. Introduce a separately versioned, append-only Terminal Settlement Evidence Journal.
+
+B. Explicitly version and extend the existing persisted formats through a separately approved migration and compatibility protocol.
+
+C. Reuse existing fields or enum values without changing their persisted layout size.
+
+### Recommended decision
+
+APPROVE OPTION A.
+
+Introduce a separately versioned Terminal Settlement Evidence Journal, initially designated TSEJ v1.
+
+Requirements:
+
+1. A403 v2, A402 v2 and A418 v4 retain their existing layouts and meanings.
+2. TSEJ v1 records terminal evidence and lifecycle transitions only.
+3. TSEJ does not create reservations, issue capacity or maintain a second resource-capacity ledger.
+4. R39 remains the only canonical resource accounting authority.
+5. Every physical TSEJ allocation must receive valid pre-effect admission through the existing canonical resource architecture.
+6. The terminal journal must reside in a separately protected control location that remains available after the managed resource reservation is released.
+7. The terminal journal must have its own exact identity, integrity, durability and recovery rules.
+8. Its storage cost and dimensions must be established before its first physical effect.
+
+No TSEJ source implementation or persisted file creation is authorized by this design decision alone.
+
+---
+
+## Decision 2 — Provider Release Protocol
+
+### Problem
+
+The local system needs to preserve durable settlement evidence after the provider changes the reservation state from RESERVED to RELEASED.
+
+The provider contract currently does not establish an accepted solution for this transition.
+
+### Recommended decision
+
+REQUIRE A TWO-PHASE PROVIDER RELEASE CONTRACT.
+
+The provider interface must support:
+
+#### Phase A — Prepare Release
+
+The provider receives an idempotent release transaction identifier.
+
+It verifies the exact reservation, workspace, volume and lease.
+
+It returns an authenticated PREPARED receipt.
+
+PREPARED must not mean that capacity has already been released.
+
+The original reservation remains active until the terminal conditions are satisfied.
+
+#### Phase B — Commit Release
+
+After local retirement, accepted journal evidence and independent terminal-reference proof are available, RAHAL requests final release.
+
+The provider returns a signed RELEASED receipt.
+
+The receipt must be retrievable after a process failure using the same idempotent transaction identifier.
+
+Repeated requests must not create duplicate releases or different terminal outcomes.
+
+The provider must provide a post-release evidence retrieval mechanism that remains available after the original resource reservation has been released.
+
+If the actual provider cannot support these requirements, RAHAL must not simulate this contract or weaken its checks.
+
+A different provider may be evaluated under the existing Vendor Independence principle.
+
+---
+
+## Decision 3 — Provider Evidence and Trust Provenance
+
+### Problem
+
+The current volatile release witness does not durably preserve the original signed provider evidence and its trust provenance.
+
+### Recommended decision
+
+REQUIRE IMMUTABLE PROVIDER EVIDENCE RETENTION.
+
+The terminal evidence must preserve:
+
+1. Exact canonical reservation request bytes.
+2. Exact canonical reservation response bytes.
+3. Exact canonical release request bytes.
+4. Exact canonical final release receipt bytes.
+5. Signatures and signing algorithm.
+6. Provider identity and key identifier.
+7. Pinned trust-root fingerprint and version.
+8. Certificate or trust-chain provenance where applicable.
+9. Workspace, volume, lease and reservation identifiers.
+10. Release transaction identifier and idempotency key.
+11. Signed resource dimensions and reservation quantities.
+12. Accepted source, journal and object hashes.
+13. Relevant timestamps, freshness evidence and status transitions.
+
+Never store private signing keys inside RAHAL settlement records.
+
+A local RELEASED flag, pointer, state variable or unsigned receipt is not authenticated provider release proof.
+
+This decision does not claim that B03 currently supplies these artifacts.
+
+---
+
+## Decision 4 — Independent Terminal Reference Authority
+
+### Problem
+
+Local cleanup does not prove that every physical and logical reference has disappeared.
+
+### Recommended decision
+
+REQUIRE AN INDEPENDENT ALL-HOLDER TERMINAL PROOF.
+
+The proof must be produced by an independent authority that does not rely only on the same application cleanup callbacks being evaluated.
+
+It must cover, as applicable:
+
+- File descriptors.
+- Open File Descriptions.
+- Duplicated and transferred descriptors.
+- Memory mappings.
+- Processes and process identities.
+- Workers and subprocesses.
+- SQLite connections and statements.
+- Loader references.
+- Recovery holders.
+- Shared-memory references.
+- File aliases and backing-object references.
+- Any provider-side references relevant to the reservation.
+
+Before the final snapshot:
+
+1. New admissions must be fenced.
+2. New references must be prevented.
+3. Existing operations must be accounted for.
+4. The observer must inspect the current reference graph.
+5. Evidence must bind to the exact object, generation, namespace and accepted journal checkpoint.
+
+PID disappearance, timeout, heartbeat absence, close, unlink, unmap or application acknowledgement alone does not satisfy this decision.
+
+The proof must identify its authority, scope, freshness and exact subject.
+
+No terminal callback may return success without accepted proof.
+
+---
+
+## Decision 5 — Preservation of Pre-Release Evidence
+
+### Problem
+
+Alternating journal writes may overwrite the accepted pre-release evidence needed to prove the original lifecycle.
+
+The provider release evidence also needs durable preservation.
+
+### Recommended decision
+
+REQUIRE IMMUTABLE PRE-RELEASE SNAPSHOTS.
+
+Before provider release:
+
+1. Preserve exact accepted base-journal bytes.
+2. Preserve exact accepted reference-journal bytes.
+3. Preserve their versions, slot identities and sequences.
+4. Preserve their SHA-256 values.
+5. Preserve the exact source and object identity.
+6. Preserve the signed provider reservation evidence.
+7. Bind every canonical R39 reservation and metadata object to those snapshots.
+
+These artifacts must remain independently available until the final terminal settlement commits.
+
+The original accepted pairs must not be overwritten merely to make room for a new final phase.
+
+TSEJ may reference immutable snapshots by hash and identity, or preserve exact copies in its separately admitted control location.
+
+The chosen implementation must prove which representation is used.
+
+---
+
+## Decision 6 — Terminal Settlement State Machine and Crash Recovery
+
+### Recommended decision
+
+APPROVE THE FOLLOWING PROPOSED STATE ORDER.
+
+1. ACTIVE_HELD.
+2. ADMISSION_FENCED.
+3. SUCCESSOR_REFUSAL_COMMITTED.
+4. LOCAL_RETIREMENT_IN_PROGRESS.
+5. LOCAL_RETIREMENT_DURABLE.
+6. PRE_RELEASE_EVIDENCE_COMMITTED.
+7. TERMINAL_REFERENCE_PROOF_ACCEPTED.
+8. PROVIDER_RELEASE_PREPARED.
+9. PROVIDER_RELEASED_RECEIPT_VERIFIED.
+10. FINAL_TERMINAL_RECORD_DURABLE.
+11. CANONICAL_R39_TERMINAL_RECONCILIATION.
+12. ROOT_AND_ISSUER_RETIREMENT.
+13. FINAL_UNLOCKED.
+
+Every state transition must bind to exact identities, generations, namespaces, reservations and accepted evidence.
+
+The implementation must provide an explicit crash and recovery matrix covering:
+
+- Failure before successor barrier creation.
+- Partial barrier file creation.
+- Data-write failure.
+- Parent-directory fsync failure.
+- Failure during marker retirement.
+- Partial base-journal write.
+- Partial reference-journal write.
+- Provider release preparation without final commit.
+- Provider release succeeding before its receipt becomes locally durable.
+- Local terminal intent existing without provider release.
+- Final receipt becoming durable before R39 accounting is reconciled.
+- Process termination during root or lease retirement.
+- Repeated recovery and duplicate requests.
+- Missing or conflicting checkpoints.
+- Loss of one or both Source refusal names.
+
+Uncertain or torn state must remain REFUSED or QUARANTINED.
+
+A provider release without a locally durable receipt must be recoverable through the provider's idempotent transaction lookup.
+
+If that lookup is unavailable, RAHAL must remain quarantined.
+
+The final R39 reconciliation must be durable and idempotent. An in-memory decrement alone is insufficient.
+
+---
+
+## Decision 7 — Successor Refusal Barrier and Source Marker Removal
+
+### Problem
+
+The current Settlement Refusal protects startup after original Marker retirement.
+
+Its retirement must not create a period in which startup incorrectly accepts an unresolved workspace.
+
+### Recommended decision
+
+REQUIRE A CONTINUOUS DURABLE REFUSAL BARRIER.
+
+Before removing an existing refusal marker:
+
+1. Create the accepted successor barrier.
+2. Admit its storage before the first physical effect.
+3. Verify its exact object identity and content.
+4. Verify its namespace, generation and accepted checkpoint.
+5. Verify its canonical R39 reservation.
+6. Read it back independently.
+7. Preserve both old and successor barriers during transition.
+
+At every intermediate failure point, at least one accepted startup refusal barrier must remain.
+
+File existence alone does not prove an accepted settlement record.
+
+The old barrier may be retired only after an independently accepted successor has become durable.
+
+---
+
+## Decision 8 — Fresh Genesis Versus Prior-Run Recovery
+
+### Problem
+
+When both Source marker names are absent, the current system cannot distinguish a legitimate first initialization from a previously initialized workspace whose markers disappeared.
+
+Absence is not proof of successful settlement.
+
+### Recommended decision
+
+REQUIRE AN INDEPENDENT WORKSPACE GENESIS AND LINEAGE ANCHOR.
+
+The anchor must bind:
+
+- Workspace identity.
+- Root and volume identity.
+- Initial Owner epoch.
+- Initial namespace and generation.
+- Initial policy and format version.
+- Accepted first-run authorization.
+- Any prior-run lineage or terminal settlement identity.
+
+The source of this anchor must be independent of the two Source marker paths.
+
+A fresh genesis may be accepted only when the exact authorized genesis evidence exists and proves that no earlier obligations were created.
+
+When that proof does not exist:
+
+`RECOVERY_REQUIRED`
+
+Admission remains closed.
+
+Missing markers must never be interpreted as returned capacity, completed settlement or a clean first installation.
+
+The Owner must explicitly approve the trust source and storage location of this anchor.
+
+---
+
+## Decision 9 — Per-Obligation Infrastructure Retirement
+
+### Problem
+
+The remaining resources cannot be treated as one aggregate cleanup object.
+
+### Recommended decision
+
+REQUIRE A DEPENDENCY-ORDERED RETIREMENT GRAPH.
+
+Every canonical obligation must have its own identity, checkpoint, physical references, admission, retirement evidence and terminal result.
+
+The graph must cover:
+
+- Settlement Refusal.
+- Base Journal 0 and Base Journal 1.
+- Reference Journal 0 and Reference Journal 1.
+- Embedded Registry slices.
+- Scratch namespace and aliases.
+- Source baseline.
+- Original Source marker.
+- Live root arena.
+- Bootstrap metadata slots.
+- Legacy A39 recovery journals.
+- Legacy A402 namespace and cleanup journals.
+- Source lease.
+- Owner and broker handles.
+- Native session and RPC reference records.
+
+The following rules are mandatory:
+
+1. Embedded Registry slices remain part of their existing Base Journal canonical obligations.
+2. Descriptor aliases do not receive invented independent storage reservations.
+3. The root arena is retired only after its dependent obligations and proof records are complete.
+4. The issuer must not destroy itself while it is still needed to establish or reconcile the other obligations.
+5. Every canonical decrement happens exactly once.
+6. A durable terminal event must support crash recovery and idempotent reconciliation.
+7. The final unlock must occur only after every required obligation reaches its accepted terminal state.
+
+R39 remains the only canonical resource ledger.
+
+---
+
+## Decision 10 — WorkerFiles and Other Scope
+
+### Problem
+
+No eligible native production creator and first-effect path has been established for WorkerFiles or Other.
+
+### Recommended decision
+
+KEEP BOTH CATEGORIES DENY-ONLY UNTIL THEIR PRODUCTION PURPOSE IS DEFINED.
+
+Do not invent a Worker actor, output format, cost, allocation plan or transport.
+
+Before either category can be admitted, the Owner must approve or confirm:
+
+- Its intended production purpose.
+- Its permitted artifact types.
+- Its actual production actor.
+- The authority that requests its creation.
+- Its first physical effect.
+- Its resource dimensions and lifecycle.
+
+If no supported producer is intended for the current U2 scope, that must be recorded as an explicit product disposition, with source-level refusal for unsupported creation paths.
+
+This disposition does not automatically prove whole-engine accounting.
+
+---
+
+## Decision 11 — GitHub Actions and Development CI
+
+### Recommended decision
+
+APPROVE GITHUB ACTIONS AS A DEVELOPMENT-ONLY VERIFICATION AND EVIDENCE PLATFORM.
+
+Permitted uses:
+
+- Source manifest verification.
+- Diff integrity.
+- Pure C lifecycle tests.
+- Static production-wiring tests.
+- Strict TypeScript diagnostics.
+- Warnings-as-errors compile-only checks.
+- Existing ordinary Fast and Integration CI.
+- Raw command receipts and SHA-256 evidence.
+- Exact commit, workflow run and artifact binding.
+
+Required restrictions:
+
+1. Actions may not write to source or Git history.
+2. Use least-privilege `contents: read` and required read-only Actions access.
+3. Do not deploy or migrate.
+4. Do not connect to production or development databases.
+5. Do not call B03 or R2.
+6. Do not claim Native Qualification from ordinary hosted runners.
+7. Do not use Node 22 as a substitute for the approved native runtime.
+8. Retain original logs, checksums, run identities and source manifests.
+9. Use a bounded CI run policy with no automatic repair loop.
+10. A publication of a reviewed Development commit requires its own explicit Owner authorization and supported Git operation.
+
+A dedicated U2 Source Verification workflow should be created to execute the current U2 pure/static/compile-only selection.
+
+Its result must be labelled SOURCE VERIFICATION, not NATIVE QUALIFICATION.
+
+---
+
+## Decision 12 — U2 Closure Boundary and Transition to U3
+
+### Problem
+
+Some current infrastructure blockers may overlap with later qualification requirements, while R3/R4/R5 have explicit U2 closure conditions.
+
+We must not expand U2 indefinitely, but we must not move a genuine U2 blocker into U4 merely to close the unit.
+
+### Recommended decision
+
+REQUIRE AN OWNER-APPROVED TRACEABILITY CROSSWALK.
+
+Every current blocker must be mapped to one of:
+
+1. Direct U2 R3/R4/R5 closure requirement.
+2. Additional Owner-approved U2 requirement.
+3. U3 independent enforcement requirement.
+4. U4 Native Qualification requirement.
+5. External provider or platform dependency.
+6. Explicitly deferred work.
+
+No gate may be removed, weakened or moved without an Owner-approved reason and updated LOCKSTEP evidence.
+
+The order remains:
+
+U1 → U2 → U3 → U4.
+
+Full Native Qualification remains the U4 phase described in P2.12 LOCKSTEP.
+
+U2 must still meet every applicable R3/R4/R5 requirement, including targeted runtime and Scratch/WAL checks where they are directly required.
+
+The absence of full U4 Native Qualification must not be used as an artificial reason to prevent U3 after all U2 closure requirements have been proven.
+
+---
+
+## Final Authority
+
+This record authorizes no implicit source changes, schema changes, migrations, deployments, Main updates, Git writes or Native Qualification.
+
+Owner approval of a design decision does not prove implementation, testing, qualification or production acceptance.
+
+Each implementation requires its own bounded execution directive.
+
+Current state remains:
+
+- U2 OPEN.
+- U3 NOT ACTIVATED.
+- U4 NOT ACTIVATED.
+- Application admission CLOSED.
+- Native materialization REFUSED.
+- Capacity NOT_RESERVED.
+- accounting.complete=false.

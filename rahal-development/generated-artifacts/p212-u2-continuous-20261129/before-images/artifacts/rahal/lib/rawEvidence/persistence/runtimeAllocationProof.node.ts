@@ -1,0 +1,259 @@
+/** Semantic source review of the real receipt consumers and qualification
+ * supervisor. Text inputs only: never imports or launches these producers.
+ * Review is NOT allocation approval, inventory closure or physical release. */
+import {createHash} from 'node:crypto';
+import {freezeData} from '../serialization.ts';
+
+export const RUNTIME_ALLOCATION_BINDINGS=Object.freeze({
+  'productionBackupA426.node.h':'a1fbe0c6f930ddb5f27fc0c730848e8bdc5280b9d45a72ac901aa5f625b2afae',
+  'runtimeClosureA28.node.ts':'178f6476644bff99d207f45ee732e142262dab58010572c6dfe6716312bb6d23',
+  'mappingEvidenceA33.node.ts':'97fbea8900c5606825dc9b3f440b739d0dd4fc6c9842a55040cb630a11baedf9',
+  'causalTransportA39.node.ts':'918bca9f26bf6d53f3c5146c3071a7d7f6728334eb48c4bdc993356efaf9dc85',
+  'runtimeEvidenceA40.node.ts':'81527e6612c5e5c87839e72d450a11e754685de01e8b8ce88a9dfac9e15a80df',
+  'inspectionSupervisor.node.ts':'f9be84427daaf8ff0b6aee2792dbad8d3a2f7b2815e5c8eb68985af2d3571c7d',
+  'runtimeReceiptA29.node.ts':'ef05b045f8937afa4f4c7477c7105aff4348954e1c8cc5191d0361d61d5e4a7e',
+  'runtimeReceiptIO.node.ts':'6875157fe78a03b5841dfa566e8314fc68e4432266eeb75ab9373a017c106cf0',
+  'runtimeReceiptCustody.node.ts':'2241c6d60f78d4396c6aa6bb0a9e05a9bcbcd1c73526f6b4b3dc056a7d7a5176',
+  'runtimeObserverBudget.node.ts':'1a9fd3412cc7c6e5f088218a2de6293df30e05504a5d348a4cd1e4387911ceca',
+  'readinessEvidenceA24.node.ts':'843adf83007699d653d562a005a38aafad915bbbde801bb89e8fdea60237f90d',
+  'jsonParser.ts':'61a85ff0387eccbc056fcc1ae1c11f9271b509a0b62beb8689ebefc8fc8e9375',
+  'runtimeTraceA28.node.c':'734abc6a63858d18623c36e4539e922ef8898b2e6badf26dacdf5622e2ab26ec',
+  'inspectionMemory.node.ts':'087b3592568bc94bcfc41f3fc1dea83a6255735ac22a2a188b82d0ad6606cba3',
+  'connectionHostA29.node.c':'95edebae621eb09ce9aa26720cbce5ea5270d382db515fb4b6ed5d0cbd36e939',
+  'guardianServiceA415.node.h':'f2372f58351cc2c5ce2814c7dfeb5d85ad06815422ccf7fd756032e75f161587',
+  'guardianSharedA420.node.h':'c10d2197da4da4f3e39dc90c94f8bafb97bdec57bdecbb9d9d3cf9b40b70c87f',
+  'localPoolA405.node.h':'b1b7b51b42a5f345e202081bc214a39c4736b7ff5d09f0664c4824cf2c50403e',
+  'metadataLifecycleWave2.node.h':'00c9df96bb42bfe04d5947c4f28abd77933039aa96b71057886f9316642000c9',
+  'localStorageA40.node.h':'c28893c816b210fbfbc8a697074250396127c979d096184ddc6c6e224a90f380',
+  'privateConnectionA29.node.ts':'7c0a91c733f6b6dd65b4ea180e83b8569cbfbbbd18c4d6cc7cd315fa83dcea9e',
+  'pinnedImageA415.node.ts':'49af46fef6fd15335869b1befc2efe4b9e90fb6385d0014d9d261885bf60535d',
+} as const);
+type File=keyof typeof RUNTIME_ALLOCATION_BINDINGS;
+export type RuntimeAllocationSources=Readonly<Record<File,string>>;
+type Family='READ_ARENA'|'EVENT_ARENA'|'POLICY_BUFFER'|'FD'|'CONTAINER'|'OBSERVER'|'DECODER'|'PARSE'|'STREAM'|'SQLITE'|'SERIALIZE'|'FILESYSTEM'|'HASH'|'NAPI'|'KERNEL_QUERY'|'LOADER';
+type Spec=readonly [File,string,string,number,string,string,Family,string];
+const trace='runtimeClosureA28.node.ts',mapping='mappingEvidenceA33.node.ts',
+  transport='causalTransportA39.node.ts',native='runtimeEvidenceA40.node.ts',
+  supervisor='inspectionSupervisor.node.ts',receipt='runtimeReceiptA29.node.ts',
+  budget='runtimeObserverBudget.node.ts',io='runtimeReceiptIO.node.ts',custody='runtimeReceiptCustody.node.ts',
+  host='connectionHostA29.node.c',service='guardianServiceA415.node.h',
+  shared='guardianSharedA420.node.h',local='localStorageA40.node.h',
+  connection='privateConnectionA29.node.ts',pin='pinnedImageA415.node.ts',
+  backup='productionBackupA426.node.h';
+
+// Each row is a manually examined producer, not a creator-name auto-approval.
+// Scanner lexical names for class field initializers are <module>; semantic
+// symbols below explicitly identify the per-instance initializer instead.
+const SPECS:readonly Spec[]=[
+  [backup,'r426_scalar426','sqlite3_prepare_v3',1,'sqlite3_prepare_v3(db,sql,-1,0,&s->statement,&tail)','sqlite3_prepare_v3','SQLITE','fixed native profile readback statement; overlapping source/destination/Backup/statement/DSO retained; consume finalization once, uncertain result quarantined; implicit parser/VDBE/global peak unknown'],
+  [backup,'r426_backup426','sqlite3_open_v2',1,'sqlite3_open_v2(path,&s->destination,','sqlite3_open_v2','SQLITE','separate writable Scratch only after native original-role and whole-engine admission; actual Guardian VFS acquire/producer; partial open retained for one close attempt; source stays borrowed and charged; no admitted capacity'],
+  [backup,'r426_backup426','sqlite3_backup_init',1,'sqlite3_backup_init(s->destination,"main",source,"main")','sqlite3_backup_init','SQLITE','same engine two-handle Backup with original read transaction; source/destination/parser/pager/Backup overlap; partial destination, BUSY/FULL/interruption and finish/close uncertainty retained; allocator/global maxima unknown'],
+  ['localPoolA405.node.h','r405_pool_same','syscall',1,
+    'syscall(SYS_statx,s->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)||',
+    'syscall','KERNEL_QUERY','exact canonical site/hash and parent namespace checked before metadata query; borrowed FD is not separately released'],
+  ['localPoolA405.node.h','r405_pool_adopt','syscall',1,
+    'syscall(SYS_statx,fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)||',
+    'syscall','KERNEL_QUERY','bootstrap and Scratch pool mount observation; no reservation, FD transfer or provider capacity issued'],
+  ['metadataLifecycleWave2.node.h','r422_object_physical','syscall',1,
+    'syscall(SYS_statx,o->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)||',
+    'syscall','KERNEL_QUERY','anonymous recovery checkpoint after canonical reservation; query/kernel overlap remains unknown through recovery and teardown'],
+  [trace,'collectCurrentRuntime28','openSync',1,'const fd=openSync(', 'openSync','FD','finally closes exact trace FD; close error remains uncertain'],
+  [trace,'collectCurrentRuntime28','Buffer.allocUnsafeSlow',1,'const buffer=Buffer.allocUnsafeSlow(65536)','Buffer.allocUnsafeSlow','READ_ARENA','local read buffer retained through trace drain/hash'],
+  [trace,'collectCurrentRuntime28','Map',1,'pins=new Map<number,Event>()','new Map','CONTAINER','pins retain parsed events through result currentPins'],
+  [trace,'collectCurrentRuntime28','Set',1,'mapped=new Set<number>()','new Set','CONTAINER','mapped IDs copied into result'],
+  [trace,'collectCurrentRuntime28','MappingEvidence33',1,'const mappingEvidence=new MappingEvidence33()','new MappingEvidence33','OBSERVER','mapping finish creates additional arrays; returned result retains events'],
+  [trace,'collectCurrentRuntime28','DescriptorEvidence35',1,'const descriptorEvidence=new DescriptorEvidence35()','new DescriptorEvidence35','OBSERVER','descriptor finish copies bindings; JS reclaim time unknown'],
+  [trace,'collectCurrentRuntime28','CausalTransportEvidence39',1,'const causalTransport=new CausalTransportEvidence39()','new CausalTransportEvidence39','OBSERVER','transfer send/receive events retained by result'],
+  [trace,'collectCurrentRuntime28','RuntimeEvidence40',1,'const runtime40=new RuntimeEvidence40()','new RuntimeEvidence40','OBSERVER','supplemental result retains roots/outputs/pins/refusals'],
+  [trace,'collectCurrentRuntime28','Set',2,'const nodeExecPending=new Set<number>()','new Set','CONTAINER','pending exec IDs; exit does not prove V8 backing release'],
+  [trace,'collectCurrentRuntime28','Set',3,'nodeTgids=new Set<number>()','new Set','CONTAINER','retained approved-node IDs; trust is not actor resource closure'],
+  [trace,'collectCurrentRuntime28','Set',4,'threadPairs=new Set<string>()','new Set','CONTAINER','string thread pairs remain until collector returns/GC'],
+  [trace,'collectCurrentRuntime28','Map',2,'const lineage=new Map<number,Lineage>()','new Map','CONTAINER','lineage 256-key check before new-key insertion; overhead/global count unknown'],
+  [trace,'collectCurrentRuntime28','Map',3,'scopes=new Map<number,Scope>()','new Map','CONTAINER','scopes retire on topology changes; prior Map backing reclamation unknown'],
+  [trace,'collectCurrentRuntime28','Map',4,'callerScopes=new Map<number,number>()','new Map','CONTAINER','retire deletes caller scope association; no allocator release evidence'],
+  [trace,'collectCurrentRuntime28','Buffer.allocUnsafeSlow',2,'const eventArena=Buffer.allocUnsafeSlow(65535)','Buffer.allocUnsafeSlow','EVENT_ARENA','raw event arena coexists with decoded string and JSON graph'],
+  [trace,'collectCurrentRuntime28','TextDecoder',1,"decoder=new TextDecoder('utf-8',{fatal:true})",'new TextDecoder','DECODER','decoder/native ICU state and decode output retained until GC'],
+  [trace,'collectCurrentRuntime28','JSON.parse',1,'const e=JSON.parse(line) as Event','JSON.parse','PARSE','event graph shared across observers and result arrays'],
+  [trace,'collectCurrentRuntime28','Map',5,'members:new Map()','new Map','CONTAINER','per freeze-scope member table, 24 rows per emitted batch not global proof'],
+  [trace,'collectCurrentRuntime28','Set',5,'unrelated:new Set()','new Set','CONTAINER','per freeze-scope unrelated set; topology invalidation is not physical release'],
+  [mapping,'<module>','Map',1,'private pins=new Map<number,Event33>()','new Map','CONTAINER','MappingEvidence33.pins instance field; retains entire kernel-pin event'],
+  [mapping,'<module>','Map',2,'private mappings=new Map<number,Mapping33>()','new Map','CONTAINER','MappingEvidence33.mappings retains entry/exit/VMA rows'],
+  [mapping,'<module>','Set',1,'private unresolved=new Set<string>()','new Set','CONTAINER','MappingEvidence33.unresolved diagnostics copied by finish'],
+  [mapping,'<module>','Map',3,'private active35=new Map<number,number>()','new Map','CONTAINER','MappingEvidence33.active35 tracks latest TID operation, no standalone cap'],
+  [mapping,'<module>','Map',4,'private pending=new Map<number,Event33>()','new Map','CONTAINER','DescriptorEvidence35.pending retains in-flight entry event'],
+  [mapping,'<module>','Map',5,'private tables=new Map<number,Map<number,','new Map','CONTAINER','DescriptorEvidence35.tables retains historical table copies after actor exit'],
+  [mapping,'<module>','Map',6,'private generations=new Map<string,number>()','new Map','CONTAINER','DescriptorEvidence35.generations retains retired key history; 100000 unique keys, not bytes'],
+  [mapping,'<module>','Map',7,'private actorTables=new Map<number,number>()','new Map','CONTAINER','DescriptorEvidence35.actorTables deletes on task-exit; no physical charge release'],
+  [mapping,'<module>','Map',8,'private splitEffects=new Map<number,','new Map','CONTAINER','DescriptorEvidence35.splitEffects retains pending close-range fork effects'],
+  [mapping,'<module>','Set',2,'private unresolved=new Set<string>([','new Set','CONTAINER','DescriptorEvidence35.unresolved retains initial inherited-FD/OFD unknowns'],
+  [mapping,'table','Map',1,'t=new Map();this.tables.set(id,t)','new Map','CONTAINER','per descriptor table; table rows and history remain after close/reap'],
+  [mapping,'#observeOwned','Map',1,'const copy=new Map([...this.table(parent)]','new Map','CONTAINER','fork copy overlaps parent, temporary entry array, mapped bindings and history'],
+  [mapping,'#observeOwned','Map',2,'next=new Map<number,{generation:number;origin:string;cloexec:boolean|null}>()','new Map','CONTAINER','exec copy charged into generation history before new table; old table/snapshots retained'],
+  [transport,'<module>','Map',1,'private transfers=new Map<number,Transfer>()','new Map','CONTAINER','CausalTransportEvidence39.transfers retains at most100000 records per observer, payload unknown'],
+  [transport,'#observeOwned','Map',1,'send:new Map()','new Map','CONTAINER','per controlled transfer send rights; <=3 logical rights, object/Map overhead unknown'],
+  [transport,'#observeOwned','Map',2,'receive:new Map()','new Map','CONTAINER','per controlled transfer receive rights; overlaps send map and parsed events'],
+  [native,'<module>','Map',1,'private roots=new Map<number,Row40[]>()','new Map','CONTAINER','RuntimeEvidence40.roots <=256 tasks times5 rows, native fields variable, backing unknown'],
+  [native,'<module>','Map',2,'private cloneEntries=new Map<string,Row40>()','new Map','CONTAINER','RuntimeEvidence40.cloneEntries <=100000 entries; output arrays retain successful results'],
+  [supervisor,'digest','createReadStream',1,'createReadStream(path, { highWaterMark: chunkSize })','createReadStream','STREAM','async iterator owns stream FD/chunks; highWaterMark is not whole-stream/global bound'],
+  [supervisor,'probeV2HeapFixture','JSON.parse',1,'const receipt = JSON.parse(stdout) as ProbeReceipt','JSON.parse','PARSE','receipt coexists with child stdout/stderr buffers; payload checked only after parse'],
+  [supervisor,'runFixture','openSync',1,"closeSync(openSync('catalog.sqlite', 'wx', 0o600))",'openSync','FD','exclusive create with immediate close; file remains owned by fixture Scratch cleanup'],
+  [supervisor,'runFixture','Database',1,"const db = new Database('catalog.sqlite',",'new Database','SQLITE','fixture connection/parser/pager and native allocator; finally close not physical allocator proof'],
+  [supervisor,'runFixture','JSON.stringify',1,'update(JSON.stringify(options))','JSON.stringify','SERIALIZE','compile-option rows, sorted array, JSON string and hash input coexist'],
+  [supervisor,'<module>','JSON.stringify',1,'process.stdout.write(JSON.stringify(runFixture(','JSON.stringify','SERIALIZE','fixture CLI result serialization and stdout buffering; no inspection authority'],
+  [mapping,'<module>','RuntimeObserverBudget',1,'this.#budget=new RuntimeObserverBudget(limits);','new RuntimeObserverBudget','OBSERVER','Mapping observer budget and immutable cached revision; old escaped snapshots remain unknown'],
+  [mapping,'<module>','RuntimeObserverBudget',2,'this.#budget=new RuntimeObserverBudget(limits);','new RuntimeObserverBudget','OBSERVER','Descriptor observer budget; local close is NOT physical release'],
+  [transport,'<module>','RuntimeObserverBudget',1,'this.#budget=new RuntimeObserverBudget(limits);','new RuntimeObserverBudget','OBSERVER','Transport observer budget and retained transfer snapshot'],
+  [native,'<module>','RuntimeObserverBudget',1,'this.#budget=new RuntimeObserverBudget(limits);','new RuntimeObserverBudget','OBSERVER','Supplemental observer budget and retained native snapshot'],
+  [budget,'capture','JSON.parse',1,'const owned=freezeData(JSON.parse(','JSON.parse','PARSE','privately owned event graph <=65535 encoded bytes, immutable and retained by selected observers'],
+  [budget,'capture','TextDecoder',1,"new TextDecoder('utf-8',{fatal:true})",'new TextDecoder','DECODER','bounded evidence arena, decoder and private input clone coexist before mutation'],
+  [io,'readRuntimeReceipt','openSync',1,'const fd=openSync(path,constants.O_RDONLY','openSync','FD','explicit approved policy before open; close exact descriptor in finally'],
+  [io,'readRuntimeReceipt','Buffer.alloc',1,'const bytes=Buffer.alloc(Number(before.size))','Buffer.alloc','POLICY_BUFFER','fstat size checked against explicit policy before alloc; input and parser graphs overlap'],
+  [io,'readRuntimeReceipt','Buffer.alloc',2,'probe=Buffer.alloc(1)','Buffer.alloc','POLICY_BUFFER','one-byte EOF probe, exact descriptor close; allocator cost unknown'],
+  [io,'encodeRuntimeReceipt','Buffer.alloc',1,'const chunk=Buffer.alloc(Math.min(','Buffer.alloc','POLICY_BUFFER','one policy-bounded reusable streaming chunk; no whole-output intermediate string'],
+  [io,'emit','Buffer.from',1,'for(const byte of Buffer.from(s))','Buffer.from','POLICY_BUFFER','only bounded JSON scalar/codepoint fragments; parent graph and reusable chunk coexist'],
+  [io,'writeRuntimeReceipt','createHash',1,"before=createHash('sha256')",'createHash','HASH','first-pass incremental digest, no full JSON string; native crypto allocator/V8 overhead UNKNOWN'],
+  [io,'writeRuntimeReceipt','createHash',2,"const after=createHash('sha256')",'createHash','HASH','second pass exact-byte validation overlaps source graph, bounded chunk, stage and first-pass digest'],
+  [custody,'publishRuntimeReceipt','fs.openSync',1,'parent=fs.openSync(dirname(target)','fs.openSync','FD','pinned output parent through every publication/failure; numeric descriptor consumed once on close'],
+  [custody,'publishRuntimeReceipt','fs.openSync',2,'dir=fs.openSync(created','fs.openSync','FD','private 0700 staging directory pinned against parent-name replacement; FD close not storage release'],
+  [custody,'publishRuntimeReceipt','fs.openSync',3,'payload=fs.openSync(pinned','fs.openSync','FD','exclusive stage file; complete/fdatasync-equivalent fsync/close before publication; ambiguous close never retried'],
+  [custody,'publishRuntimeReceipt','fs.mkdtempSync',1,'const created=fs.mkdtempSync(','fs.mkdtempSync','FILESYSTEM','private staging directory retained on failure AND success; retry cumulatively overlaps previous quarantines, global bound UNKNOWN'],
+  [custody,'publishRuntimeReceipt','fs.linkSync',1,'fs.linkSync(pinned,parentPath','fs.linkSync','FILESYSTEM','exclusive destination hardlink; no copy or overwrite; source retained, replacement/identity failure never unlinks any pathname'],
+  [custody,'publishRuntimeReceipt','Error',1,"throw new Error('EEXIST: receipt destination')",'new Error','CONTAINER','pre-staging existing-destination error; retains no newly owned file; parent close remains exact'],
+  [custody,'publishRuntimeReceipt','RuntimeReceiptCustodyError',1,'throw new RuntimeReceiptCustodyError(failure,custody(false))','new RuntimeReceiptCustodyError','CONTAINER','immutable path/dev/inode custody + primary cause; retained quarantine and error graph remain charged, not Guardian authority'],
+  [custody,'observe','fs.openSync',1,'parent=fs.openSync(dirname(c.destination)','fs.openSync','FD','policy-gated recovery nested observe parent FD; no close retry, release, delete or overwrite capability'],
+  [custody,'observe','fs.openSync',2,"dir=fs.openSync('/proc/self/fd/'+parent",'fs.openSync','FD','recovery nested observe staging FD compared to retained exact identity; both FD numbers consumed before best-effort closes'],
+  [host,'create','napi_create_reference',1,'napi_create_reference(env,a[0],1,&h->database)','napi_create_reference','NAPI','per HOST_CONTEXTS29 slot; slot charged before acquisition; ambiguous reference keeps UNKNOWN context and DB retainer'],
+  [host,'create','napi_create_external',1,'napi_create_external(env,h,finalize,NULL,&value)','napi_create_external','NAPI','overlaps DB reference/native host/module; failed external is never manually finalized or recycled'],
+  [host,'begin','napi_create_double',1,'napi_create_double(env,(double)h->transaction,&v)','napi_create_double','NAPI','transaction scalar returned to V8; native/V8 allocator and escaped value lifetime unknown; failure expires context'],
+  [host,'authorize','napi_create_int32',1,'napi_create_int32(env,yes?0:1,&result)','napi_create_int32','NAPI','authorizer scalar per callback; construction failure now refuses rather than returning uninitialized napi_value'],
+  [host,'bind_statement','napi_create_reference',1,'napi_create_reference(env,a[1],1,&h->statement)','napi_create_reference','NAPI','one statement/context, overlaps DB/authorizer/context; uncertain acquisition retains slot and reference'],
+  [service,'r415_fd_valid','syscall',1,'syscall(SYS_statx,r->fd,','syscall','KERNEL_QUERY','statx is identity observation, not an FD creator; kernel lookup/transient cost still unknown'],
+  [service,'r415_physical','openat',1,'r->fd=openat(local40.root,o->name,','openat','FD','independently owned OFD per authenticated reference; sequence charged before open; ticket/journal/pool retain through failure'],
+  [service,'r415_physical','ftruncate',1,'ftruncate(r->fd,q->length)','ftruncate','FILESYSTEM','length checked against exact reserved object maximum; allocation/COW/pagecache/metadata global costs unknown'],
+  [service,'r415_physical','fcntl',1,'fcntl(r->fd,F_OFD_GETLK,&l)','fcntl','KERNEL_QUERY','GETLK observes locks, not descriptor duplication; OFD and kernel lock lifecycle remain independently charged'],
+  [shared,'r420_shared_identity','fcntl',1,'fcntl(b->fd,F_GET_SEALS)','fcntl','KERNEL_QUERY','seal readback only; not memfd capacity reservation or descriptor creator'],
+  [shared,'r420_shared_identity','syscall',1,'syscall(SYS_statx,b->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)&&','syscall','KERNEL_QUERY','SHM backing identity observation; device/mount facts cannot be replaced by pathname equality'],
+  [shared,'r420_shared_create','syscall',1,'syscall(SYS_memfd_create,"rahal-guardian-shm"','syscall','FD','after R39 reserve and durable intent; memfd/descriptor/reference graph retained/quarantined on every ambiguous effect'],
+  [shared,'r420_shared_create','ftruncate',1,'ftruncate(b->fd,R420_SHM_CAPACITY)','ftruncate','FILESYSTEM','fixed backing capacity is local extent only; anonymous SHM metadata and pagecache not whole-engine proven'],
+  [shared,'r420_shared_create','fallocate',1,'fallocate(b->fd,0,0,R420_SHM_CAPACITY)','fallocate','FILESYSTEM','preallocation after same reservation, overlaps host copies/mappings/Guardian backing; not provider release'],
+  [shared,'r420_shared_create','fcntl',1,'fcntl(b->fd,F_ADD_SEALS,','fcntl','KERNEL_QUERY','seal mutation, not FD duplicate; cannot release backing or attest all-holder closure'],
+  [shared,'r420_shared_create','syscall',2,'syscall(SYS_statx,b->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)||','syscall','KERNEL_QUERY','after creation exact backing mount check; seal/size/blocks checked before durable anonymous settlement'],
+  [local,'r40_local_init','syscall',1,'syscall(SYS_statx,dir,','syscall','KERNEL_QUERY','namespace mount identity read before owned directory FD duplication; no allocation authority from readback'],
+  [local,'r40_local_init','fcntl',1,'fcntl(dir,F_DUPFD_CLOEXEC,3)','fcntl','FD','single local root retainer for initialized namespace, one-shot init prevents forgetting existing FD/ledger'],
+  [local,'r40_local_identity','syscall',1,'syscall(SYS_statx,o->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)&&','syscall','KERNEL_QUERY','object mount read; does not create or release capacity'],
+  [local,'r40_local_identity','syscall',2,'syscall(SYS_statx,l->root,','syscall','KERNEL_QUERY','parent mount/inode observation; retained parent FD lifetime overlaps every object and recovery'],
+  [local,'r420_local_create_kind','openat',1,'o->fd=openat(l->root,o->name,','openat','FD','actual category/token/hash, dimensional plan, canonical reservation and durable intent precede exclusive creation'],
+  [local,'r420_local_create_kind','syscall',1,'syscall(SYS_statx,o->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)||','syscall','KERNEL_QUERY','created object mount validation; failure quarantines reservation, no rollback/reuse invented'],
+  [local,'r420_local_create_kind','fallocate',1,'fallocate(o->fd,FALLOC_FL_KEEP_SIZE,','fallocate','FILESYSTEM','reserved rounded extent plus metadata checked before allocation; local RESERVED is not external capacity'],
+  [local,'r420_local_release_ticket','fallocate',1,'fallocate(o->fd,FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE,','fallocate','FILESYSTEM','requires exact DELETE ticket and reference authority; hole punch/unlink/close not terminal provider release; charge remains held'],
+  [connection,'loadNativeHost29','process.dlopen',1,'process.dlopen(module,image.loaderPath)','process.dlopen','LOADER','one private load attempt, all exports checked before install; failure/reentry quarantined, loaded DSO not unloaded or capacity-released'],
+  [pin,'<module>','Map',1,'const pins=new Map<string,Pin>()','new Map','CONTAINER','four process-lifetime pin slots; immutable image/BigIntStats+FD retained on load failure; process multiplicity/backing unknown'],
+  [pin,'pinImage415','openSync',1,'fd=openSync(path,constants.O_RDONLY','openSync','FD','owned file open only canonical noninherited path; inherited21..24 borrowed not reopened/closed; failed owned close retains occupied slot'],
+  [pin,'pinImage415','Buffer.allocUnsafeSlow',1,'const block=Buffer.allocUnsafeSlow(Math.min(BLOCK415,Number(a.size)))','Buffer.allocUnsafeSlow','POLICY_BUFFER','<=65536 byte hashing block after image size/type/owner check; native/V8 allocation/alignment and GC unknown'],
+  [pin,'pinImage415','createHash',1,"const hash=createHash('sha256')",'createHash','HASH','incremental bounded-block image hash; crypto native state overlaps pin identity and descriptor through validation'],
+  [pin,'bindInheritedLease415','process.dlopen',1,'process.dlopen(module,image.loaderPath)','process.dlopen','LOADER','actual inherited lease image loads after loading-state retention; ambiguous initializer retained/quarantined until process teardown, not lease/provider authority'],
+  [receipt,'emitRuntimeReceipt29','Error',1,"throw new Error('A29_RUNTIME_RECEIPT_ARGUMENTS')",'new Error','CONTAINER','bounded diagnostic string; stack/V8 overhead/global exception retention unknown'],
+  [receipt,'emitRuntimeReceipt29','Error',2,"throw new Error('A30_RUNTIME_RECEIPT_KIND')",'new Error','CONTAINER','pre-effect operation refusal diagnostic'],
+  [receipt,'emitRuntimeReceipt29','Error',3,"throw new Error('A29_OWNER_RECEIPT_SHAPE')",'new Error','CONTAINER','bounded Owner shape diagnostic; input graph still retained'],
+  [receipt,'emitRuntimeReceipt29','Error',4,"throw new Error('A30_OWNER_DEATH_IS_NOT_INSPECTION')",'new Error','CONTAINER','Recovery semantic refusal, never promoted to inspection success'],
+  [receipt,'<module>','Error',1,"throw new Error('A29_RUNTIME_RECEIPT_ARGUMENTS')",'new Error','CONTAINER','retained CLI argument diagnostic before effect'],
+  [receipt,'<module>','Error',2,"throw new Error('A30_RUNTIME_RECEIPT_KIND')",'new Error','CONTAINER','retained CLI kind diagnostic before missing-policy refusal'],
+];
+const prefix='artifacts/rahal/lib/rawEvidence/persistence/';
+const check=(v:unknown,why:string)=>{if(!v)throw Error('RUNTIME_ALLOCATION_'+why);};
+export function runtimeAllocationProof(sources:RuntimeAllocationSources){
+  check(sources&&typeof sources==='object'&&[Object.prototype,null].includes(Object.getPrototypeOf(sources)),'SOURCE_RECORD');
+  const bindings=Object.entries(RUNTIME_ALLOCATION_BINDINGS).map(([file,expected])=>{
+    const d=Object.getOwnPropertyDescriptor(sources,file);
+    check(d&&'value' in d&&typeof d.value==='string','SOURCE_INPUT:'+file);
+    check(createHash('sha256').update(d!.value).digest('hex')===expected,'STALE_SOURCE:'+file);
+    return {path:prefix+file,sha256:expected};
+  });
+  const sites=SPECS.map(([file,lexical,creator,ordinal,text,call,family,retainer])=>{
+    const positions=[...sources[file].matchAll(new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'g'))].map(m=>m.index!);
+    const repeated=creator==='RuntimeObserverBudget'||creator==='Error'&&lexical==='<module>';
+    const offset=repeated?positions[creator==='Error'?1:ordinal-1]:positions[0];
+    // Error argument/kind checks intentionally occur in function and CLI.
+    check(offset!==undefined&&(positions.length===1||repeated||creator==='Error'),'ANCHOR:'+file+':'+text);
+    const callOffset=sources[file].indexOf(call,offset);
+    check(callOffset>=offset&&callOffset<offset+text.length,'CALL:'+text);
+    const fixture=file===supervisor;
+    const classes=[...sources[file].slice(0,offset).matchAll(/export class (\w+)/g)];
+    const symbol=lexical==='<module>'&&classes.length?classes.at(-1)![1]+'.<instance-field>':lexical;
+    const category=family==='READ_ARENA'||family==='EVENT_ARENA'||family==='POLICY_BUFFER'?3:
+      family==='SQLITE'?2:family==='DECODER'||family==='PARSE'||family==='CONTAINER'||family==='NAPI'?4:
+      family==='SERIALIZE'?5:0;
+    return {
+      site:`${prefix+file}:${lexical}:${creator}:${ordinal}`,
+      producer:{path:prefix+file,symbol,scannerLexicalSymbol:lexical,semanticAnchor:text,
+        sha256:RUNTIME_ALLOCATION_BINDINGS[file],line:sources[file].slice(0,callOffset).split('\n').length,offset:callOffset},
+      resource:family==='LOADER'?['MEMORY','MAPPING','DESCRIPTOR','KERNEL_OBJECT']:
+        family==='KERNEL_QUERY'?['KERNEL_OBJECT','MEMORY']:
+        family==='FILESYSTEM'?['DISK_FILE','FILESYSTEM_METADATA','KERNEL_OBJECT']:
+        family==='FD'?['DESCRIPTOR','KERNEL_OBJECT',...(fixture||file===custody?['DISK_FILE','FILESYSTEM_METADATA']:[])]:
+        family==='STREAM'?['DESCRIPTOR','KERNEL_OBJECT','MEMORY']:family==='SQLITE'?['MEMORY','DISK','DESCRIPTOR','MAPPING']:['MEMORY'],
+      owningActor:file===backup?'TRUSTED_INSPECTOR_NATIVE':fixture?'QUALIFICATION_SUPERVISOR_OR_FIXTURE_CHILD':
+        [host,connection,pin].includes(file)?'OWNER_NATIVE_HOST_OR_INHERITED_LEASE_ACTOR':
+        [service,shared,local,'localPoolA405.node.h','metadataLifecycleWave2.node.h'].includes(file)?'GUARDIAN_NATIVE':'POST_TRACE_RECEIPT_OBSERVER',
+      owningImage:'Pinned Node/V8 and dependent native images required; no actual image/actor attestation in source review',
+      reachability:file===backup?'Actual direct-MAIN Reader begin -> private same-engine Backup body; original-role/whole-engine supplier refused before effect; Worker-native source reachability does not prove positive Owner handoff':
+        fixture?'Dedicated qualification path, NOT admitted Store/Worker; scope retained conservatively':
+        [host,connection,pin].includes(file)?'Actual private loader/N-API/inherited lease chain; exact pin/image checks remain required and production capability issuer remains disabled':
+        [service,shared,local,'localPoolA405.node.h','metadataLifecycleWave2.node.h'].includes(file)?'Actual Guardian physical/metadata/SHM dispatch and cleanup chain; provider/admission remain independently refused':
+        'runtimeReceiptA29 requires explicit policy -> collectCurrentRuntime28 -> private-budget observer constructor/observe/finish; CLI without policy REFUSED',
+      family,a22Category:category,a22Categories:family==='NAPI'||family==='HASH'?[0,4]:family==='SQLITE'?[0,1,2]:
+        family==='READ_ARENA'||family==='EVENT_ARENA'?[0,3]:[category],
+      maximumPayloadBytes:family==='READ_ARENA'||file===pin&&creator==='Buffer.allocUnsafeSlow'?65536:family==='EVENT_ARENA'?65535:null,
+      maximumInstancesPerProducerInvocation:family==='PARSE'||family==='SERIALIZE'?null:1,
+      globalMaximumInstances:null,allocatorMetadataBytes:null,alignmentBytes:null,maximumLiveBytes:null,
+      lifetime:{allocation:'at the exact source call; constructor fields allocate per constructed observer, not once per module',
+        end:retainer,physicalReleaseProved:false},
+      overlap:'All collector arenas, parsed strings/events, observers, fork/exec table copies, finish snapshots, Supervisor/Worker/Owner and teardown conservatively overlap',
+      preventiveAdmission:file===io||file===custody?'Explicit validated policy before I/O, bounded streaming with exact two-pass byte digests, staged exclusive publication; retained quarantines and global multiplicity UNKNOWN; no Guardian/provider authority':
+        file===budget?'Native EVENTS/LOGMAX ceilings and bounded evidence encode/owned clone before observer mutation':
+        family==='READ_ARENA'||family==='EVENT_ARENA'?
+        'Literal per-invocation Buffer payload only; no whole-engine allocation budget before construction':
+        family==='PARSE'&&file===trace?'65535 raw-byte line bound before decode/parse; graph/internal allocation maximum UNKNOWN':
+        'Local shape/count/fixture checks are not whole-engine preventive admission; no finite global maximum proved',
+      cleanupRetainers:{known:[retainer],complete:false},
+      terminalDisposition:file===custody?'Retained stage/quarantine and optional destination; no unlink, no physical reclamation or provider release proved':
+        [service,shared,local,'localPoolA405.node.h','metadataLifecycleWave2.node.h'].includes(file)?'Local close/retirement/checkpoint cannot erase the R39 hold; authenticated all-holder and provider terminal evidence remains mandatory':
+        'No complete physical release or global retainer proof; conservative overlap remains',
+      disposition:'SEMANTICALLY_REVIEWED_UNBOUNDED',inventoryApproval:false,admissible:false,
+    };
+  });
+  check(new Set(sites.map(s=>s.site)).size===sites.length,'DUPLICATE_SITE');
+  const unknown=sources['inspectionMemory.node.ts'].match(/export const A22_UNPROVED_TERMS = Object\.freeze\(\[([\s\S]*?)\]\);/);
+  check(unknown,'A22_CATEGORIES');
+  const categories=[...unknown![1].matchAll(/^\s*'([^']+)'/gm)].map((m,index)=>({
+    index,requirement:m[1],sites:sites.filter(s=>s.a22Categories.includes(index)).map(s=>s.site),
+    coverageComplete:false,maximumBytes:null,admissible:false,
+    remaining:index===0?'Every actor bootstrap, native loader/allocator/kernel/stack and cross-process lifetime':
+      index===1?'Actual next-definition SQLite parser/VDBE pre-effect allocation interception':
+      index===2?'Same-engine malloc/PCache/pager/WAL/statement overlap and retained capacity':
+      index===3?'All SQLite result/BLOB/native-to-Buffer conversions and global retainers':
+      index===4?'All V8 graph/string/container allocations, backing/alignment and physical reclaim':
+      'Full physical comparator snapshot/FK grouping/Set/Map workspace, serialization and teardown',
+  }));
+  check(categories.length===6,'A22_CATEGORY_COUNT');
+  check(/#define EVENTS 100000\b/.test(sources['runtimeTraceA28.node.c'])&&
+    /#define LOGMAX 268435456\b/.test(sources['runtimeTraceA28.node.c']),'NATIVE_PROTOCOL_LIMIT_BINDING');
+  return freezeData({
+    format:'RAHAL_RUNTIME_SEMANTIC_ALLOCATION_V1',bindings,sites,categories,
+    localEnforcement:{nativeTraceEvents:100000,nativeTraceBytes:268435456,eventBytes:65535,
+      publicObserverBypass:'Private mutation/snapshot methods; budget captures before all observe mutations',
+      finish:'One immutable snapshot per revision, count bounded; old externally retained revisions UNKNOWN',
+      actorMultiplicity:null,maximumPhysicalBytes:null,physicalReleaseProved:false,
+      receiptCLI:'REFUSED_BEFORE_IO_WITHOUT_APPROVED_POLICY'},
+    implicitObligations:[
+      'Production Backup adds fixed native backup426 authority/state retainers, path/authority stack copies, implicit sqlite3_exec profile/BEGIN programs and simultaneous borrowed source, Scratch, Backup, scalar statements, Guardian tickets/metadata and destructor/death uncertainty; their whole-engine maximum remains UNKNOWN',
+      'JSON/UTF8 strings, arrays/object literals, spread/map/filter/finish snapshots, Error/stack and diagnostic graphs are not exhausted by creator inventory',
+      'Map/Set backing growth and deleted capacity, hash/decoder/stream native state and kernel FD allocation remain UNKNOWN',
+      'Collector runs post-trace; its execution is outside the trace it validates and must not silently disappear from actor accounting',
+      'Supervisor execFile, pipes, timeout/output buffers and Worker native/SQLite images are separate simultaneous obligations',
+      'Observed descriptor close, actor exit or map deletion never proves OFD/VMA/COW/provider release',
+    ],
+    accountingComplete:false,inventoryComplete:false,maximumEngineBytes:null,
+    applicationAdmission:'CLOSED',nativeMaterialization:'REFUSED',capacityStatus:'NOT_RESERVED',
+  });
+}

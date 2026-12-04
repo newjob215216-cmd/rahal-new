@@ -1,0 +1,840 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/catalogLimitsA38.node.h b/artifacts/rahal/lib/rawEvidence/persistence/catalogLimitsA38.node.h
+index 5057b17..fe72531 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/catalogLimitsA38.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/catalogLimitsA38.node.h
+@@ -22,14 +22,28 @@ static const A38CatalogLimit catalog_limits38[] = {
+   {SQLITE_LIMIT_SCHEMA,64}
+ };
+ static int catalog_limits38_check(sqlite3 *db,int configure){
++  int previous[sizeof(catalog_limits38)/sizeof(catalog_limits38[0])];
+   for(unsigned i=0;i<sizeof(catalog_limits38)/sizeof(catalog_limits38[0]);i++){
+     int id=catalog_limits38[i].id,cap=catalog_limits38[i].maximum;
+     int current=sqlite3_limit(db,id,-1);
+     /* Never relax a stricter pre-existing limit or partially configure the
+      * remaining profile after a mismatch. A failed installation is refused. */
+     if(current<cap)return 0;
+-    if(configure)sqlite3_limit(db,id,cap);
+-    if(sqlite3_limit(db,id,-1)!=cap)return 0;
++    if(!configure&&current!=cap)return 0;
++    previous[i]=current;
++  }
++  if(!configure)return 1;
++  /* Preflight every threshold before modifying even the first one. The
++   * earlier interleaved loop could leave LENGTH changed when a later,
++   * stricter SQL_LENGTH/SCHEMA limit correctly refused installation. */
++  for(unsigned i=0;i<sizeof(catalog_limits38)/sizeof(catalog_limits38[0]);i++){
++    sqlite3_limit(db,catalog_limits38[i].id,catalog_limits38[i].maximum);
++    if(sqlite3_limit(db,catalog_limits38[i].id,-1)!=catalog_limits38[i].maximum){
++      /* No caller may continue on this connection after a false result.
++       * Best-effort restoration is not a successful profile installation. */
++      for(unsigned j=0;j<=i;j++)sqlite3_limit(db,catalog_limits38[j].id,previous[j]);
++      return 0;
++    }
+   }
+   return 1;
+ }
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h
+index 930c5f7..adddaf5 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h
+@@ -6,6 +6,14 @@
+  * install the host before this VFS can open anything. No host is fabricated.
+  * Unsupported temp/super-journal/delete-on-close/dynamic-load paths refuse.
+  * Fixed arenas bound this wrapper, NOT the underlying SQLite/libc/kernel.
++ *
++ * API reference reviewed before the A409 callback changes:
++ * sqlite/sqlite d14c3f15ff22ed0c7f7c70a9d6c6d99f131215f4,
++ * ext/misc/cksumvfs.c (public-domain dedication at its beginning).
++ * Adopted concepts: parent I/O version preservation, VFSNAME ownership,
++ * same-engine API dispatch and permanent DSO lifetime.
++ * Not adopted: checksum logic, default-VFS replacement, SQL registration,
++ * unmediated metadata forwarding, dynamic loading or mmap passthrough.
+  */
+ #ifndef RAHAL_GUARDIAN_VFS405
+ #define RAHAL_GUARDIAN_VFS405
+@@ -19,7 +27,9 @@
+ #define R405_VFS_PATH 4096
+ enum {R405_VFS_OPEN=1,R405_VFS_WRITE,R405_VFS_TRUNCATE,R405_VFS_DELETE,
+   R405_VFS_SHM,R405_VFS_CLOSE,R405_VFS_UNMAP,R405_VFS_SYNC,R405_VFS_HINT,
+-  R405_VFS_LOCK,R405_VFS_UNLOCK,R405_VFS_SHM_LOCK,R407_VFS_SHM_ACQUIRE};
++  R405_VFS_LOCK,R405_VFS_UNLOCK,R405_VFS_SHM_LOCK,R407_VFS_SHM_ACQUIRE,
++  R409_VFS_READ,R409_VFS_SIZE,R409_VFS_ACCESS,R409_VFS_RESERVED,R409_VFS_CONTROL,
++  R409_VFS_SECTOR};
+ /* Category values are the retained R39 ABI: MAIN=0,WAL=1,SHM=2,TEMP=3.
+  * All ten categories remain Guardian-owned; non-SQLite categories do not
+  * acquire an alternate creation path through this wrapper. */
+@@ -30,6 +40,9 @@ typedef struct {
+   const char *canonicalPath;
+   uint64_t connection;
+   int flags,referenceDelta,mapped;
++  /* Result observation, not a mutation of the admitted operation's extent.
++   * Native after() must validate it; a local observation is not a receipt. */
++  sqlite3_int64 observed;
+ } R405VfsRequest;
+ /* RESOURCE-U2-R5: a reservation is not an operation ticket. Only the native
+  * Guardian transport may supply this independently checked object grant.
+@@ -235,6 +248,16 @@ static int r405_vfs_before405(R405VfsFile *f,R405VfsRequest *q,R408OperationTick
+ }
+ static int r405_vfs_after405(R405VfsFile *f,R405VfsRequest *q,R408OperationTicket ticket,int rc){
+   int verified=r405_vfs_host.after(q,ticket,f->real,rc);
++  /* These are documented, non-success SQLite outcomes, not transport
++   * acknowledgements. Only an independently verified result may settle the
++   * issued ticket. SHORT_READ is normal at EOF (including a new MAIN file);
++   * NOTFOUND is the parent's documented "unsupported file control" result. */
++  if(verified==1&&
++    ((q->operation==R409_VFS_READ&&rc==SQLITE_IOERR_SHORT_READ)||
++     ((q->operation==R409_VFS_CONTROL||q->operation==R405_VFS_HINT)&&rc==SQLITE_NOTFOUND))){
++    if(r408_vfs_ticket405(f,q,ticket,R408_TICKET_COMPLETE))return rc;
++    r408_vfs_quarantine405(f,q);return SQLITE_IOERR;
++  }
+   /* A verified denied lock is ordinary SQLite contention, not an ambiguous
+    * write/close or permission to release a reservation. Preserve its exact
+    * return code so SQLite can retry. The host must verify the no-new-lock
+@@ -303,8 +326,20 @@ static int r405_vfs_close405(sqlite3_file *p){
+ }
+ static int r405_vfs_read405(sqlite3_file *p,void *b,int n,sqlite3_int64 at){
+   R405VfsFile *f=r405_vfs_file405(p);
+-  if(!f||f->failed||n<0||at<0||at>INT64_MAX-n)return SQLITE_IOERR_READ;
+-  return f->real->pMethods->xRead(f->real,b,n,at);
++  if(!f||f->failed||!b||n<0||at<0||at>INT64_MAX-n||
++    !f->real->pMethods->xRead)return SQLITE_IOERR_READ;
++  R405VfsRequest q=r405_vfs_request405(f,R409_VFS_READ,at,n);R408OperationTicket ticket;
++  if(!r405_vfs_before405(f,&q,&ticket)){
++    memset(b,0,(size_t)n);return SQLITE_IOERR_READ;
++  }
++  int rc=f->real->pMethods->xRead(f->real,b,n,at);
++  int result=r405_vfs_after405(f,&q,ticket,rc);
++  /* SQLite owns the buffer, but unverified bytes must not reach its pager.
++   * Retain the object/ticket obligations; clearing a buffer releases neither. */
++  if(f->failed||result!=rc){
++    memset(b,0,(size_t)n);return SQLITE_IOERR_READ;
++  }
++  return result;
+ }
+ static int r405_vfs_write405(sqlite3_file *p,const void *b,int n,sqlite3_int64 at){
+   R405VfsFile *f=r405_vfs_file405(p);
+@@ -330,7 +365,22 @@ static int r405_vfs_sync405(sqlite3_file *p,int flags){
+ }
+ static int r405_vfs_size405(sqlite3_file *p,sqlite3_int64 *size){
+   R405VfsFile *f=r405_vfs_file405(p);
+-  return !f||f->failed?SQLITE_IOERR_FSTAT:f->real->pMethods->xFileSize(f->real,size);
++  if(!size)return SQLITE_MISUSE;
++  *size=0;
++  if(!f||f->failed||!f->real->pMethods->xFileSize)return SQLITE_IOERR_FSTAT;
++  R405VfsRequest q=r405_vfs_request405(f,R409_VFS_SIZE,0,0);R408OperationTicket ticket;
++  if(!r405_vfs_before405(f,&q,&ticket))return SQLITE_IOERR_FSTAT;
++  sqlite3_int64 observed=0;
++  int rc=f->real->pMethods->xFileSize(f->real,&observed);
++  q.observed=observed;
++  int result=r405_vfs_after405(f,&q,ticket,rc);
++  if(result==SQLITE_OK){
++    if(observed<0||(uint64_t)observed>f->maximum){
++      r408_vfs_quarantine405(f,&q);return SQLITE_IOERR_FSTAT;
++    }
++    *size=observed;
++  }
++  return result;
+ }
+ static int r405_vfs_lock_file405(sqlite3_file *p,int lock){
+   R405VfsFile *f=r405_vfs_file405(p);
+@@ -348,7 +398,16 @@ static int r405_vfs_unlock_file405(sqlite3_file *p,int lock){
+ }
+ static int r405_vfs_reserved405(sqlite3_file *p,int *out){
+   R405VfsFile *f=r405_vfs_file405(p);
+-  return !f||f->failed?SQLITE_IOERR_CHECKRESERVEDLOCK:f->real->pMethods->xCheckReservedLock(f->real,out);
++  if(!out)return SQLITE_MISUSE;
++  *out=0;
++  if(!f||f->failed||!f->real->pMethods->xCheckReservedLock)return SQLITE_IOERR_CHECKRESERVEDLOCK;
++  R405VfsRequest q=r405_vfs_request405(f,R409_VFS_RESERVED,0,0);R408OperationTicket ticket;
++  if(!r405_vfs_before405(f,&q,&ticket))return SQLITE_IOERR_CHECKRESERVEDLOCK;
++  int observed=0,rc=f->real->pMethods->xCheckReservedLock(f->real,&observed);
++  q.observed=observed;
++  int result=r405_vfs_after405(f,&q,ticket,rc);
++  if(result==SQLITE_OK)*out=observed;
++  return result;
+ }
+ static int r405_vfs_control405(sqlite3_file *p,int op,void *arg){
+   R405VfsFile *f=r405_vfs_file405(p);
+@@ -356,18 +415,62 @@ static int r405_vfs_control405(sqlite3_file *p,int op,void *arg){
+   if(op==SQLITE_FCNTL_MMAP_SIZE){if(!arg)return SQLITE_MISUSE;*(sqlite3_int64 *)arg=0;return SQLITE_OK;}
+   if(op==SQLITE_FCNTL_SIZE_HINT){
+     if(!arg)return SQLITE_MISUSE;
++    if(!f->real->pMethods->xFileControl)return SQLITE_NOTFOUND;
+     R405VfsRequest q=r405_vfs_request405(f,R405_VFS_HINT,0,*(sqlite3_int64 *)arg);R408OperationTicket ticket;
+     if(!r405_vfs_before405(f,&q,&ticket))return SQLITE_FULL;
+     return r405_vfs_after405(f,&q,ticket,f->real->pMethods->xFileControl(f->real,op,arg));
+   }
++  if(op==SQLITE_FCNTL_VFSNAME){
++    if(!arg)return SQLITE_MISUSE;
++    *(char **)arg=NULL;
++    /* SQLite's caller owns/frees this string using the SAME engine allocator.
++     * The finite requested payload is admitted before allocating it; this
++     * does not pretend the engine allocator's overhead has been qualified. */
++    static const char name[]="rahal-guardian-a405";
++    R405VfsRequest q=r405_vfs_request405(f,R409_VFS_CONTROL,0,sizeof(name));
++    R408OperationTicket ticket;q.flags=op;
++    if(!r405_vfs_before405(f,&q,&ticket))return SQLITE_IOERR;
++    char *value=sqlite3_mprintf("%s",name);
++    int result=r405_vfs_after405(f,&q,ticket,value?SQLITE_OK:SQLITE_NOMEM);
++    if(result!=SQLITE_OK){sqlite3_free(value);return result;}
++    *(char **)arg=value;return SQLITE_OK;
++  }
+   /* No raw parent file/VFS pointer, arbitrary PRAGMA, chunk-size, persist-WAL,
+    * temporary-file or atomic-write escape. SQLite may use its safe fallback. */
+   if(op!=SQLITE_FCNTL_LOCKSTATE&&op!=SQLITE_FCNTL_HAS_MOVED&&op!=SQLITE_FCNTL_DATA_VERSION)
+     return SQLITE_NOTFOUND;
+-  return f->real->pMethods->xFileControl(f->real,op,arg);
++  if(!arg)return SQLITE_MISUSE;
++  if(!f->real->pMethods->xFileControl)return SQLITE_NOTFOUND;
++  union {int i;unsigned u;} value={0};
++  if(op==SQLITE_FCNTL_DATA_VERSION)*(unsigned *)arg=0;else *(int *)arg=0;
++  R405VfsRequest q=r405_vfs_request405(f,R409_VFS_CONTROL,0,0);R408OperationTicket ticket;
++  q.flags=op;
++  if(!r405_vfs_before405(f,&q,&ticket))return SQLITE_IOERR;
++  int rc=f->real->pMethods->xFileControl(f->real,op,&value);
++  q.observed=op==SQLITE_FCNTL_DATA_VERSION?(sqlite3_int64)value.u:(sqlite3_int64)value.i;
++  int result=r405_vfs_after405(f,&q,ticket,rc);
++  if(result==SQLITE_OK){
++    if(op==SQLITE_FCNTL_DATA_VERSION)*(unsigned *)arg=value.u;else *(int *)arg=value.i;
++  }
++  return result;
+ }
+ static int r405_vfs_sector405(sqlite3_file *p){
+-  R405VfsFile *f=r405_vfs_file405(p);return f?f->real->pMethods->xSectorSize(f->real):4096;
++  R405VfsFile *f=r405_vfs_file405(p);
++  if(!f||f->failed)return 0;
++  R405VfsRequest q=r405_vfs_request405(f,R409_VFS_SECTOR,0,0);R408OperationTicket ticket;
++  if(!f->real->pMethods->xSectorSize||!r405_vfs_before405(f,&q,&ticket)){
++    /* This callback cannot return an SQLite error. Poison the connection
++     * rather than let a fallback sector size authorize subsequent writes. */
++    if(!f->failed)r408_vfs_quarantine405(f,&q);
++    return 0;
++  }
++  int sector=f->real->pMethods->xSectorSize(f->real);q.observed=sector;
++  int rc=r405_vfs_after405(f,&q,ticket,SQLITE_OK);
++  if(rc!=SQLITE_OK||sector<=0){
++    if(!f->failed)r408_vfs_quarantine405(f,&q);
++    return 0;
++  }
++  return sector;
+ }
+ static int r405_vfs_characteristics405(sqlite3_file *p){
+   (void)p;return 0; /* no optimistic atomic/powersafe/immutable claims */
+@@ -467,9 +570,13 @@ static int r405_vfs_shm_lock405(sqlite3_file *p,int offset,int n,int flags){
+ }
+ static void r405_vfs_barrier405(sqlite3_file *p){
+   R405VfsFile *f=r405_vfs_file405(p);
+-  /* Memory ordering only: not an fsync, durable receipt or release event. */
+-  if(f&&!f->failed&&f->shmAttached&&f->real->pMethods->iVersion>=2&&f->real->pMethods->xShmBarrier)
++  /* A quarantined mapping still needs ordering until it has been detached.
++   * These fences are not fsync, a successful settlement or provider release. */
++  atomic_thread_fence(memory_order_seq_cst);
++  if(f&&!f->parentClosed&&f->shmAttached&&f->real->pMethods&&
++    f->real->pMethods->iVersion>=2&&f->real->pMethods->xShmBarrier)
+     f->real->pMethods->xShmBarrier(f->real);
++  atomic_thread_fence(memory_order_seq_cst);
+ }
+ static int r405_vfs_shm_unmap405(sqlite3_file *p,int remove){
+   R405VfsFile *f=r405_vfs_file405(p);
+@@ -511,6 +618,22 @@ static const sqlite3_io_methods r405_vfs_methods={
+   r405_vfs_reserved405,r405_vfs_control405,r405_vfs_sector405,r405_vfs_characteristics405,
+   r405_vfs_shm_map405,r405_vfs_shm_lock405,r405_vfs_barrier405,r405_vfs_shm_unmap405,
+   r405_vfs_fetch405,r405_vfs_unfetch405};
++/* Do not advertise SHM or fetch methods that an older parent does not have.
++ * A version-1 parent is not silently upgraded to a WAL-capable parent. */
++static const sqlite3_io_methods r409_vfs_methods1={
++  .iVersion=1,.xClose=r405_vfs_close405,.xRead=r405_vfs_read405,
++  .xWrite=r405_vfs_write405,.xTruncate=r405_vfs_truncate405,.xSync=r405_vfs_sync405,
++  .xFileSize=r405_vfs_size405,.xLock=r405_vfs_lock_file405,.xUnlock=r405_vfs_unlock_file405,
++  .xCheckReservedLock=r405_vfs_reserved405,.xFileControl=r405_vfs_control405,
++  .xSectorSize=r405_vfs_sector405,.xDeviceCharacteristics=r405_vfs_characteristics405};
++static const sqlite3_io_methods r409_vfs_methods2={
++  .iVersion=2,.xClose=r405_vfs_close405,.xRead=r405_vfs_read405,
++  .xWrite=r405_vfs_write405,.xTruncate=r405_vfs_truncate405,.xSync=r405_vfs_sync405,
++  .xFileSize=r405_vfs_size405,.xLock=r405_vfs_lock_file405,.xUnlock=r405_vfs_unlock_file405,
++  .xCheckReservedLock=r405_vfs_reserved405,.xFileControl=r405_vfs_control405,
++  .xSectorSize=r405_vfs_sector405,.xDeviceCharacteristics=r405_vfs_characteristics405,
++  .xShmMap=r405_vfs_shm_map405,.xShmLock=r405_vfs_shm_lock405,
++  .xShmBarrier=r405_vfs_barrier405,.xShmUnmap=r405_vfs_shm_unmap405};
+ static int r405_vfs_open405(sqlite3_vfs *v,const char *path,sqlite3_file *file,int flags,int *out){
+   file->pMethods=NULL;
+   ((R405VfsHandle *)file)->slot=NULL;
+@@ -543,9 +666,15 @@ static int r405_vfs_open405(sqlite3_vfs *v,const char *path,sqlite3_file *file,i
+     sqlite3_vfs *parent=v->pAppData;
+     rc=parent->xOpen(parent,path,f->real,flags,out);
+     rc=r405_vfs_after405(f,&q,ticket,rc);
++    if(rc==SQLITE_OK&&(!f->real->pMethods||f->real->pMethods->iVersion<1||
++      !f->real->pMethods->xClose)){
++      /* The effect really returned OK; do not falsify that result to after().
++       * The unusable handle is a separate retained cleanup obligation. */
++      f->unsettled=1;r408_vfs_quarantine405(f,&q);rc=SQLITE_CANTOPEN;
++    }
+   }
+   if(rc!=SQLITE_OK){
+-    if(f->real->pMethods){
++    if(f->real->pMethods&&f->real->pMethods->xClose){
+       f->parentClosed=1;(void)f->real->pMethods->xClose(f->real);f->real->pMethods=NULL;
+     }
+     /* A failed effect or close is retained; only untouched slots recycle. */
+@@ -553,7 +682,10 @@ static int r405_vfs_open405(sqlite3_vfs *v,const char *path,sqlite3_file *file,i
+     (void)r408_vfs_recycle405(f);
+     return rc;
+   }
+-  ((R405VfsHandle *)file)->slot=f;file->pMethods=&r405_vfs_methods;return SQLITE_OK;
++  ((R405VfsHandle *)file)->slot=f;
++  file->pMethods=f->real->pMethods->iVersion==1?&r409_vfs_methods1:
++    f->real->pMethods->iVersion==2?&r409_vfs_methods2:&r405_vfs_methods;
++  return SQLITE_OK;
+ }
+ static int r405_vfs_delete405(sqlite3_vfs *v,const char *path,int sync){
+   int category=r405_vfs_category405(path);if(category<0)return SQLITE_IOERR_DELETE;
+@@ -593,8 +725,50 @@ static int r405_vfs_delete405(sqlite3_vfs *v,const char *path,int sync){
+   return rc;
+ }
+ static int r405_vfs_access405(sqlite3_vfs *v,const char *path,int flags,int *out){
+-  *out=0;if(r405_vfs_category405(path)<0)return SQLITE_CANTOPEN;
+-  sqlite3_vfs *parent=v->pAppData;return parent->xAccess(parent,path,flags,out);
++  if(!out)return SQLITE_MISUSE;
++  *out=0;int category=r405_vfs_category405(path);
++  if(category<0||(flags!=SQLITE_ACCESS_EXISTS&&flags!=SQLITE_ACCESS_READWRITE&&
++    flags!=SQLITE_ACCESS_READ))return SQLITE_CANTOPEN;
++  /* Access is not a creation route, but still observes the pinned namespace.
++   * Keep the real typed object/ticket (and an independent SHM lease, if any)
++   * until its verification and local-reference settlements both complete. */
++  R405VfsFile *f=r408_vfs_allocate405((unsigned)category,path);
++  if(!f)return SQLITE_FULL;
++  R405VfsRequest q=r405_vfs_request405(f,R409_VFS_ACCESS,0,0);
++  R408OperationTicket ticket;R407VfsGrant grant;q.flags=flags;
++  if(!r407_vfs_grant405(f,&q,&grant)){
++    (void)r408_vfs_recycle405(f);return SQLITE_IOERR_ACCESS;
++  }
++  f->reservation=grant.reservation;f->generation=grant.generation;
++  f->maximum=grant.maximum;f->token=grant.token;f->objectLive=1;
++  if(category==2){f->shm=grant;f->shmState=R408_SHM_RESERVED;}
++  q=r405_vfs_request405(f,R409_VFS_ACCESS,0,0);q.flags=flags;
++  if(!r405_vfs_before405(f,&q,&ticket)){
++    if(!f->failed){
++      if(category==2)(void)r408_vfs_cancel_shm405(f,&q);
++      else if(!r408_vfs_object405(f,&q,R408_OBJECT_CANCEL_BEFORE_EFFECT))
++        r408_vfs_quarantine405(f,&q);
++    }
++    (void)r408_vfs_recycle405(f);return SQLITE_IOERR_ACCESS;
++  }
++  int observed=0;sqlite3_vfs *parent=v->pAppData;
++  int rc=parent->xAccess(parent,path,flags,&observed);q.observed=observed;
++  rc=r405_vfs_after405(f,&q,ticket,rc);
++  if(rc==SQLITE_OK&&category==2){
++    /* Access never attached a SHM mapping. Release just this local lease,
++     * without claiming a detach or a pre-effect cancellation after xAccess. */
++    f->shmState=R408_SHM_RELEASE_PENDING;
++    if(!r408_vfs_shm405(f,&q,R408_SHM_RELEASE_LOCAL_REFERENCE)){
++      r408_vfs_quarantine405(f,&q);rc=SQLITE_IOERR_ACCESS;
++    }else f->shmState=R408_SHM_RELEASED;
++  }
++  if(rc==SQLITE_OK&&
++    !r408_vfs_object405(f,&q,R408_OBJECT_CLOSE_LOCAL_REFERENCE)){
++    r408_vfs_quarantine405(f,&q);rc=SQLITE_IOERR_ACCESS;
++  }
++  if(rc==SQLITE_OK&&!r408_vfs_recycle405(f))rc=SQLITE_IOERR_ACCESS;
++  if(rc==SQLITE_OK)*out=observed;
++  return rc;
+ }
+ static int r405_vfs_fullpath405(sqlite3_vfs *v,const char *path,int size,char *out){
+   if(r405_vfs_category405(path)<0||size<1||strlen(path)>=(size_t)size)return SQLITE_CANTOPEN;
+diff --git a/scripts/p212/vfs-lifecycle-a408.c b/scripts/p212/vfs-lifecycle-a408.c
+index 7bec473..34b7a42 100644
+--- a/scripts/p212/vfs-lifecycle-a408.c
++++ b/scripts/p212/vfs-lifecycle-a408.c
+@@ -159,4 +159,5 @@ int main(void){
+   reset();assert(r405_vfs_delete405(&vfs,"/fixture/catalog.sqlite-shm",1)==SQLITE_OK);
+   assert(!r405_vfs_live&&!refs); /* never acquired a logical mapping reference */
+   puts("{\"event\":\"a408-typed-lifecycle\",\"cases\":12,\"authority\":\"SYNTHETIC_COMPONENT_ONLY\",\"provider\":\"UNKNOWN\"}");
++  return 0;
+ }
+diff --git a/scripts/p212/focused-a409.py b/scripts/p212/focused-a409.py
+new file mode 100644
+index 0000000..819425a
+--- /dev/null
++++ b/scripts/p212/focused-a409.py
+@@ -0,0 +1,183 @@
++"""Focused checks for changed production VFS observations/catalog limits.
++No old aggregate acceptance, fixture ZIP, service, live DB or UFFD probe."""
++import hashlib
++import json
++import os
++from pathlib import Path
++import subprocess
++import sys
++import time
++
++ROOT = Path(__file__).resolve().parents[2]
++P = ROOT / "artifacts/rahal/lib/rawEvidence/persistence"
++OUT = ROOT / "generated-artifacts/p212-a409" / ("focused-" + str(time.time_ns()))
++NODE = ROOT / "generated-artifacts/p212-a33/runtime-recovery-public-verifier/runtime/node-v26.13.0-linux-x64/bin/node"
++SUPPORT = Path("/nix/store/55byk2fn6548ni8ibgd2dyzpmk4z180w-gcc-12.2.0-lib/lib/libatomic.so.1")
++ENV = {"PATH": os.environ["PATH"], "HOME": str(ROOT), "LANG": "C", "LC_ALL": "C",
++       "GIT_OPTIONAL_LOCKS": "0", "GIT_PAGER": "cat", "TERM": "dumb"}
++NENV = {**ENV, "LD_LIBRARY_PATH": str(SUPPORT.parent)}
++OUT.mkdir(parents=True, exist_ok=False, mode=0o700)
++commands, identities = [], []
++before = after = error = None
++retained = None
++if len(sys.argv) == 3 and sys.argv[1] == "--retain-checks":
++    retained = Path(sys.argv[2]).resolve()
++    assert retained.parent == OUT.parent and retained.name.startswith("focused-")
++elif len(sys.argv) != 1:
++    raise SystemExit("Use --retain-checks with an interrupted focused-check directory")
++
++
++def sha(path):
++    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
++
++
++def run(name, args, env=ENV, marker=None):
++    command = list(map(str, args))
++    try:
++        result = subprocess.run(command, cwd=ROOT, env=env, stdout=subprocess.PIPE,
++                                stderr=subprocess.STDOUT, timeout=120)
++        data, code = result.stdout, result.returncode
++    except subprocess.TimeoutExpired as ex:
++        data, code = (ex.stdout or b"") + b"\nFOCUSED_CHECK_TIMEOUT\n", 124
++    log = OUT / (name + ".log")
++    log.write_bytes(data)
++    marked = marker is None or marker in data.decode(errors="replace")
++    commands.append({"name": name, "command": command, "exitCode": code,
++                     "requiredMarkerFound": marked, "log": str(log.relative_to(ROOT)),
++                     "logSHA256": sha(log)})
++    (OUT / "commands.json").write_text(json.dumps(commands, indent=2) + "\n")
++    print(name, code, data.decode(errors="replace")[-1800:], flush=True)
++    if code or not marked:
++        raise RuntimeError(name + "_FAILED")
++    return data.decode()
++
++
++def verify(phase):
++    for path, expected in (
++        (NODE, "0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b"),
++        (SUPPORT, "39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621"),
++    ):
++        one = sha(path)
++        two = subprocess.check_output(["sha256sum", str(path)], env=ENV, text=True).split()[0]
++        elf = subprocess.check_output(["readelf", "-h", str(path)], env=ENV, text=True)
++        assert one == two == expected and "ELF64" in elf and "Advanced Micro Devices X86-64" in elf
++        identities.append({"phase": phase, "path": str(path), "resolved": str(path.resolve()),
++                           "pythonSHA256": one, "sha256sum": two, "elf": elf})
++
++
++def source_identity():
++    output = subprocess.check_output([str(NODE), "--input-type=module", "-e",
++        "import{sourceIdentity}from'./scripts/p212/source-identity.mjs';"
++        "console.log(JSON.stringify(sourceIdentity()))"], cwd=ROOT, env=NENV, text=True)
++    return json.loads(output)
++
++
++def git(*args):
++    # Native qualification stays sanitized. Git is read-only and uses its
++    # ordinary workspace context. A Git child in the sanitized environment
++    # attempted an index lock despite optional-lock suppression; the same
++    # direct read-only command in the workspace context completed.
++    # Never use DANGEROUSLY_ALLOW_GIT to override the preservation boundary.
++    return subprocess.check_output(["git", "--no-optional-locks",
++        "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
++        *args], cwd=ROOT)
++
++
++def retain(name, marker, binaries):
++    """No rerun. Fresh source compilation must reproduce the tested binaries."""
++    assert retained is not None
++    matches = []
++    for fresh_name, prior_name in binaries:
++        fresh, prior = OUT / fresh_name, retained / prior_name
++        assert sha(fresh) == sha(prior), "RETAINED_BINARY_DOES_NOT_MATCH_CURRENT_SOURCE"
++        matches.append({"fresh": str(fresh.relative_to(ROOT)),
++                        "tested": str(prior.relative_to(ROOT)), "sha256": sha(fresh)})
++    log = retained / (name + ".log")
++    assert marker in log.read_text()
++    commands.append({"name": name, "retained": True, "exitCode": 0,
++        "exitCodeEvidence": "Recorded successful shell result before Git-check interruption",
++        "requiredMarkerFound": True, "log": str(log.relative_to(ROOT)),
++        "logSHA256": sha(log), "currentSourceBinaryMatches": matches})
++    (OUT / "commands.json").write_text(json.dumps(commands, indent=2) + "\n")
++    print(name, "RETAINED: byte-identical current-source binaries; not rerun", flush=True)
++
++
++head, branch = git("rev-parse", "HEAD").decode().strip(), git("branch", "--show-current").decode().strip()
++try:
++    assert branch == "chore/dev-workspace-auth-hardening"
++    assert head == "97b895bff12a2457f932d218522cdb0640f4013a"
++    assert not git("diff", "--cached", "--name-only")
++    verify("before")
++    before = source_identity()
++    (OUT / "source-before.json").write_text(json.dumps(before, indent=2) + "\n")
++    sdk = ROOT / "generated-artifacts/p212-a34/sqlite-sdk"
++    flags = ["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
++             "-fstack-usage", "-mtls-dialect=gnu", "-I", sdk]
++    run("compile-observation-paths", flags + ["scripts/p212/vfs-observation-a409.c",
++        "-o", OUT / "observations"])
++    if retained:
++        retain("new-observation-cases", '"cases":26', [("observations", "observations")])
++    else:
++        run("new-observation-cases", [OUT / "observations"], marker='"cases":26')
++    for name in ("catalogReaderA28.node.c", "catalogCombinedA28.node.c"):
++        run("compile-" + name, flags + ["-fPIC", "-shared",
++            "-DRAHAL_A30_REGISTERED_CLEANUP", P / name, "-o", OUT / (name + ".so")])
++    fixture = (retained or OUT) / "uri-fixture"
++    if not retained:
++        fixture.mkdir(mode=0o700)
++    run("compile-public-uri-path", flags + ["-fPIC", "-shared",
++        '-DRAHAL_A407_TEST_ROOT="' + str(fixture) + '"',
++        "scripts/p212/vfs-uri-a409.c", "-o", OUT / "uri-test.so"])
++    if retained:
++        retain("new-public-uri-callbacks", '"event":"a409-uri-fixture-closed"',
++               [("uri-test.so", "uri-test.so"),
++                ("catalogReaderA28.node.c.so", "catalogReaderA28.node.c.so"),
++                ("catalogCombinedA28.node.c.so", "catalogCombinedA28.node.c.so")])
++    else:
++        run("new-public-uri-callbacks", [NODE, "scripts/p212/vfs-uri-a409.mjs",
++            OUT / "uri-test.so", fixture], env=NENV, marker='"event":"a409-uri-fixture-closed"')
++    run("diff-check", ["git", "--no-optional-locks", "-c", "core.fsmonitor=false",
++        "-c", "core.untrackedCache=false", "diff", "--no-ext-diff", "--no-textconv", "--check"],
++        env=None)
++except Exception as ex:
++    error = repr(ex)
++finally:
++    try:
++        verify("after")
++        after = source_identity()
++        assert before == after
++        assert git("rev-parse", "HEAD").decode().strip() == head
++        assert git("branch", "--show-current").decode().strip() == branch
++        assert not git("diff", "--cached", "--name-only")
++    except Exception as ex:
++        error = (error + "; " if error else "") + repr(ex)
++    changed = sorted(set(git("diff", "--name-only").decode().splitlines() +
++                         git("ls-files", "--others", "--exclude-standard").decode().splitlines()))
++    protected = {}
++    for name in ("protected", "health", "historical", "a403"):
++        path = ROOT / "generated-artifacts/p212-a404/baseline" / (name + "-preservation.json")
++        entries = json.loads(path.read_text())
++        rows = entries if isinstance(entries, list) else entries.get("files", [])
++        if isinstance(rows, dict):
++            names = set(rows)
++        else:
++            names = {entry["path"] for entry in rows}
++        protected[name] = sorted(set(changed) & names)
++    if any(protected.values()):
++        error = (error + "; " if error else "") + "PROTECTED_PATH_CHANGED"
++    (OUT / "receipt.json").write_text(json.dumps({
++        "scope": "changed VFS callbacks and catalog profile ONLY",
++        "head": head, "branch": branch, "source": before, "sourceAfter": after,
++        "sourceStable": before == after, "identities": identities, "commands": commands,
++        "changedFiles": changed, "protectedIntersections": protected, "error": error,
++        "productionOwnerWired": False, "guardianHostAuthenticated": False,
++        "providerReservation": "UNKNOWN", "mappingBackingProof": "UNKNOWN",
++        "SOURCE_COMPLETE": False, "BUILD_VERIFIED": error is None,
++        "TEST_VERIFIED": "FOCUSED_ONLY" if error is None else False, "UNIT_CLOSED": False,
++        "gates": {"U1": "CLOSED", "U2": "OPEN", "U3": "NOT_ACTIVATED", "U4": "NOT_ACTIVATED",
++                  "applicationAdmission": "CLOSED", "nativeMaterialization": "REFUSED",
++                  "capacityStatus": "NOT_RESERVED", "accountingComplete": False},
++    }, indent=2) + "\n")
++    print("RECEIPT", (OUT / "receipt.json").relative_to(ROOT), "ERROR", error)
++if error:
++    raise SystemExit(1)
+diff --git a/scripts/p212/vfs-observation-a409.c b/scripts/p212/vfs-observation-a409.c
+new file mode 100644
+index 0000000..0e3ea90
+--- /dev/null
++++ b/scripts/p212/vfs-observation-a409.c
+@@ -0,0 +1,151 @@
++/* Only newly changed production callback/profile paths. The included A408
++ * helpers are synthetic fixtures; its old main is deliberately never run.
++ * No service, production database, provider, UFFD or kernel-policy access. */
++#define main retained_a408_main_not_executed
++#include "vfs-lifecycle-a408.c"
++#undef main
++#include <limits.h>
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/catalogLimitsA38.node.h"
++static unsigned reads409,sizes409,accesses409,controls409,sectors409,barriers409;
++static int short409,controlMissing409,malformed409;
++static sqlite3_int64 size409;
++static unsigned observedControls409;
++static sqlite3_io_methods methods409;
++static int read409(sqlite3_file *p,void *buffer,int n,sqlite3_int64 at){
++  (void)p;(void)at;effects++;reads409++;
++  memset(buffer,short409?0:'R',(size_t)n);
++  if(short409&&n)((char *)buffer)[0]='R';
++  return short409?SQLITE_IOERR_SHORT_READ:SQLITE_OK;
++}
++static int size_fn409(sqlite3_file *p,sqlite3_int64 *out){
++  (void)p;effects++;sizes409++;*out=size409;return SQLITE_OK;
++}
++static int reserved409(sqlite3_file *p,int *out){(void)p;effects++;*out=2;return SQLITE_OK;}
++static int control409(sqlite3_file *p,int op,void *out){
++  (void)p;effects++;controls409++;
++  if(op==SQLITE_FCNTL_DATA_VERSION)*(unsigned *)out=UINT_MAX;else *(int *)out=77;
++  return controlMissing409?SQLITE_NOTFOUND:SQLITE_OK;
++}
++static int sector409(sqlite3_file *p){(void)p;effects++;sectors409++;return 512;}
++static void barrier409(sqlite3_file *p){(void)p;barriers409++;}
++static int open409(sqlite3_vfs *v,const char *path,sqlite3_file *p,int flags,int *out){
++  (void)v;(void)path;(void)flags;(void)out;effects++;
++  p->pMethods=malformed409?NULL:&methods409;return SQLITE_OK;
++}
++static int access409(sqlite3_vfs *v,const char *path,int flags,int *out){
++  (void)v;(void)path;(void)flags;effects++;accesses409++;*out=1;return SQLITE_OK;
++}
++static int verified409(const R405VfsRequest *q,R408OperationTicket t,sqlite3_file *p,int rc){
++  (void)t;(void)p;
++  if(failAfter)return 0;
++  if(q->operation==R409_VFS_CONTROL&&q->flags==SQLITE_FCNTL_DATA_VERSION&&rc==SQLITE_OK){
++    assert(q->observed==UINT_MAX);observedControls409++;
++  }
++  return rc==SQLITE_OK||(q->operation==R409_VFS_READ&&rc==SQLITE_IOERR_SHORT_READ)||
++    (q->operation==R409_VFS_CONTROL&&rc==SQLITE_NOTFOUND);
++}
++static void setup409(void){
++  reset();reads409=sizes409=accesses409=controls409=sectors409=barriers409=0;
++  short409=controlMissing409=malformed409=0;observedControls409=0;size409=4096;
++  methods409=methods;methods409.xRead=read409;methods409.xFileSize=size_fn409;
++  methods409.xCheckReservedLock=reserved409;methods409.xFileControl=control409;
++  methods409.xSectorSize=sector409;methods409.xShmBarrier=barrier409;
++  parent.xOpen=open409;parent.xAccess=access409;r405_vfs_host.after=verified409;
++}
++static int limits409[128],ignore409=-1;
++static int limit409(sqlite3 *db,int id,int value){
++  (void)db;assert(id>=0&&id<128);int old=limits409[id];
++  if(value>=0&&id!=ignore409)limits409[id]=value;
++  return old;
++}
++static void default_limits409(void){
++  for(unsigned i=0;i<128;i++)limits409[i]=500000;
++  ignore409=-1;
++}
++int main(void){
++  unsigned cases=0;R405VfsHandle h;unsigned prior;char bytes[8];sqlite3_int64 size;
++  setup409();h=open408();prior=effects;denyBefore=1;memset(bytes,'X',sizeof(bytes));
++  assert(h.base.pMethods->xRead(&h.base,bytes,sizeof(bytes),0)==SQLITE_IOERR_READ);
++  assert(effects==prior&&!reads409&&!memcmp(bytes,(char[8]){0},8)&&ticketCancels==1);
++  cases++;
++  setup409();h=open408();
++  assert(h.base.pMethods->xRead(&h.base,bytes,sizeof(bytes),0)==SQLITE_OK);
++  assert(reads409==1&&!memcmp(bytes,"RRRRRRRR",8)&&!h.slot->pendingTicket.value);cases++;
++  setup409();h=open408();short409=1;
++  assert(h.base.pMethods->xRead(&h.base,bytes,sizeof(bytes),0)==SQLITE_IOERR_SHORT_READ);
++  assert(bytes[0]=='R'&&!memcmp(bytes+1,(char[7]){0},7)&&!h.slot->failed&&
++    !h.slot->pendingTicket.value);cases++;
++  setup409();h=open408();short409=1;failAfter=1;
++  assert(h.base.pMethods->xRead(&h.base,bytes,sizeof(bytes),0)==SQLITE_IOERR_READ);
++  assert(!memcmp(bytes,(char[8]){0},8)&&h.slot->failed&&h.slot->cleanupCount>=2);cases++;
++  setup409();h=open408();size=-1;denyBefore=1;prior=effects;
++  assert(h.base.pMethods->xFileSize(&h.base,&size)==SQLITE_IOERR_FSTAT);
++  assert(!size&&effects==prior&&!sizes409);cases++;
++  setup409();h=open408();size=0;
++  assert(h.base.pMethods->xFileSize(&h.base,&size)==SQLITE_OK&&size==4096);cases++;
++  setup409();h=open408();size409=8193;size=-1;
++  assert(h.base.pMethods->xFileSize(&h.base,&size)==SQLITE_IOERR_FSTAT);
++  assert(!size&&h.slot->failed&&h.slot->objectLive);cases++;
++  setup409();h=open408();int out=0;
++  assert(h.base.pMethods->xCheckReservedLock(&h.base,&out)==SQLITE_OK&&out==2);cases++;
++  setup409();h=open408();denyBefore=1;prior=effects;out=9;
++  assert(h.base.pMethods->xCheckReservedLock(&h.base,&out)==SQLITE_IOERR_CHECKRESERVEDLOCK);
++  assert(!out&&effects==prior);cases++;
++  setup409();h=open408();unsigned version=0;
++  assert(h.base.pMethods->xFileControl(&h.base,SQLITE_FCNTL_DATA_VERSION,&version)==SQLITE_OK);
++  assert(version==UINT_MAX&&observedControls409==1);cases++;
++  setup409();h=open408();failAfter=1;version=7;
++  assert(h.base.pMethods->xFileControl(&h.base,SQLITE_FCNTL_DATA_VERSION,&version)==SQLITE_IOERR);
++  assert(!version&&h.slot->failed);cases++;
++  setup409();h=open408();controlMissing409=1;out=99;
++  assert(h.base.pMethods->xFileControl(&h.base,SQLITE_FCNTL_LOCKSTATE,&out)==SQLITE_NOTFOUND);
++  assert(!out&&!h.slot->failed&&!h.slot->pendingTicket.value);cases++;
++  setup409();h=open408();denyBefore=1;char *name=(char *)1;prior=effects;
++  assert(h.base.pMethods->xFileControl(&h.base,SQLITE_FCNTL_VFSNAME,&name)==SQLITE_IOERR);
++  assert(!name&&effects==prior&&!controls409);cases++;
++  setup409();out=0;
++  assert(r405_vfs_access405(&vfs,"/fixture/catalog.sqlite",SQLITE_ACCESS_EXISTS,&out)==SQLITE_OK);
++  assert(out==1&&accesses409==1&&!r405_vfs_live&&!refs);cases++;
++  setup409();out=0;
++  assert(r405_vfs_access405(&vfs,"/fixture/catalog.sqlite-shm",SQLITE_ACCESS_EXISTS,&out)==SQLITE_OK);
++  assert(out==1&&!r405_vfs_live&&!refs&&!leaseCancels);cases++;
++  setup409();denyBefore=1;out=9;prior=effects;
++  assert(r405_vfs_access405(&vfs,"/fixture/catalog.sqlite-shm",SQLITE_ACCESS_EXISTS,&out)==SQLITE_IOERR_ACCESS);
++  assert(!out&&effects==prior&&leaseCancels==1&&objectCancels==1&&!r405_vfs_live);cases++;
++  setup409();failAfter=1;out=9;
++  assert(r405_vfs_access405(&vfs,"/fixture/catalog.sqlite",SQLITE_ACCESS_EXISTS,&out)==SQLITE_IOERR);
++  assert(!out&&r405_vfs_live==1&&objectQuarantines&&ticketQuarantines);cases++;
++  setup409();h=open408();
++  assert(h.base.pMethods->xSectorSize(&h.base)==512&&sectors409==1);cases++;
++  setup409();h=open408();denyBefore=1;prior=effects;
++  assert(h.base.pMethods->xSectorSize(&h.base)==0);
++  assert(effects==prior&&!sectors409&&h.slot->failed&&h.slot->objectLive);
++  assert(h.base.pMethods->xWrite(&h.base,"x",1,0)==SQLITE_FULL&&effects==prior);cases++;
++  setup409();h=open408();void volatile *mapped=NULL;
++  assert(h.base.pMethods->xShmMap(&h.base,0,4096,1,&mapped)==SQLITE_OK);
++  R405VfsRequest shm=r407_vfs_shm_request405(h.slot,R405_VFS_SHM,0,4096);
++  r408_vfs_quarantine405(h.slot,&shm);unsigned obligations=h.slot->cleanupCount;
++  h.base.pMethods->xShmBarrier(&h.base);
++  assert(barriers409==1&&h.slot->cleanupCount==obligations&&h.slot->shmAttached);cases++;
++  setup409();methods409.iVersion=1;h=open408();
++  assert(h.base.pMethods->iVersion==1&&!h.base.pMethods->xShmMap&&!h.base.pMethods->xFetch);cases++;
++  setup409();methods409.iVersion=2;h=open408();
++  assert(h.base.pMethods->iVersion==2&&h.base.pMethods->xShmMap&&!h.base.pMethods->xFetch);cases++;
++  setup409();malformed409=1;h=(R405VfsHandle){0};
++  assert(r405_vfs_open405(&vfs,"/fixture/catalog.sqlite",&h.base,
++    SQLITE_OPEN_MAIN_DB|SQLITE_OPEN_READWRITE,NULL)==SQLITE_CANTOPEN);
++  assert(!h.base.pMethods&&!h.slot&&r405_vfs_live==1&&!closes&&r405_vfs_files[0].unsettled);cases++;
++  static const sqlite3_api_routines api={.limit=limit409};sqlite3_api=&api;
++  default_limits409();limits409[SQLITE_LIMIT_SQL_LENGTH]=65535;
++  assert(!catalog_limits38_check(NULL,1)&&limits409[SQLITE_LIMIT_LENGTH]==500000);cases++;
++  default_limits409();ignore409=SQLITE_LIMIT_COLUMN;
++  assert(!catalog_limits38_check(NULL,1));
++  for(unsigned i=0;i<128;i++)assert(limits409[i]==500000);
++  cases++;
++  default_limits409();
++  assert(!catalog_limits38_check(NULL,0)&&catalog_limits38_check(NULL,1)&&
++    catalog_limits38_check(NULL,0));cases++;
++  printf("{\"event\":\"a409-observation-paths\",\"cases\":%u,\"result\":\"CHECKED\","
++    "\"authority\":\"SYNTHETIC_TEST_ONLY\",\"integratedAcceptance\":false}\n",cases);
++  return 0;
++}
+diff --git a/scripts/p212/vfs-uri-a409.c b/scripts/p212/vfs-uri-a409.c
+new file mode 100644
+index 0000000..a346191
+--- /dev/null
++++ b/scripts/p212/vfs-uri-a409.c
+@@ -0,0 +1,89 @@
++/* Test-only producer. Supplies synthetic host callbacks to exercise newly
++ * mediated metadata/read callbacks through Node's real public URI opener.
++ * No production authority producer, SQL setter or private Node layout.
++ * The historical A407 exercise is compiled for helper reuse, NEVER run. */
++#define sqlite3_testvfs407_init retained_a407_exercise_not_executed
++#include "vfs-engine-a407.c"
++#undef sqlite3_testvfs407_init
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/catalogLimitsA38.node.h"
++static unsigned reads409,shorts409,stats409,access409,controls409,sectors409,targets409;
++static int after409(const R405VfsRequest *q,R408OperationTicket ticket,sqlite3_file *p,int rc){
++  if(ticket.value<=900)return 0;
++  if(q->operation==R409_VFS_READ){
++    reads409++;if(rc==SQLITE_IOERR_SHORT_READ){shorts409++;return 1;}
++  }
++  if(q->operation==R409_VFS_SIZE)stats409++;
++  if(q->operation==R409_VFS_ACCESS)access409++;
++  if(q->operation==R409_VFS_CONTROL){
++    controls409++;if(rc==SQLITE_NOTFOUND)return 1;
++  }
++  if(q->operation==R409_VFS_SECTOR)sectors409++;
++  if(q->operation==R405_VFS_HINT&&rc==SQLITE_NOTFOUND)return 1;
++  return after407(q,ticket,p,rc);
++}
++static int target_identity409(sqlite3 *db){
++  sqlite3_vfs *vfs=NULL;sqlite3_file *file=NULL;char *name=NULL;
++  if(sqlite3_file_control(db,"main",SQLITE_FCNTL_VFS_POINTER,&vfs)!=SQLITE_OK||
++    vfs!=&r405_vfs||
++    sqlite3_file_control(db,"main",SQLITE_FCNTL_FILE_POINTER,&file)!=SQLITE_OK||
++    !file||file->pMethods!=&r405_vfs_methods)return 0;
++  R405VfsFile *slot=r405_vfs_file405(file);
++  /* Select membership before dereferencing an untrusted pointer. */
++  unsigned i;
++  for(i=0;i<R405_VFS_FILES;i++)if(slot==&r405_vfs_files[i])break;
++  if(i==R405_VFS_FILES||!r405_vfs_slot_used[i]||!slot->objectLive||
++    slot->failed||slot->category||!slot->connection||slot->generation!=11)return 0;
++  int rc=sqlite3_file_control(db,"main",SQLITE_FCNTL_VFSNAME,&name);
++  int correct=rc==SQLITE_OK&&name&&!strcmp(name,"rahal-guardian-a405");
++  sqlite3_free(name);return correct;
++}
++static void proof409(sqlite3_context *ctx,int argc,sqlite3_value **argv){
++  (void)argc;(void)argv;sqlite3 *db=sqlite3_context_db_handle(ctx);
++  if(!target_identity409(db)||!catalog_limits38_check(db,0)){
++    sqlite3_result_error(ctx,"A409_ACTUAL_TARGET_NOT_VERIFIED",-1);return;
++  }
++  sqlite3_result_int(ctx,1);
++}
++static int capture409(sqlite3 *db,char **error,const sqlite3_api_routines *api){
++  (void)error;
++  if(api!=sqlite3_api)return SQLITE_MISUSE;
++  const char *path=sqlite3_db_filename(db,"main");
++  if(r405_vfs_category405(path)!=0)return SQLITE_OK;
++  if(!target_identity409(db)||!catalog_limits38_check(db,1))return SQLITE_AUTH;
++  targets409++;
++  return sqlite3_create_function_v2(db,"a409_test_target",0,SQLITE_UTF8|SQLITE_DIRECTONLY,
++    NULL,proof409,NULL,NULL,NULL);
++}
++static void totals409(sqlite3_context *ctx,int argc,sqlite3_value **argv){
++  (void)argc;(void)argv;
++  if(targets409!=1||!reads409||!shorts409||!stats409||!access409||!controls409||
++    !sectors409||r405_vfs_live||quarantines407||refs407){
++    sqlite3_result_error(ctx,"A409_NEW_URI_PATHS_NOT_VERIFIED",-1);return;
++  }
++  printf("{\"event\":\"a409-public-uri-callbacks\",\"targets\":%u,\"reads\":%u,"
++    "\"shortReads\":%u,\"sizeQueries\":%u,\"accessQueries\":%u,\"controls\":%u,"
++    "\"sectorQueries\":%u,\"retainedSlots\":%u,\"quarantines\":%u,"
++    "\"host\":\"SYNTHETIC_TEST_ONLY\",\"provider\":\"UNKNOWN\","
++    "\"productionOwnerWired\":false,\"integratedAcceptance\":false}\n",
++    targets409,reads409,shorts409,stats409,access409,controls409,sectors409,
++    r405_vfs_live,quarantines407);
++  sqlite3_result_int(ctx,1);
++}
++__attribute__((visibility("default")))
++int sqlite3_urivfs409_init(sqlite3 *bootstrap,char **error,const sqlite3_api_routines *api){
++  (void)error;int rc=r407_sqlite_bind_engine(api);if(rc!=SQLITE_OK)return rc;
++  R405VfsHost host={.before=before407,.after=after409,.object_settle=object407,
++    .ticket_settle=ticket407,.shm_settle=shm407,.acquire=acquire407,.epoch=17,.namespaceId=19};
++  const char *root=RAHAL_A407_TEST_ROOT;
++  if(strlen(root)>=sizeof(host.root))return SQLITE_CANTOPEN;
++  memcpy(host.root,root,strlen(root)+1);
++  rc=sqlite3_create_function_v2(bootstrap,"a409_test_totals",0,SQLITE_UTF8|SQLITE_DIRECTONLY,
++    NULL,totals409,NULL,NULL,NULL);
++  if(rc!=SQLITE_OK)return rc;
++  rc=sqlite3_auto_extension((void (*)(void))capture409);if(rc!=SQLITE_OK)return rc;
++  rc=r405_vfs_register405(&host);
++  if(rc!=SQLITE_OK){
++    sqlite3_cancel_auto_extension((void (*)(void))capture409);return rc;
++  }
++  return SQLITE_OK_LOAD_PERMANENTLY;
++}
+diff --git a/scripts/p212/vfs-uri-a409.mjs b/scripts/p212/vfs-uri-a409.mjs
+new file mode 100644
+index 0000000..65add6a
+--- /dev/null
++++ b/scripts/p212/vfs-uri-a409.mjs
+@@ -0,0 +1,40 @@
++/* Changed paths only; explicit disposable fixture and sanitized child env.
++ * Test-only automatic callback verifies the ACTUAL Node-opened sqlite3*.
++ * No claim that the production Owner/Guardian bootstrap has been wired. */
++import assert from 'node:assert/strict';
++import {DatabaseSync} from 'node:sqlite';
++import {readFileSync,realpathSync,lstatSync,existsSync} from 'node:fs';
++import {join,relative,sep} from 'node:path';
++import {pathToFileURL} from 'node:url';
++const extension=realpathSync(process.argv[2]),root=realpathSync(process.argv[3]);
++const parts=relative(realpathSync('generated-artifacts/p212-a409'),root).split(sep);
++assert(parts.length===2&&/^focused-[0-9]+$/.test(parts[0])&&parts[1]==='uri-fixture');
++assert.equal(lstatSync(root).mode&0o777,0o700);
++assert.equal(extension,join(realpathSync(join(root,'..')),'uri-test.so'));
++assert(!Object.hasOwn(process.env,'DATABASE_URL')&&!Object.hasOwn(process.env,'MIGRATION_DATABASE_URL'));
++const bootstrap=new DatabaseSync(join(root,'bootstrap.sqlite'),{allowExtension:true});
++let target;
++try{
++  const identity=bootstrap.prepare('SELECT sqlite_version() AS version,sqlite_source_id() AS source').get();
++  assert.equal(identity.version,'3.54.0');
++  assert.equal(identity.source,'2026-10-09 15:46:58 be8d059e9a49089ab2dce5ed26dd87aaf598fdc5fbe0b107c0dd758464bcd5e3');
++  bootstrap.loadExtension(extension,'sqlite3_urivfs409_init');bootstrap.enableLoadExtension(false);
++  const unavailable=pathToFileURL(join(root,'must-not-exist.sqlite'));
++  unavailable.searchParams.set('vfs','unregistered-a409-no-fallback');
++  assert.throws(()=>new DatabaseSync(unavailable.href));
++  assert(!existsSync(join(root,'must-not-exist.sqlite')));
++  const uri=pathToFileURL(join(root,'catalog.sqlite'));
++  uri.searchParams.set('vfs','rahal-guardian-a405');uri.searchParams.set('mode','rwc');
++  target=new DatabaseSync(uri.href,{allowExtension:false});
++  assert.equal(target.prepare('SELECT a409_test_target() AS ok').get().ok,1);
++  target.exec("CREATE TABLE uri_probe(id INTEGER PRIMARY KEY,value TEXT);INSERT INTO uri_probe VALUES(1,'bounded-uri');");
++  assert.equal(target.prepare('SELECT value FROM uri_probe WHERE id=1').get().value,'bounded-uri');
++  assert.equal(target.prepare('SELECT a409_test_target() AS ok').get().ok,1);
++  target.close();target=undefined;
++  assert.equal(bootstrap.prepare('SELECT a409_test_totals() AS ok').get().ok,1);
++}finally{target?.close();bootstrap.close();}
++const mappings=readFileSync('/proc/self/maps','utf8').split('\n').filter(s=>s.includes('libatomic.so.'));
++assert(mappings.length>0&&mappings.every(s=>s.endsWith(
++  '/nix/store/55byk2fn6548ni8ibgd2dyzpmk4z180w-gcc-12.2.0-lib/lib/libatomic.so.1.2.0')));
++console.log(JSON.stringify({event:'a409-uri-fixture-closed',supportMappings:mappings,
++  mappingBackingProof:'UNKNOWN',productionOwnerWired:false,applicationAdmission:'CLOSED'}));

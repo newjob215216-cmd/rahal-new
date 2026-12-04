@@ -1,0 +1,32 @@
+name: RAHAL Fast CI
+on:
+  push:
+    branches: [chore/dev-workspace-auth-hardening]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rahal-fast-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CI: "true"
+  NODE_ENV: test
+jobs:
+  fast:
+    if: github.ref == 'refs/heads/chore/dev-workspace-auth-hardening'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CI_EVIDENCE_DIR: generated-artifacts/ci/${{ github.run_id }}-${{ github.run_attempt }}/fast
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/rahal-setup
+      - name: Types, existing lint, architecture and mapped pure checks
+        run: python3 -B scripts/ci/run.py fast
+      - uses: ./.github/actions/rahal-evidence
+        if: always()
+        env:
+          CI_JOB_STATUS: ${{ job.status }}

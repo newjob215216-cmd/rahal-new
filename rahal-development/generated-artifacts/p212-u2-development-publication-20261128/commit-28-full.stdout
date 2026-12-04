@@ -1,0 +1,711 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.test.ts b/artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.test.ts
+new file mode 100644
+index 0000000..a81c6a0
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.test.ts
+@@ -0,0 +1,110 @@
++/** Pure source facts only; importing producers, SQLite or launchers forbidden. */
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {readFileSync} from 'node:fs';
++import {createHash} from 'node:crypto';
++import {CATALOG_ALLOCATION_BINDINGS,catalogAllocationProof,type CatalogAllocationSources} from './catalogAllocationProof.node.ts';
++import {resourceProof34} from './resourceProofA34.node.ts';
++const sources=Object.fromEntries(Object.keys(CATALOG_ALLOCATION_BINDINGS).map(file=>
++  [file,readFileSync(new URL('./'+file,import.meta.url),'utf8')])) as CatalogAllocationSources;
++const proof=()=>catalogAllocationProof(sources);
++const site=(id:string)=>proof().sites.find(s=>s.id===id)!;
++const hash=(text:string)=>createHash('sha256').update(text).digest('hex');
++test('semantic allocation: exact live producer bindings and deterministic frozen output',()=>{
++  const p=proof();
++  assert.equal(p.bindings.length,11);assert.equal(p.sites.length,8);
++  assert.equal(new Set(p.sites.map(s=>s.id)).size,p.sites.length);
++  assert.equal(JSON.stringify(p),JSON.stringify(proof()));assert.ok(Object.isFrozen(p.sites));
++  for(const s of p.sites){
++    const name=s.source.path.split('/').at(-1)! as keyof CatalogAllocationSources;
++    assert.equal(s.source.sha256,hash(sources[name]));
++    assert.equal(sources[name].slice(s.source.offset,s.source.offset+s.source.text.length),s.source.text);
++  }
++});
++for(const file of Object.keys(CATALOG_ALLOCATION_BINDINGS) as (keyof CatalogAllocationSources)[]){
++  test('semantic allocation: stale source refuses '+file,()=>{
++    assert.throws(()=>catalogAllocationProof({...sources,[file]:sources[file]+'\n'}),/STALE_SOURCE/);
++  });
++}
++test('semantic allocation: wrong producer cannot inherit a valid arena binding',()=>{
++  const file='catalogAcquireA28.node.ts';
++  assert.throws(()=>catalogAllocationProof({...sources,[file]:sources[file].replace(
++    'Buffer.allocUnsafeSlow(CATALOG_BOUNDS28.bodyBytes+32)','Buffer.allocUnsafeSlow(1)')}),/STALE_SOURCE/);
++  assert.equal(site('CatalogArena').source.symbol,'acquirePrivateRowBody28');
++  assert.equal(site('CatalogArena').maximumPayloadBytes,262144);
++  assert.equal(site('ReaderRowStatic').maximumPayloadBytes,65536);
++});
++test('semantic allocation: missing pre-effect gate cannot become admission',()=>{
++  for(const file of ['privateConnectionA29.node.ts','productionInspectionSession.node.ts'] as const)
++    assert.throws(()=>catalogAllocationProof({...sources,[file]:sources[file].replace(
++      'requireWholeInspectionMaterialization29(memoryBudget);','')}),/STALE_SOURCE/);
++  const p=proof();
++  assert.equal(p.admission,'REFUSED');
++  assert.match(site('CatalogArena').missingProof,/No whole-engine gate in exported private body/);
++  assert.match(site('SQLiteColumnBytesConversion').preventivePoint,/No demonstrated preventive/);
++  assert.equal(site('SQLiteColumnBytesConversion').maximumPayloadBytes,null);
++});
++test('semantic allocation: multiplicity is per invocation or image, never global or physical reclamation',()=>{
++  assert.equal(site('ReaderRowStatic').scope,'PER_LOADED_EXTENSION_IMAGE');
++  assert.match(site('ReaderRowStatic').lifetime.start,/BEFORE atomic/);
++  assert.match(site('ReaderRowStatic').lifetime.end,/destroy only resets/);
++  assert.equal(site('CatalogArena').maximumInstancesInScope,1);
++  assert.equal(site('ScalarJSChunk').maximumInstancesInScope,null);
++  for(const s of proof().sites){
++    assert.equal(s.globalMaximumInstances,null);
++    assert.equal(s.allocatorAlignmentAndMetadataBytes,null);
++    assert.equal(s.lifetime.physicalReleaseProved,false);
++  }
++});
++test('semantic allocation: teardown and native result copies retain conservative overlap',()=>{
++  const p=proof();
++  assert.ok(p.overlap.some(e=>e.from==='CatalogArena'&&e.to==='PrivateReceiver'));
++  assert.ok(p.overlap.some(e=>e.from==='ReaderRowStatic'&&e.to==='SQLiteResultCopy'));
++  assert.ok(p.overlap.every(e=>!e.exclusivityProved));
++  assert.ok(p.sites.every(s=>s.lifetime.retainedThroughTeardown));
++  assert.equal(p.cleanup.terminalReleaseProved,false);assert.equal(p.cleanup.armedBeforeBegin,true);
++  assert.equal(p.ledger.worker.selectedWirePayloadMaximum,524288);
++  assert.equal(p.ledger.teardown.maximum,null);assert.equal(p.ledger.teardown.coexistsWithAllRetainedSites,true);
++});
++test('semantic allocation: missing or accessor source is refused without invoking it',()=>{
++  assert.throws(()=>catalogAllocationProof({} as CatalogAllocationSources),/SOURCE_INPUT/);
++  let invoked=false;
++  const altered={...sources};
++  Object.defineProperty(altered,'catalogReaderA28.node.c',{get(){invoked=true;return sources['catalogReaderA28.node.c'];}});
++  assert.throws(()=>catalogAllocationProof(altered),/SOURCE_INPUT/);assert.equal(invoked,false);
++});
++test('semantic allocation: existing whole-engine proof consumes source facts but stays non-admissible',()=>{
++  assert.equal(resourceProof34().catalogSemanticAllocation,null);
++  const p=resourceProof34(undefined,sources),s=p.catalogSemanticAllocation!;
++  assert.deepEqual(s,proof());assert.equal(p.maximumEngineBytes,null);
++  assert.equal(p.memory.maximumBytes,null);assert.equal(p.accountingComplete,false);
++  assert.ok(s.sites.every(t=>t.admissible===false));
++  assert.equal(s.U2,'OPEN');assert.equal(s.U3,'NOT_ACTIVATED');assert.equal(s.U4,'NOT_ACTIVATED');
++});
++test('semantic allocation: maintained reviewed arena inventory matches the live source',()=>{
++  const inventory=readFileSync(new URL('../../../../../scripts/p212/allocation-review-a402.mjs',import.meta.url),'utf8');
++  assert.ok(inventory.includes("sha256:'"+hash(sources['catalogAcquireA28.node.ts'])+"'"));
++});
++test('semantic mutation: wrong multiplicity cannot reuse the reviewed single-image binding',()=>{
++  const file='catalogReaderA28.node.c';
++  assert.throws(()=>catalogAllocationProof({...sources,[file]:sources[file].replace(
++    'static Reader reader_arena405;','static Reader reader_arena405[2];')}),/STALE_SOURCE/);
++  const p=proof();
++  assert.throws(()=>{(p.sites[0] as unknown as {globalMaximumInstances:number}).globalMaximumInstances=1;},TypeError);
++  assert.equal(p.sites[0].globalMaximumInstances,null);
++});
++test('semantic mutation: altered native teardown cannot inherit the reviewed lifetime',()=>{
++  const file='catalogReaderA28.node.c',text=sources[file];
++  const altered=text.replace('memset(s,0,sizeof(*s));','/* removed teardown */');
++  assert.notEqual(altered,text);
++  assert.throws(()=>catalogAllocationProof({...sources,[file]:altered}),/STALE_SOURCE/);
++});
++test('semantic mutation: a removed cleanup edge cannot assert teardown exclusivity',()=>{
++  const file='catalogAcquireA28.node.ts',text=sources[file];
++  const altered=text.replace('a28_catalog_cleanup(${completed?0:1})','a28_catalog_cleanup(0)');
++  assert.notEqual(altered,text);
++  assert.throws(()=>catalogAllocationProof({...sources,[file]:altered}),/STALE_SOURCE/);
++  const p=proof();
++  assert.throws(()=>{(p.overlap[0] as unknown as {exclusivityProved:boolean}).exclusivityProved=true;},TypeError);
++  assert.equal(p.overlap[0].exclusivityProved,false);
++});
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.ts
+new file mode 100644
+index 0000000..75e13c6
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.ts
+@@ -0,0 +1,177 @@
++/** Exact-source semantic accounting, not an admission issuer.
++ * Reads supplied source TEXT only. Never imports producers or opens SQLite.
++ * Per-call payload facts do not prove allocator, retention or actor maxima. */
++import {createHash} from 'node:crypto';
++import {freezeData} from '../serialization.ts';
++import {CATALOG_BOUNDS28} from './inspectionLimitsA33.node.ts';
++
++export const CATALOG_ALLOCATION_BINDINGS = Object.freeze({
++  'catalogReaderA28.node.c':'a32214695b64f95bdaf87a938e093e87b9073871bb33b82c25f2d391f5367273',
++  'catalogAcquireA28.node.ts':'14b81ea1b648e47f3926a2edbc83ba4e072a335a74f4e629088517fc4be4dcd6',
++  'boundedObservation.node.ts':'c6bf1e2c40177b7a8a77b96a226436f432b853c1f7876608f299fa4ee343e1f2',
++  'boundedComparator.node.ts':'422d9adf6595625cc58cca02151f2ad7c447cb73ffd5304f79bf27fc178fd8a3',
++  'inspectionLimitsA33.node.ts':'9b642b7bd8fc589a9dc61712a04057f4a0aa8f730fabc90f0897190606e3e506',
++  'workerTransformA28.node.mjs':'66d91e7d4d502a6f7b5d0fab460acaed003e608f101d28502fe8dd5a23b48486',
++  'workerTransformA29.node.mjs':'0d5baa2ecc2ec0add6ee1f942deb723f2922823b2623636ec76228503b020bc8',
++  'inspectionAdmissionA29.node.ts':'e49af79cda3fdc90753d985b62630418b208353186288c8420ab353aeaee6c1d',
++  'privateConnectionA29.node.ts':'d0811ba3d4b9335c0752f41e068a2f92bbe23ac68f96b5f980301ee81b21edba',
++  'productionInspectionSession.node.ts':'a147e191c26489769d49a0948b0658d4f6da42462c8b6ff3f597f5ee1ba97bf6',
++  'inspectionCleanup.node.ts':'985033bfbe4e00828c6a44e36726af3b5813935023c1b0c97c281697576ba83f',
++} as const);
++type File = keyof typeof CATALOG_ALLOCATION_BINDINGS;
++export type CatalogAllocationSources = Readonly<Record<File,string>>;
++const prefix='artifacts/rahal/lib/rawEvidence/persistence/';
++const sha=(text:string)=>createHash('sha256').update(text,'utf8').digest('hex');
++const check=(value:unknown,reason:string):void=>{
++  if(!value)throw Error('CATALOG_ALLOCATION_'+reason);
++};
++
++export function catalogAllocationProof(sources:CatalogAllocationSources) {
++  // Reject accessors before reading supplied values. Neither this function nor
++  // a valid result can manufacture a native R39 admission credential.
++  check(sources!==null&&typeof sources==='object'&&
++    [Object.prototype,null].includes(Object.getPrototypeOf(sources)),'SOURCE_RECORD');
++  const bindings=Object.entries(CATALOG_ALLOCATION_BINDINGS).map(([name,expected])=>{
++    const descriptor=Object.getOwnPropertyDescriptor(sources,name);
++    check(descriptor&&'value' in descriptor&&typeof descriptor.value==='string','SOURCE_INPUT:'+name);
++    const actual=sha(descriptor!.value);
++    check(actual===expected,'STALE_SOURCE:'+name);
++    return {path:prefix+name,sha256:actual};
++  });
++  const anchor=(file:File,symbol:string,text:string)=>{
++    const source=sources[file],offset=source.indexOf(text);
++    check(offset>=0&&source.indexOf(text,offset+1)<0,'SOURCE_SHAPE:'+file+':'+symbol);
++    return {path:prefix+file,symbol,sha256:CATALOG_ALLOCATION_BINDINGS[file],
++      line:source.slice(0,offset).split('\n').length,offset,text};
++  };
++  const producer=anchor('catalogAcquireA28.node.ts','acquirePrivateRowBody28',
++    'const arena=Buffer.allocUnsafeSlow(CATALOG_BOUNDS28.bodyBytes+32)');
++  const reader=anchor('catalogReaderA28.node.c','reader_arena405','static Reader reader_arena405;');
++  const send=anchor('catalogReaderA28.node.c','send_row28',
++    'sqlite3_result_blob(c,s->row,(int)length,SQLITE_TRANSIENT);');
++  const columnBytes=anchor('catalogReaderA28.node.c','next / column_bytes',
++    'int size=sqlite3_column_bytes(s->stmt,(int)col);');
++  const columnText=anchor('catalogReaderA28.node.c','next / column_text',
++    'text=sqlite3_column_text(s->stmt,(int)col);');
++  const rowCheck=anchor('catalogReaderA28.node.c','next / row guard',
++    'if(at>ROWMAX-5||n>ROWMAX-at-5)');
++  const textCheck=anchor('catalogReaderA28.node.c','next / cell guard',
++    'if(size<0||size>CELLMAX)');
++  const receiver=anchor('boundedObservation.node.ts','receiver',
++    'static receiver(length:number,digest:string,maximum:number){');
++  return build();
++
++  function build() {
++    const acquire=sources['catalogAcquireA28.node.ts'];
++    const cleanup=anchor('catalogAcquireA28.node.ts','acquirePrivateRowBody28 cleanup',
++      '},()=>insist(scalar(db,`SELECT a28_catalog_cleanup(${completed?0:1}) AS v`)===1,');
++    const guardedEntry=anchor('catalogAcquireA28.node.ts','acquireCompletePhysicalObservation28',
++      'requireA22MemoryAdmission(memoryBudget);');
++    const factory=anchor('privateConnectionA29.node.ts','prepareProductionStoreInspection29',
++      'export async function prepareProductionStoreInspection29');
++    const issuer=anchor('productionInspectionSession.node.ts','beginProductionInspectionSession',
++      'export function beginProductionInspectionSession');
++    const gate='requireWholeInspectionMaterialization29(memoryBudget);';
++    const factoryBody=sources['privateConnectionA29.node.ts'].slice(factory.offset);
++    check(factoryBody.indexOf(gate)>=0&&factoryBody.indexOf(gate)<
++      factoryBody.indexOf('beginProductionInspectionSession(root,waitMs,memoryBudget)'),
++      'FACTORY_PRE_EFFECT_GATE');
++    check(sources['productionInspectionSession.node.ts'].slice(issuer.offset).includes(gate),
++      'ISSUER_PRE_EFFECT_GATE');
++    check(columnBytes.offset<textCheck.offset&&textCheck.offset<rowCheck.offset&&
++      rowCheck.offset<columnText.offset,'NATIVE_CHECK_ORDER');
++    const bodyStart=acquire.indexOf('export function acquirePrivateRowBody28(');
++    check(bodyStart>=0&&acquire.indexOf('let completed=false;',bodyStart)<
++      acquire.indexOf('return withInspectionCleanup(',bodyStart)&&
++      cleanup.offset>producer.offset,'CLEANUP_LIFETIME');
++    const callers=[
++      anchor('workerTransformA28.node.mjs','rowWorkerSource28','captured=acquirePrivateRowWire28(db);'),
++      anchor('catalogAcquireA28.node.ts','acquirePrivateRowWire28','const acquired=acquirePrivateRowBody28(db)'),
++      guardedEntry,factory,issuer,
++    ];
++    const row=CATALOG_BOUNDS28.rowBytes,wire=CATALOG_BOUNDS28.bodyBytes+32;
++    const site=(id:string,source:typeof producer,actor:string,payload:number|null,
++      count:number|null,scope:string,start:string,end:string,guard:string,missing:string)=>({
++      id,source,actor,maximumPayloadBytes:payload,maximumInstancesInScope:count,scope,
++      globalMaximumInstances:null,allocatorAlignmentAndMetadataBytes:null,
++      lifetime:{start,end,retainedThroughTeardown:true,physicalReleaseProved:false},
++      preventivePoint:guard,missingProof:missing,admissible:false,
++    });
++    const sites=[
++      site('CatalogArena',producer,'WORKER',wire,1,'PER_INVOCATION',
++        'After profile/begin scalar returns, at allocUnsafeSlow',
++        'All WeakMap wire views and caller/transport retainers released, GC timing UNKNOWN',
++        'Native profile and begin precede allocation; no local whole-engine admission in private body',
++        'No whole-engine gate in exported private body; producer possession is not authority'),
++      site('ReaderRowStatic',reader,'WORKER',row,1,'PER_LOADED_EXTENSION_IMAGE',
++        'Image load, BEFORE atomic reader claim',
++        'Permanent DSO/process destruction; destroy only resets static workspace',
++        'Atomic claim prevents concurrent use in one image, NOT the static allocation',
++        'Reader sizeof remainder, image count, load-time admission, alignment and residency UNKNOWN'),
++      site('SQLiteResultCopy',send,'WORKER',row,1,'PER_SEND_CALL',
++        'sqlite3_result_blob SQLITE_TRANSIENT',
++        'SQLite value/binding destruction; not scalar statement.close alone',
++        'length<=ROWMAX and remaining TOTALMAX before result_blob',
++        'SQLite allocator overhead, retained previous results and binding overlap UNKNOWN'),
++      site('SQLiteColumnBytesConversion',columnBytes,'WORKER',null,null,'PER_COLUMN_CONVERSION',
++        'sqlite3_column_bytes BEFORE size and row checks',
++        'SQLite statement/value and conversion-cache destruction',
++        'No demonstrated preventive allocation guard before SQLite conversion',
++        'CELLMAX rejects returned length after possible engine allocation; NOT pre-effect proof'),
++      site('SQLiteColumnText',columnText,'WORKER',null,null,'PER_COLUMN_CONVERSION',
++        'sqlite3_column_text after cell/row/body guards',
++        'SQLite statement/value conversion-cache destruction',
++        'Cell/row/body guard before explicit text/copy, not all SQLite internal effects',
++        'Actual SQLite conversion ownership and allocator maxima UNKNOWN'),
++      site('ScalarJSChunk',anchor('catalogAcquireA28.node.ts','scalar / chunk',
++        "const chunk=scalar(db,'SELECT a28_catalog_next() AS v');"),
++        'WORKER',row,null,'PER_ACCEPTED_RESULT',
++        'Native-to-JS result returned BEFORE chunk.length check',
++        'All previous chunks and statement result retainers reclaimed; GC timing UNKNOWN',
++        'Native ROWMAX limits payload; JS check occurs after conversion',
++        'Count of simultaneously retained previous chunks and Node Buffer copy costs UNKNOWN'),
++      site('PrivateReceiver',receiver,'WORKER',wire,1,'PER_INVOCATION',
++        'receiver after source arena subarray created',
++        'owned WeakMap, observation and BinaryCell retainers destroyed; GC timing UNKNOWN',
++        'receiver length/digest bounds precede allocation, not whole-engine proof',
++        'Distinct source and receiver coexist; allocator/V8/GC overhead UNKNOWN'),
++      site('ComparatorWorkspace',anchor('boundedComparator.node.ts','compareBoundedV2',
++        'const digest=o.digest,bits=new Uint16Array(86),seen=new Uint8Array(64),groups=new Uint8Array(64),seqSeen=new Uint8Array(64);'),
++        'WORKER_OR_SUPERVISOR',86*2+64*3,1,'PER_COMPARISON_TYPED_PAYLOAD_ONLY',
++        'After assertBoundedObservation',
++        'Comparison callbacks, BinaryCell wrappers and result retainers destroyed',
++        'Branded observation validation precedes typed buffers; not allocation admission',
++        'Static expected cache, BinaryCell/closures/strings/object/header/allocator overhead UNKNOWN'),
++    ];
++    const overlap=[
++      ['CatalogArena','PrivateReceiver','Distinct backing stores during sink.write/end and comparison'],
++      ['ReaderRowStatic','SQLiteResultCopy','SQLITE_TRANSIENT explicitly copies while permanent row exists'],
++      ['SQLiteResultCopy','ScalarJSChunk','Conservative native/binding overlap; no destruction receipt'],
++      ['CatalogArena','ScalarJSChunk','arena.set copies chunk; prior GC reclamation not proved'],
++      ['PrivateReceiver','ComparatorWorkspace','Comparator consumes retained branded receiver'],
++      ['CatalogArena','ReaderRowStatic','Permanent row image remains through JS cleanup and transport'],
++    ].map(([from,to,basis])=>({from,to,basis,exclusivityProved:false}));
++    return freezeData({
++      format:'RAHAL_CATALOG_SEMANTIC_ALLOCATION_V1',bindings,callers,sites,overlap,
++      cleanup:{source:cleanup,armedBeforeBegin:true,
++        statement:'scalar uses withInspectionCleanup and exact statement.close on use success/failure',
++        native:'cleanup28 aborts on failure; finalize_statement28 consumes stmt pointer once; destroy resets static image only',
++        ownership:'nativeWire28 and owned WeakMaps retain different backing stores; no release inferred from statement close',
++        terminalReleaseProved:false},
++      ledger:{
++        worker:{selectedWirePayloadMaximum:2*wire,selectedTypedComparatorPayload:86*2+64*3,
++          previousChunksRetainedMaximum:null,totalMaximum:null},
++        supervisor:{receiverIsDistinctFromWorker:true,totalMaximum:null},
++        crossProcess:{globalActors:null,globalInvocations:null,totalMaximum:null},
++        teardown:{coexistsWithAllRetainedSites:true,maximum:null},
++        nextFrameCallsPerSuccessfulInvocation:CATALOG_BOUNDS28.rows+CATALOG_BOUNDS28.projections+1,
++        countMeaning:'Successful frames plus EOF; not all-path call count, physical retained count or global multiplicity',
++      },
++      runtime:{node:'26.13.0',sqlite:'3.54.0',observedRuntime:false,
++        meaning:'Referenced pinned producer versions; this pure source model does not verify a loaded image'},
++      maximumEngineBytes:null,accountingComplete:false,admission:'REFUSED',
++      applicationAdmission:'CLOSED',nativeMaterialization:'REFUSED',capacityStatus:'NOT_RESERVED',
++      U2:'OPEN',U3:'NOT_ACTIVATED',U4:'NOT_ACTIVATED',
++    } as const);
++  }
++}
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/physicalCatalogFile.node.test.ts b/artifacts/rahal/lib/rawEvidence/persistence/physicalCatalogFile.node.test.ts
+index 9026991..26c9e5a 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/physicalCatalogFile.node.test.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/physicalCatalogFile.node.test.ts
+@@ -11,6 +11,7 @@ import { copyFileSync, constants, existsSync, lstatSync, mkdtempSync, readFileSy
+ import { dirname, join, sep } from 'node:path';
+ import { createHash } from 'node:crypto';
+ import { withInspectionCleanup } from './inspectionCleanup.node.ts';
++import { physicalFixtureIdentity, assertPhysicalFixturePreserved } from './physicalFixtureIdentity.node.ts';
+ 
+ assert.equal(process.versions.node, '26.13.0', 'APPROVED_RUNTIME_REQUIRED_NOT_TOOLING_NODE');
+ assert.ok(!('DATABASE_URL' in process.env) && !('MIGRATION_DATABASE_URL' in process.env));
+@@ -102,8 +103,8 @@ function fixture<T>(use: (db: Db, source: string) => T, schema = V2_RETAINED_SCH
+     'scratch.sqlite', 'scratch.sqlite-wal', 'scratch.sqlite-shm']);
+   return withInspectionCleanup(() => {
+     const db = new sqlite.Database(assertFixturePath(source));
+-    observeConnection?.(db, source);
+     withInspectionCleanup(() => {
++      observeConnection?.(db, source);
+       applyV2ScratchLimits(db, limits);
+       const identity = rows(db, 'SELECT sqlite_version() AS version, sqlite_source_id() AS source', 1)[0];
+       assert.equal(identity.version, '3.54.0');
+@@ -121,16 +122,18 @@ function fixture<T>(use: (db: Db, source: string) => T, schema = V2_RETAINED_SCH
+     }, () => db.close());
+     // No writer/connection survives this checkpoint; source is fixture-owned.
+     // This is not a replacement for a production trusted inspection lease.
+-    const original = digest(source);
++    const original = physicalFixtureIdentity(source);
+     assert.ok(statSync(source).size > 0 && statSync(source).size <= 67108864);
+     assert.equal(statSync(source).size, checkpointBytes, 'CHECKPOINT_PAGE_SIZE_BINDING');
+     copyFileSync(source, scratch, constants.COPYFILE_EXCL);
+     assert.equal(statSync(scratch).size, checkpointBytes);
+     return withInspectionCleanup(() => {
+       const inspected = new sqlite.Database(assertFixturePath(scratch));
+-      observeConnection?.(inspected, scratch);
+-      return withInspectionCleanup(() => { profile(inspected); return use(inspected, source); }, () => inspected.close());
+-    }, () => assert.equal(digest(source), original, 'ORIGINAL_FIXTURE_IMMUTABILITY'));
++      return withInspectionCleanup(() => {
++        observeConnection?.(inspected, scratch);
++        profile(inspected); return use(inspected, source);
++      }, () => inspected.close());
++    }, () => assertPhysicalFixturePreserved(original));
+   }, () => {
+     // Refuse unknown/symlinked objects rather than recursive deletion.
+     const names = readdirSync(directory);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/physicalFixtureIdentity.node.test.ts b/artifacts/rahal/lib/rawEvidence/persistence/physicalFixtureIdentity.node.test.ts
+new file mode 100644
+index 0000000..a61c667
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/physicalFixtureIdentity.node.test.ts
+@@ -0,0 +1,63 @@
++/** Filesystem-only negative controls. Never imports SQLite or the R5 DB suite. */
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {mkdtempSync,writeFileSync,unlinkSync,rmdirSync,renameSync,chmodSync,linkSync,
++  symlinkSync,truncateSync,statSync,utimesSync,readdirSync,readFileSync} from 'node:fs';
++import {tmpdir} from 'node:os';
++import {join} from 'node:path';
++import {physicalFixtureIdentity,assertPhysicalFixturePreserved} from './physicalFixtureIdentity.node.ts';
++function fixture(use:(path:string,dir:string)=>void){
++  const dir=mkdtempSync(join(tmpdir(),'rahal-p212-r5-identity-')),path=join(dir,'original.sqlite');
++  writeFileSync(path,'owned fixture bytes, not a SQLite database');
++  try{use(path,dir);}finally{
++    // Test owns every explicitly named artifact, including intentional links.
++    const names=readdirSync(dir);assert.ok(names.every(n=>['original.sqlite','replacement','alias','outside'].includes(n)));
++    chmodSync(dir,0o700);for(const name of names)unlinkSync(join(dir,name));rmdirSync(dir);
++  }
++}
++test('R5 fixture identity: stable bytes and backing identity, no production authority',()=>fixture(path=>{
++  const before=physicalFixtureIdentity(path),after=assertPhysicalFixturePreserved(before);
++  assert.deepEqual(after,before);assert.equal(before.scope,'OWNED_PHYSICAL_FIXTURE_ONLY');
++  assert.match(before.sha256,/^[0-9a-f]{64}$/);assert.equal(before.links,'1');assert.ok(Object.isFrozen(before));
++}));
++test('R5 fixture identity: byte-identical replacement is not the same original',()=>fixture((path,dir)=>{
++  const before=physicalFixtureIdentity(path),replacement=join(dir,'replacement');
++  writeFileSync(replacement,'owned fixture bytes, not a SQLite database');renameSync(replacement,path);
++  assert.throws(()=>assertPhysicalFixturePreserved(before),/ORIGINAL_IDENTITY_OR_BYTES_CHANGED/);
++}));
++test('R5 fixture identity: same-sized modified content is rejected',()=>fixture(path=>{
++  const before=physicalFixtureIdentity(path);writeFileSync(path,'OWNED fixture bytes, not a SQLite database');
++  assert.throws(()=>assertPhysicalFixturePreserved(before),/ORIGINAL_IDENTITY_OR_BYTES_CHANGED/);
++}));
++test('R5 fixture identity: restored timestamp cannot conceal a content-preserving rewrite',()=>fixture(path=>{
++  const before=physicalFixtureIdentity(path),s=statSync(path);
++  writeFileSync(path,'owned fixture bytes, not a SQLite database');utimesSync(path,s.atime,s.mtime);
++  assert.throws(()=>assertPhysicalFixturePreserved(before),/ORIGINAL_IDENTITY_OR_BYTES_CHANGED/);
++}));
++test('R5 fixture identity: permissions are part of preservation',()=>fixture(path=>{
++  const before=physicalFixtureIdentity(path);chmodSync(path,0o400);
++  assert.throws(()=>assertPhysicalFixturePreserved(before),/ORIGINAL_IDENTITY_OR_BYTES_CHANGED/);
++}));
++test('R5 fixture identity: an extra hard-link refuses ownership',()=>fixture((path,dir)=>{
++  const before=physicalFixtureIdentity(path);linkSync(path,join(dir,'alias'));
++  assert.throws(()=>assertPhysicalFixturePreserved(before),/REGULAR_SINGLE_LINK/);
++}));
++test('R5 fixture identity: symlink replacement is never followed',()=>fixture((path,dir)=>{
++  const before=physicalFixtureIdentity(path),outside=join(dir,'outside');
++  renameSync(path,outside);symlinkSync(outside,path);
++  assert.throws(()=>assertPhysicalFixturePreserved(before),/REGULAR_SINGLE_LINK/);
++}));
++test('R5 fixture identity: size cap is checked before hashing a sparse oversized object',()=>fixture(path=>{
++  truncateSync(path,67108865);assert.throws(()=>physicalFixtureIdentity(path),/FILE_TYPE_OR_SIZE/);
++}));
++test('R5 fixture identity: fixture directory must remain private',()=>fixture((path,dir)=>{
++  chmodSync(dir,0o755);assert.throws(()=>physicalFixtureIdentity(path),/PRIVATE_DIRECTORY/);
++}));
++test('R5 fixture source: original identity is consumed and observer callbacks are inside armed cleanup',()=>{
++  const source=readFileSync(new URL('./physicalCatalogFile.node.test.ts',import.meta.url),'utf8');
++  assert.ok(source.includes('const original = physicalFixtureIdentity(source);'));
++  assert.ok(source.includes('}, () => assertPhysicalFixturePreserved(original));'));
++  assert.ok(source.includes('withInspectionCleanup(() => {\n      observeConnection?.(db, source);'));
++  assert.ok(source.includes('return withInspectionCleanup(() => {\n        observeConnection?.(inspected, scratch);'));
++  // No runtime fixture harness or SQLite import is executed by this assertion.
++});
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/physicalFixtureIdentity.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/physicalFixtureIdentity.node.ts
+new file mode 100644
+index 0000000..0a01132
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/physicalFixtureIdentity.node.ts
+@@ -0,0 +1,51 @@
++/** Maintained R5 fixture preservation only. This is NOT a production lease,
++ * frozen runtime verifier, mapping identity proof or inspection admission. */
++import {openSync,closeSync,readSync,fstatSync,lstatSync,realpathSync,constants} from 'node:fs';
++import type {BigIntStats} from 'node:fs';
++import {dirname,resolve,basename} from 'node:path';
++import {createHash} from 'node:crypto';
++import {withInspectionCleanup} from './inspectionCleanup.node.ts';
++const requireFact=(ok:unknown,code:string):void=>{if(!ok)throw Error('R5_FIXTURE_'+code);};
++const fields=(s:BigIntStats)=>({
++  device:s.dev.toString(),inode:s.ino.toString(),mode:s.mode.toString(),
++  uid:s.uid.toString(),gid:s.gid.toString(),links:s.nlink.toString(),
++  bytes:s.size.toString(),mtimeNs:s.mtimeNs.toString(),ctimeNs:s.ctimeNs.toString(),
++});
++export function physicalFixtureIdentity(path:string){
++  requireFact(path===resolve(path)&&basename(path)==='original.sqlite','OWNED_ORIGINAL_PATH');
++  const parent=dirname(path),directory=lstatSync(parent,{bigint:true});
++  requireFact(directory.isDirectory()&&!directory.isSymbolicLink()&&
++    realpathSync(parent)===parent&&(directory.mode&0o777n)===0o700n&&
++    directory.uid===BigInt(process.getuid!()),'PRIVATE_DIRECTORY');
++  const listed=lstatSync(path,{bigint:true});
++  requireFact(listed.isFile()&&!listed.isSymbolicLink()&&listed.nlink===1n,'REGULAR_SINGLE_LINK');
++  // NONBLOCK avoids blocking if the listed regular file is raced with a FIFO.
++  const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
++  return withInspectionCleanup(()=>{
++    const before=fstatSync(fd,{bigint:true});
++    requireFact(before.isFile()&&before.nlink===1n&&before.size>0n&&before.size<=67108864n,
++      'FILE_TYPE_OR_SIZE');
++    requireFact(JSON.stringify(fields(before))===JSON.stringify(fields(listed)),'OPEN_IDENTITY_CHANGED');
++    const digest=createHash('sha256'),buffer=Buffer.alloc(8192);
++    let at=0;
++    while(at<Number(before.size)){
++      const n=readSync(fd,buffer,0,Math.min(buffer.length,Number(before.size)-at),at);
++      requireFact(n>0,'SHORT_READ');digest.update(buffer.subarray(0,n));at+=n;
++    }
++    const after=fstatSync(fd,{bigint:true}),current=lstatSync(path,{bigint:true});
++    requireFact(JSON.stringify(fields(before))===JSON.stringify(fields(after))&&
++      JSON.stringify(fields(before))===JSON.stringify(fields(current)),'READ_IDENTITY_CHANGED');
++    const parentAfter=lstatSync(parent,{bigint:true});
++    requireFact(parentAfter.isDirectory()&&parentAfter.dev===directory.dev&&parentAfter.ino===directory.ino&&
++      parentAfter.uid===directory.uid&&parentAfter.mode===directory.mode&&realpathSync(parent)===parent,
++      'DIRECTORY_CHANGED');
++    return Object.freeze({path,parentDevice:directory.dev.toString(),parentInode:directory.ino.toString(),
++      ...fields(before),sha256:digest.digest('hex'),scope:'OWNED_PHYSICAL_FIXTURE_ONLY' as const});
++  },()=>closeSync(fd));
++}
++export type PhysicalFixtureIdentity=ReturnType<typeof physicalFixtureIdentity>;
++export function assertPhysicalFixturePreserved(before:PhysicalFixtureIdentity){
++  const after=physicalFixtureIdentity(before.path);
++  requireFact(JSON.stringify(after)===JSON.stringify(before),'ORIGINAL_IDENTITY_OR_BYTES_CHANGED');
++  return after;
++}
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.test.ts b/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.test.ts
+index aef7fa0..c60c3fd 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.test.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.test.ts
+@@ -6,17 +6,42 @@ import {CATALOG_BOUNDS28} from './inspectionLimitsA33.node.ts';
+ import {CATALOG_PAYLOAD_SOURCES34,resourceProof34,READER_LIFETIMES34,
+   type CatalogPayloadSources34} from './resourceProofA34.node.ts';
+ import {requireA22MemoryAdmission} from './inspectionMemory.node.ts';
+-import {PROCESS_PAYLOAD_SOURCES34,READINESS_PAYLOAD_SOURCES34,historicalProcessSource34,
++import {PROCESS_PAYLOAD_SOURCES34,READINESS_PAYLOAD_SOURCES34,COMPARATOR_PAYLOAD_SOURCES34,historicalProcessSource34,
++  historicalComparatorSource34,currentComparatorBinding34,
+   type ReadinessEvidenceProof34} from './resourceCatalogProofA34.node.ts';
+ import {boundedReadinessEvidence24,A24_READY_BYTES,A24_READY_DEPTH,A24_READY_VISITS} from './readinessEvidenceA24.node.ts';
+ 
+ // Read source text only. No database, native module, worker, filesystem
+ // allocation witness or GC experiment. These tests establish source facts.
+-const sources=Object.fromEntries(Object.keys({...CATALOG_PAYLOAD_SOURCES34,...PROCESS_PAYLOAD_SOURCES34,...READINESS_PAYLOAD_SOURCES34}).map(file=>
++const sources=Object.fromEntries(Object.keys({...CATALOG_PAYLOAD_SOURCES34,...PROCESS_PAYLOAD_SOURCES34,...READINESS_PAYLOAD_SOURCES34,...COMPARATOR_PAYLOAD_SOURCES34}).map(file=>
+   [file,readFileSync(new URL('./'+file,import.meta.url),'utf8')])) as CatalogPayloadSources34;
+ const proof=()=>resourceProof34(sources).catalogReaderPayload!;
+ const mutate=(file:keyof CatalogPayloadSources34,text:string)=>({...sources,[file]:text});
+ const digest=(text:string)=>createHash('sha256').update(text,'utf8').digest('hex');
++test('Comparator compatibility binds both current files without replacing corrected production source',()=>{
++  const binding=currentComparatorBinding34(sources)!;
++  assert.equal(binding.bindings.length,2);
++  assert.equal(binding.helperBootstrapAndAllocatorMaximum,null);
++  assert.equal(binding.admission,'REFUSED');
++  assert.equal(digest(historicalComparatorSource34(sources['boundedComparator.node.ts'])),
++    CATALOG_PAYLOAD_SOURCES34['boundedComparator.node.ts']);
++  assert.ok(sources['boundedComparator.node.ts'].includes('.map(catalogColumnAttributes)'));
++});
++test('Comparator compatibility rejects helper drift, omission and arbitrary comparator edits',()=>{
++  for(const file of Object.keys(COMPARATOR_PAYLOAD_SOURCES34) as (keyof typeof COMPARATOR_PAYLOAD_SOURCES34)[])
++    assert.throws(()=>currentComparatorBinding34(mutate(file,sources[file]+'\n')),/STALE_SOURCE_HASH/);
++  assert.throws(()=>currentComparatorBinding34({...sources,'catalogColumnAttributes.node.ts':undefined}),/SOURCE_INPUT/);
++  assert.throws(()=>historicalComparatorSource34(sources['boundedComparator.node.ts']+'\n'),/STALE_SOURCE_HASH/);
++});
++test('Comparator compatibility preserves accepted Reader/Supervisor arithmetic and exposes actual current identities',()=>{
++  const p=resourceProof34(sources);
++  assert.deepEqual(p.catalogComparatorBinding,currentComparatorBinding34(sources));
++  const {processWorker,...accepted}=p.catalogReaderPayload!;
++  assert.ok(processWorker);
++  assert.equal(digest(JSON.stringify(accepted)),
++    'f8edf80ca29b6eaed3ff8495396675a6e2e671be52a9617d0bc0034a8485dffb');
++  assert.equal(p.accountingComplete,false);assert.equal(p.maximumEngineBytes,null);
++});
+ for(const [symbol,key] of [['ROWMAX','rowBytes'],['CELLMAX','cellBytes'],['TOTALMAX','bodyBytes']] as const){
+   test('Catalog payload source equality: '+symbol+' / '+key,()=>{
+     const row=proof().consistency.find(v=>v.symbol===symbol)!;
+@@ -132,9 +157,10 @@ test('Catalog payload rejects changed TypeScript limits without modifying import
+   assert.throws(()=>resourceProof34(mutate('inspectionLimitsA33.node.ts',variant)),/LIMIT_CONFLICT:ROWMAX/);
+ });
+ for(const file of Object.keys(CATALOG_PAYLOAD_SOURCES34) as (keyof typeof CATALOG_PAYLOAD_SOURCES34)[]){
+-  test('Catalog payload binds '+(file==='inspectionProcessA24.node.ts'?
++  test('Catalog payload binds '+(['inspectionProcessA24.node.ts','boundedComparator.node.ts'].includes(file)?
+     'verified current and historical projection ':'unchanged current input ')+file,()=>{
+-    const current=sources[file],accepted=file==='inspectionProcessA24.node.ts'?historicalProcessSource34(current):current;
++    const current=sources[file],accepted=file==='inspectionProcessA24.node.ts'?historicalProcessSource34(current):
++      file==='boundedComparator.node.ts'?historicalComparatorSource34(current):current;
+     assert.equal(digest(accepted),CATALOG_PAYLOAD_SOURCES34[file]);
+     if(file==='inspectionProcessA24.node.ts'){
+       assert.notEqual(digest(current),CATALOG_PAYLOAD_SOURCES34[file]);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts
+index 5136395..5b2d8e2 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts
+@@ -27,8 +27,13 @@ export const READINESS_PAYLOAD_SOURCES34=Object.freeze({
+   'inspectionProcessA24.node.ts':'efe102b6df2aa05d3858646d2b249a8fe8c9c1273cc8df94bfa557fbe97bb489',
+   'readinessEvidenceA24.node.ts':'73372d5f2b7cfc51f9302aa55bfa476900ac47150d1f92c4fa5a3f81ec06c926',
+ } as const);
++export const COMPARATOR_PAYLOAD_SOURCES34=Object.freeze({
++  'boundedComparator.node.ts':'422d9adf6595625cc58cca02151f2ad7c447cb73ffd5304f79bf27fc178fd8a3',
++  'catalogColumnAttributes.node.ts':'be6c9e5f70e50a2c6a7119c062c05b05e4c5ee337ddd6b952b007c2ba8793f07',
++} as const);
+ export type CatalogPayloadSources34=Readonly<Record<keyof typeof CATALOG_PAYLOAD_SOURCES34,string>&
+-  Partial<Record<keyof typeof PROCESS_PAYLOAD_SOURCES34|keyof typeof READINESS_PAYLOAD_SOURCES34,string>>>;
++  Partial<Record<keyof typeof PROCESS_PAYLOAD_SOURCES34|keyof typeof READINESS_PAYLOAD_SOURCES34|
++    keyof typeof COMPARATOR_PAYLOAD_SOURCES34,string>>>;
+ const insist=(ok:unknown,why:string):void=>{if(!ok)throw new Error('A34_CATALOG_'+why);};
+ function capture(text:string,pattern:string){
+   const hits=[...text.matchAll(new RegExp(pattern,'gm'))];
+@@ -70,9 +75,49 @@ export function historicalProcessSource34(text:string){
+   return text;
+ }
+ export function catalogReaderPayloadProof34(sources:CatalogPayloadSources34){
++  const comparator=currentComparatorBinding34(sources);
++  if(comparator!==null)sources={...sources,
++    'boundedComparator.node.ts':historicalComparatorSource34(sources['boundedComparator.node.ts'])};
+   if(sources['readinessEvidenceA24.node.ts']===undefined)return legacyCatalogPayloadProof34(sources);
+   return readinessCatalogPayloadProof34(sources);
+ }
++/** Preserve accepted payload arithmetic, not obsolete column semantics.
++ * The production comparator is never changed or executed by this projection.
++ * Both complete current sources must bind before the historical projection. */
++export function currentComparatorBinding34(sources:CatalogPayloadSources34){
++  const source=sources['boundedComparator.node.ts'],helper=sources['catalogColumnAttributes.node.ts'];
++  const old=createHash('sha256').update(source).digest('hex')===CATALOG_PAYLOAD_SOURCES34['boundedComparator.node.ts'];
++  if(old&&helper===undefined)return null;
++  const bindings=Object.entries(COMPARATOR_PAYLOAD_SOURCES34).map(([file,expected])=>{
++    const text=sources[file as keyof CatalogPayloadSources34];
++    insist(typeof text==='string','SOURCE_INPUT:'+file);
++    const actual=createHash('sha256').update(text!).digest('hex');
++    insist(actual===expected,'STALE_SOURCE_HASH:'+file);return {file,sha256:actual};
++  });
++  return freezeData({bindings,legacyProjectionSHA256:CATALOG_PAYLOAD_SOURCES34['boundedComparator.node.ts'],
++    scope:'Historical payload arithmetic only; current corrected column semantics remain authoritative',
++    helperBootstrapAndAllocatorMaximum:null,accountingComplete:false,admission:'REFUSED'} as const);
++}
++export function historicalComparatorSource34(text:string){
++  insist(createHash('sha256').update(text).digest('hex')===
++    COMPARATOR_PAYLOAD_SOURCES34['boundedComparator.node.ts'],'STALE_SOURCE_HASH:boundedComparator.node.ts');
++  text=text.replace("import { catalogColumnAttributes } from './catalogColumnAttributes.node.ts';\n",'');
++  const current='const columnManifest=tableNames.map(t=>V2_DECLARATIONS[t].map(catalogColumnAttributes));';
++  const retained=`const columnManifest=tableNames.map(t=>V2_DECLARATIONS[t].map((d,cid)=>{
++  // IS NOT NULL predicates inside a generated CASE are not column constraints.
++  // Frozen declarations place their constraints before GENERATED ALWAYS.
++  // Do not inherit the structural adapter's whole-string substring error for
++  // purged_discovery_marker; require its actual SQLite nullability exactly.
++  const declaration=d.split(' GENERATED ALWAYS')[0];
++  const [name,type]=declaration.split(' '),pk=declaration.includes('PRIMARY KEY')?1:0;
++  return [cid,name,type,declaration.includes('NOT NULL')||(pk===1&&type!=='INTEGER')?1:0,null,pk,d.includes('GENERATED ALWAYS')?3:0] as Expected[];
++}));`;
++  insist(text.split(current).length===2,'COMPARATOR_PROJECTION_SHAPE');
++  text=text.replace(current,retained);
++  insist(createHash('sha256').update(text).digest('hex')===
++    CATALOG_PAYLOAD_SOURCES34['boundedComparator.node.ts'],'COMPARATOR_PROJECTION_HASH');
++  return text;
++}
+ export type ReadinessEvidenceProof34=ReturnType<typeof readinessCatalogPayloadProof34>['processWorker']['readinessEvidence'];
+ function readinessCatalogPayloadProof34(sources:CatalogPayloadSources34){
+   const bindings=Object.entries(READINESS_PAYLOAD_SOURCES34).map(([file,expected])=>{
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts
+index cfe6108..8995836 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts
+@@ -2,7 +2,8 @@
+ import {freezeData} from '../serialization.ts';
+ import {CATALOG_BOUNDS28} from './inspectionLimitsA33.node.ts';
+ import {resourceProof33,maximumLive33} from './resourceProofA33.node.ts';
+-import {catalogReaderPayloadProof34,type CatalogPayloadSources34} from './resourceCatalogProofA34.node.ts';
++import {catalogReaderPayloadProof34,currentComparatorBinding34,type CatalogPayloadSources34} from './resourceCatalogProofA34.node.ts';
++import {catalogAllocationProof,type CatalogAllocationSources} from './catalogAllocationProof.node.ts';
+ export {CATALOG_PAYLOAD_SOURCES34,type CatalogPayloadSources34} from './resourceCatalogProofA34.node.ts';
+ export const READER_LIFETIMES34=freezeData([
+   {term:'native Reader row arena',source:'catalogReaderA28.node.c#Reader.row',maximumInstances:null,perInvocationMaximumInstances:1,
+@@ -51,7 +52,7 @@ export const DISK_LIFETIMES34=freezeData([
+     bound:'LOGMAX=268435456 trace payload only; helper artifacts/counts and filesystem metadata still unknown',
+     start:'tracer/helper bootstrap',end:'all retainers, descendants and physical artifacts reconciled',payload:null,overhead:null},
+ ]);
+-export function resourceProof34(catalogSources?:CatalogPayloadSources34){
++export function resourceProof34(catalogSources?:CatalogPayloadSources34,allocationSources?:CatalogAllocationSources){
+   const base=resourceProof33();
+   const memoryTerms=base.memory.terms.map(t=>t.id==='NodeV8'?{...t,
+     capacityOrigin:'Canonical Node executable/support identities and SQLite/N-API compatibility accepted; preventive V8/process heap maximum still unproved'}:t);
+@@ -65,6 +66,8 @@ export function resourceProof34(catalogSources?:CatalogPayloadSources34){
+   return freezeData({...base,memory:{...base.memory,terms:memoryTerms,...maximumLive33(memoryTerms)},
+     reader:READER_LIFETIMES34,diskLifetimes:DISK_LIFETIMES34,
+     catalogReaderPayload:catalogSources===undefined?null:catalogReaderPayloadProof34(catalogSources),
++     catalogSemanticAllocation:allocationSources===undefined?null:catalogAllocationProof(allocationSources),
++     catalogComparatorBinding:catalogSources===undefined?null:currentComparatorBinding34(catalogSources),
+     derivations:{maximumFrames:CATALOG_BOUNDS28.rows+CATALOG_BOUNDS28.projections,
+       maximumCells:CATALOG_BOUNDS28.rows*8,
+       simultaneousWirePayloadBytes:2*(CATALOG_BOUNDS28.bodyBytes+32),
+diff --git a/scripts/p212/allocation-inventory-a402.mjs b/scripts/p212/allocation-inventory-a402.mjs
+index 0c7b509..576adb6 100644
+--- a/scripts/p212/allocation-inventory-a402.mjs
++++ b/scripts/p212/allocation-inventory-a402.mjs
+@@ -63,12 +63,15 @@ function cSites(source){
+     if(allocator)rows.push({at:t.at,function:fn,creator:t.text,allocator});
+   }return rows;
+ }
+-function jsSites(source,file){
++export function jsSites(source,file){
+   const ast=ts.createSourceFile(file,source,ts.ScriptTarget.Latest,true),rows=[];
+   function walk(node,fn='<module>'){
+     if(ts.isFunctionLike(node)){
+-      fn=node.name?.getText(ast)??(ts.isVariableDeclaration(node.parent)?node.parent.name.getText(ast):
+-        `<anonymous@${node.pos}>`);
++      // Anonymous callback effects still belong to their nearest named lexical
++      // producer. Position-based anonymous names silently orphaned the reviewed
++      // CatalogArena site after its cleanup wrapper was introduced. Distinct
++      // calls remain distinct by creator ordinal and exact whole-file hash.
++      fn=node.name?.getText(ast)??(ts.isVariableDeclaration(node.parent)?node.parent.name.getText(ast):fn);
+     }
+     let allocator,creator;
+     if(ts.isNewExpression(node)){creator=node.expression.getText(ast);allocator='JS_NEW';}
+diff --git a/scripts/p212/allocation-inventory-a402.test.mjs b/scripts/p212/allocation-inventory-a402.test.mjs
+new file mode 100644
+index 0000000..d1a7f71
+--- /dev/null
++++ b/scripts/p212/allocation-inventory-a402.test.mjs
+@@ -0,0 +1,37 @@
++/** Tooling-only source scanning. No producer import, SQLite or actor launch. */
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import crypto from 'node:crypto';
++import {jsSites,inventory402} from './allocation-inventory-a402.mjs';
++import {reviewedSites402} from './allocation-review-a402.mjs';
++test('allocation scanner: cleanup callback retains the named lexical producer',()=>{
++  const rows=jsSites('function producer(){return cleanup(()=>{const b=Buffer.allocUnsafeSlow(1);},()=>close());}','sample.ts');
++  assert.equal(rows.length,1);assert.equal(rows[0].function,'producer');
++  assert.equal(rows[0].creator,'Buffer.allocUnsafeSlow');
++});
++test('allocation scanner: nested named functions are distinct producers',()=>{
++  const rows=jsSites('function outer(){Buffer.alloc(1);function inner(){Buffer.alloc(2);}Buffer.alloc(3);}','sample.ts');
++  assert.deepEqual(rows.map(r=>r.function),['outer','inner','outer']);
++});
++test('allocation scanner: anonymous module and variable-bound callbacks stay distinct',()=>{
++  const rows=jsSites('call(()=>Buffer.alloc(1)); const named=()=>Buffer.alloc(2);','sample.ts');
++  assert.deepEqual(rows.map(r=>r.function),['<module>','named']);
++});
++test('allocation scanner: all callback allocations survive enumeration, never collapsed into one site',()=>{
++  const rows=jsSites('function f(){wrap(()=>Buffer.alloc(1),()=>Buffer.alloc(2));}','sample.ts');
++  assert.equal(rows.length,2);assert.ok(rows.every(r=>r.function==='f'));
++  assert.notEqual(rows[0].at,rows[1].at);
++});
++test('allocation scanner: actual catalog allocator binds to its reviewed producer and exact current source',()=>{
++  const file='artifacts/rahal/lib/rawEvidence/persistence/catalogAcquireA28.node.ts';
++  const source=fs.readFileSync(file,'utf8'),hash=crypto.createHash('sha256').update(source).digest('hex');
++  const review=reviewedSites402.find(r=>r.term==='CatalogArena');
++  assert.equal(review.sha256,hash);
++  const rows=jsSites(source,file).filter(r=>r.function==='acquirePrivateRowBody28'&&r.creator==='Buffer.allocUnsafeSlow');
++  assert.equal(rows.length,1);
++  const report=inventory402(),matches=report.sites.filter(s=>s.site===review.site);
++  assert.equal(matches.length,1);assert.equal(matches[0].term,'CatalogArena');
++  assert.equal(matches[0].reviewed,true);assert.equal(report.missing.length,0);
++  assert.equal(report.inventoryComplete,false);assert.equal(report.admission,'REFUSED');
++});
+diff --git a/scripts/p212/allocation-review-a402.mjs b/scripts/p212/allocation-review-a402.mjs
+index 5dbb7d4..904b856 100644
+--- a/scripts/p212/allocation-review-a402.mjs
++++ b/scripts/p212/allocation-review-a402.mjs
+@@ -6,6 +6,6 @@ export const reviewedSites402=Object.freeze([
+     sha256:'c6bf1e2c40177b7a8a77b96a226436f432b853c1f7876608f299fa4ee343e1f2',
+     allocator:'V8_EXTERNAL_BUFFER',term:'ExternalBuffers'},
+   {site:'artifacts/rahal/lib/rawEvidence/persistence/catalogAcquireA28.node.ts:acquirePrivateRowBody28:Buffer.allocUnsafeSlow:1',
+-    sha256:'9be4a4e01e4db5adf243b6b1205f95e60da707c6b7ad652e9dab1906b9d775df',
++    sha256:'14b81ea1b648e47f3926a2edbc83ba4e072a335a74f4e629088517fc4be4dcd6',
+     allocator:'V8_EXTERNAL_BUFFER',term:'CatalogArena'},
+ ]);

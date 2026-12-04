@@ -1,0 +1,1279 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianClientA415.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianClientA415.node.h
+index 632cd7f7c38067f45683d5f77c235999292ef04c..d5a2b0229420475302c05d3ebe2e12d4033e2144 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianClientA415.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianClientA415.node.h
+@@ -6,19 +6,29 @@
+ #include "guardianWireA415.node.h"
+ #include "guardianRangeA416.node.h"
+ typedef struct {
+- int channel,root,poisoned,bound;
++ int channel,root,bound;atomic_int poisoned;
+  uint64_t seq,ownerStart,guardianStart,namespaceId,namespaceGeneration;
+  pid_t owner,guardian;
+  R415Frame request,response;R415Packet packet;
+ } R415Client;
+ static R415Client r415_client={.channel=-1,.root=-1};
+ static atomic_flag r415_client_busy=ATOMIC_FLAG_INIT;
++/* Per-call reply custody. No callback reads the shared decode arena after
++ * releasing the exchange lock. The finite 4096-byte copy/stack cost remains
++ * subject to the whole-engine source policy; it is not zero-cost admission. */
++typedef struct {
++ uint32_t result,category,dataBytes;
++ uint64_t ticket,cleanup,reservation,generation,ownerStart,namespaceId,
++  namespaceGeneration,maximum,sourceToken,rootDev,rootIno,rootMount;
++ int64_t observed;unsigned char data[4096];
++} R417Reply;
+ static int r415_exchange(unsigned op,const R405VfsRequest *q,
+- R408OperationTicket ticket,unsigned action,const void *in,unsigned count){
++ R408OperationTicket ticket,unsigned action,const void *in,unsigned count,R417Reply *out){
+  R415Client *c=&r415_client;
+- if(c->poisoned||c->channel!=20||c->seq==UINT64_MAX||count>4096||
+-   atomic_flag_test_and_set_explicit(&r415_client_busy,memory_order_acquire))return -1;
++ if(!out||atomic_flag_test_and_set_explicit(&r415_client_busy,memory_order_acquire))return -1;
+  int ok=0;R415Frame *f=&c->request;
++ if(c->poisoned||c->channel!=20||c->seq==UINT64_MAX||count>4096||
++   (count&&!in))goto end;
+  r415_frame(f,op,++c->seq);f->owner=(uint32_t)c->owner;f->guardian=(uint32_t)c->guardian;
+  f->ownerStart=c->ownerStart;f->guardianStart=c->guardianStart;
+  f->namespaceId=c->namespaceId;f->namespaceGeneration=c->namespaceGeneration;
+@@ -35,7 +45,7 @@ static int r415_exchange(unsigned op,const R405VfsRequest *q,
+   if(count)memcpy(f->data+4096,in,count);
+  }
+  f->bytes=R415_HEADER+f->dataBytes;
+- int64_t now=r415_now();if(now<0)goto end;
++ int64_t now=r415_now();if(now<0||now>INT64_MAX-R415_DEADLINE_MS)goto end;
+  int64_t until=now+R415_DEADLINE_MS;
+  if(r415_send(c->channel,f,-1,until)||r415_receive(c->channel,&c->packet,until))goto end;
+  if(!r415_decode(&c->packet,&c->response))goto dispose;
+@@ -66,6 +76,13 @@ static int r415_exchange(unsigned op,const R405VfsRequest *q,
+   if(c->packet.fdCount!=1||r->fdPurpose!=R415_NAMESPACE_FD)goto dispose;
+   c->root=c->packet.fds[0];c->packet.fds[0]=-1;c->packet.fdCount=0;
+  }else if(c->packet.fdCount)goto dispose;
++ if(r->dataBytes>sizeof(out->data))goto dispose;
++ *out=(R417Reply){.result=r->result,.category=r->category,.dataBytes=r->dataBytes,
++  .ticket=r->ticket,.cleanup=r->cleanup,.reservation=r->reservation,.generation=r->generation,
++  .ownerStart=r->ownerStart,.namespaceId=r->namespaceId,.namespaceGeneration=r->namespaceGeneration,
++  .maximum=r->maximum,.sourceToken=r->sourceToken,.rootDev=r->rootDev,
++  .rootIno=r->rootIno,.rootMount=r->rootMount,.observed=r->observed};
++ if(r->dataBytes)memcpy(out->data,r->data,r->dataBytes);
+  ok=1;
+ dispose:
+  if(!r415_dispose(&c->packet))ok=0;
+@@ -75,8 +92,8 @@ end:
+  return ok?0:-1;
+ }
+ static int r415_acquire(const R405VfsRequest *q,R407VfsGrant *grant){
+- if(r415_exchange(R415_ACQUIRE,q,(R408OperationTicket){0},0,NULL,0))return -1;
+- R415Frame *r=&r415_client.response;
++ R417Reply reply,*r=&reply;
++ if(r415_exchange(R415_ACQUIRE,q,(R408OperationTicket){0},0,NULL,0,r))return -1;
+  if(r->result!=SQLITE_OK)return r->result==SQLITE_IOERR?-1:0;
+  *grant=(R407VfsGrant){.reservation={r->reservation},.generation=r->generation,
+   .epoch=r->ownerStart,.namespaceId=r->namespaceId,.maximum=r->maximum,
+@@ -84,21 +101,22 @@ static int r415_acquire(const R405VfsRequest *q,R407VfsGrant *grant){
+  return 1;
+ }
+ static int r415_before(const R405VfsRequest *q,R408OperationTicket *ticket){
+- if(r415_exchange(R415_BEFORE,q,(R408OperationTicket){0},0,NULL,0))return -1;
+- R415Frame *r=&r415_client.response;
++ R417Reply reply,*r=&reply;
++ if(r415_exchange(R415_BEFORE,q,(R408OperationTicket){0},0,NULL,0,r))return -1;
+  if(r->result!=SQLITE_OK)return r->result==SQLITE_IOERR?-1:0;
+  *ticket=(R408OperationTicket){r->ticket,q->epoch,q->namespaceId,q->generation,q->connection};
+  return 1;
+ }
+ static int r415_after(const R405VfsRequest *q,R408OperationTicket t,sqlite3_file *file,int rc){
+  (void)file;
+- if(r415_exchange(R415_AFTER,q,t,(unsigned)rc,NULL,0))return -1;
+- return r415_client.response.result==SQLITE_OK?1:0;
++ R417Reply reply;
++ if(r415_exchange(R415_AFTER,q,t,(unsigned)rc,NULL,0,&reply))return -1;
++ return reply.result==SQLITE_OK?1:0;
+ }
+ static int r415_settle(const R405VfsRequest *q,R408OperationTicket t,unsigned op,
+  unsigned action,R408AuthorityDomain domain,R408CleanupObligation *cleanup){
+- if(r415_exchange(op,q,t,action,NULL,0))return -1;
+- R415Frame *r=&r415_client.response;
++ R417Reply reply,*r=&reply;
++ if(r415_exchange(op,q,t,action,NULL,0,r))return -1;
+  if(r->cleanup)*cleanup=(R408CleanupObligation){
+   r->cleanup,q->epoch,q->namespaceId,q->generation,q->connection,domain};
+  return r->result==SQLITE_OK?1:0;
+@@ -122,6 +140,7 @@ static int r415_shm_settle(const R405VfsRequest *q,R408ShmLeaseId id,
+ static int r415_io(const R405VfsRequest *q,R408OperationTicket t,
+  const void *in,unsigned inBytes,void *out,unsigned outBytes,sqlite3_int64 *observed){
+  if(!q||(!in&&inBytes)||(!out&&outBytes))return SQLITE_MISUSE;
++ R417Reply reply,*r=&reply;
+  if(q->operation==R409_VFS_READ||q->operation==R405_VFS_WRITE){
+   int read=q->operation==R409_VFS_READ;
+   if(!r416_transfer(q->offset,q->length)||
+@@ -140,8 +159,7 @@ static int r415_io(const R405VfsRequest *q,R408OperationTicket t,
+    if(count>R416_CHUNK)count=R416_CHUNK;
+    R405VfsRequest chunk=*q;chunk.offset+=done;chunk.length=count;
+    if(r415_exchange(R415_IO,&chunk,t,0,read||!count?NULL:(const unsigned char *)in+done,
+-     read?0:count))return SQLITE_IOERR;
+-   R415Frame *r=&r415_client.response;
++     read?0:count,r))return SQLITE_IOERR;
+    if((read&&(r->dataBytes>count||
+        (r->result==SQLITE_OK&&r->dataBytes!=count)||
+        (r->result==SQLITE_IOERR_SHORT_READ&&r->dataBytes>=count)))||
+@@ -156,8 +174,7 @@ static int r415_io(const R405VfsRequest *q,R408OperationTicket t,
+   return SQLITE_OK;
+  }
+  if(inBytes>R416_CHUNK||outBytes>R416_CHUNK)return SQLITE_TOOBIG;
+- if(r415_exchange(R415_IO,q,t,0,in,inBytes))return SQLITE_IOERR;
+- R415Frame *r=&r415_client.response;
++ if(r415_exchange(R415_IO,q,t,0,in,inBytes,r))return SQLITE_IOERR;
+  if(r->dataBytes>outBytes||(r->dataBytes&&!out)){
+   r415_client.poisoned=1;return SQLITE_IOERR;
+  }
+@@ -180,8 +197,8 @@ __attribute__((visibility("hidden"))) int rahal_guardian_transport_bind413(
+  int enabled=1;
+  if(setsockopt(20,SOL_SOCKET,SO_PASSCRED,&enabled,sizeof(enabled)))return SQLITE_AUTH;
+  c->channel=20;
+- if(r415_exchange(R415_BIND,NULL,(R408OperationTicket){0},0,NULL,0))return SQLITE_AUTH;
+- R415Frame *r=&c->response;
++ R417Reply reply,*r=&reply;
++ if(r415_exchange(R415_BIND,NULL,(R408OperationTicket){0},0,NULL,0,r))return SQLITE_AUTH;
+  if(r->result!=SQLITE_OK)return (int)r->result;
+  if(!r->namespaceId||!r->namespaceGeneration||!r->dataBytes||r->dataBytes>4096||
+    r->data[r->dataBytes-1]||strnlen((char *)r->data,r->dataBytes)!=r->dataBytes-1)
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h
+index 16abefc8080e5dcb5624cc4257d4a4a7da7518d7..38c1be153b98ec9af43a166c8a2a472f261a61e1 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h
+@@ -12,19 +12,25 @@
+ #include "guardianOpsA415.node.h"
+ #include "guardianRangeA416.node.h"
+ #include "guardianLocksA416.node.h"
+-#define R415_REFS 16
+-typedef struct {
+- R40LocalObject *object;uint64_t connection;
+- int fd,closed,lock,result;int64_t observed;
+- R415Frame admitted;unsigned afterVerified;
+- int64_t progressed,deadline;uint64_t ticket;
+-} R415Reference;
+-typedef struct {
+- uint64_t seq;int bound,poisoned;
+- R415Reference refs[R415_REFS];
+- R415Frame request,response;R415Packet packet;
+-} R415Service;
+-static R415Service r415_service;
++#include "guardianIdentityA417.node.h"
++#include "guardianSessionStateA417.node.h"
++#include "guardianGrantPolicyA417.node.h"
++static R415Service r417_services[R417_SESSIONS];
++static R415Service *r415_active;
++static uint64_t r417_session_sequence;
++static R415Service *r417_service_adopt(int socket,pid_t actor,uint64_t start){
++ for(unsigned i=0;i<R417_SESSIONS;i++){
++  R417SessionIdentity *s=&r417_services[i].identity;
++  if(s->live&&(s->socket==socket||(s->actor==actor&&s->start==start)))return NULL;
++ }
++ if(r417_session_sequence==UINT64_MAX)return NULL;
++ for(unsigned i=0;i<R417_SESSIONS;i++){
++  R415Service *s=&r417_services[i];
++  if(!s->identity.live&&r417_channel_adopt(&s->identity,socket,actor,start,++r417_session_sequence))
++   return s;
++ }
++ return NULL;
++}
+ static int r415_journal(R40LocalObject *o,unsigned phase){
+  if(phase==R402_SYNC_COMMITTED)phase=R402_RPC_CHECKPOINT;
+  return local40.durable&&local40.durable(&local40,o,phase);
+@@ -57,11 +63,11 @@ static int r415_request_same(const R415Frame *a,const R415Frame *b){
+ static R415Reference *r415_reference(const R415Frame *q){
+  const char *leaf=r415_leaf(q);if(!leaf)return NULL;
+  for(unsigned i=0;i<R415_REFS;i++){
+-  R415Reference *r=&r415_service.refs[i];R40LocalObject *o=r->object;
++  R415Reference *r=&r415_active->refs[i];R40LocalObject *o=r->object;
+   if(!o||r->connection!=q->connection)continue;
+   if(o->reservation==q->reservation&&o->generation==q->generation&&
+     o->sourceToken==q->sourceToken&&o->category==q->category&&o->maximum==q->maximum&&
+-    o->epoch==q->ownerStart&&o->rpcConnection&&!strcmp(o->name,leaf))
++    o->epoch==state.ownerStart&&o->rpcConnection&&!strcmp(o->name,leaf))
+    return r;
+  }
+  return NULL;
+@@ -75,11 +81,33 @@ static int r415_quarantine(R415Reference *r,uint64_t seq){
+    !r415_journal(o,R402_QUARANTINED))return 0;
+  return 1;
+ }
++static void r417_session_quarantine(R415Service *s){
++ s->poisoned=1;s->identity.poisoned=1;
++ for(unsigned i=0;i<R415_REFS;i++)if(s->refs[i].object)
++  (void)r415_quarantine(&s->refs[i],s->seq?s->seq:UINT64_MAX);
++ /* Never recycle channel/reference slots until actual reap, FD closure and
++  * durable cleanup obligations are independently reconciled. */
++}
+ static void r415_service_quarantine(void){
+- r415_service.poisoned=1;
+- for(unsigned i=0;i<R415_REFS;i++)
+-  if(r415_service.refs[i].object)
+-   (void)r415_quarantine(&r415_service.refs[i],r415_service.seq?r415_service.seq:UINT64_MAX);
++ for(unsigned i=0;i<R417_SESSIONS;i++)
++  if(r417_services[i].identity.live)r417_session_quarantine(&r417_services[i]);
++}
++static int r417_reference_moved(R415Reference *r,int *moved){
++ R40LocalObject *o=r->object;
++ if(!o)return SQLITE_IOERR_FSTAT;
++ R408PathIdentity parent={.inode=local40.ino,.mount=local40.mount,
++  .major=major(local40.dev),.minor=minor(local40.dev),.mode=S_IFDIR|0700,.uid=geteuid()};
++ R408PathIdentity file={.inode=o->ino,.mount=o->mount,.major=major(o->dev),
++  .minor=minor(o->dev),.mode=S_IFREG|0600,.uid=geteuid()};
++ int fd=r->fd>=0?r->fd:r->closed?o->fd:-1;
++ return r417_has_moved(local40.root,fd,o->name,&parent,&file,moved);
++}
++static int r417_operation_identity(R415Reference *r,const R415Frame *q){
++ if(q->object==R405_VFS_CLOSE||
++   (q->object==R409_VFS_CONTROL&&q->flags==SQLITE_FCNTL_HAS_MOVED)){
++  int moved=1;return r417_reference_moved(r,&moved)==SQLITE_OK;
++ }
++ return r40_local_identity(&local40,r->object);
+ }
+ static int r415_fd_valid(R415Reference *r){
+  if(!r->object||r->fd<0||!r40_local_identity(&local40,r->object))return 0;
+@@ -102,11 +130,24 @@ static int r415_physical(R415Reference *r,const R415Frame *q,R415Frame *reply){
+   if(!r415_fd_valid(r))return SQLITE_CANTOPEN;
+   reply->observed=q->flags;return SQLITE_OK;
+  }
+- if(!r415_fd_valid(r))return SQLITE_IOERR;
++ if(q->object==R409_VFS_CONTROL&&q->flags==SQLITE_FCNTL_HAS_MOVED){
++  int moved=1;int rc=r417_reference_moved(r,&moved);
++  reply->observed=moved;return rc;
++ }
++ if(q->object==R409_VFS_ACCESS){
++  R408PathIdentity parent={.inode=local40.ino,.mount=local40.mount,
++   .major=major(local40.dev),.minor=minor(local40.dev),.mode=S_IFDIR|0700,.uid=geteuid()};
++  int exists=0;int rc=r417_namespace_access(local40.root,o->name,(int)q->flags,
++   &parent,o->maximum,&exists);
++  reply->observed=exists;r->closed=1;return rc;
++ }
+  if(q->object==R405_VFS_CLOSE){
++  int moved=1;
++  if(r->fd<0||r->closed||r417_reference_moved(r,&moved)!=SQLITE_OK)return SQLITE_IOERR_CLOSE;
+   int fd=r->fd;r->fd=-1;r->closed=1;
+   return close(fd)?SQLITE_IOERR_CLOSE:SQLITE_OK; /* no close retry */
+  }
++ if(!r415_fd_valid(r))return SQLITE_IOERR;
+  if(q->object==R409_VFS_READ){
+   if(q->length>4096||q->dataBytes!=4096)return SQLITE_TOOBIG;
+   size_t at=0;
+@@ -154,7 +195,6 @@ static int r415_physical(R415Reference *r,const R415Frame *q,R415Frame *reply){
+  if(q->object==R409_VFS_CONTROL){
+   if(q->flags==SQLITE_FCNTL_VFSNAME){reply->observed=0;return SQLITE_OK;}
+   if(q->flags==SQLITE_FCNTL_LOCKSTATE){reply->observed=r->lock;return SQLITE_OK;}
+-  if(q->flags==SQLITE_FCNTL_HAS_MOVED){reply->observed=0;return SQLITE_OK;}
+   /* DATA_VERSION is not invented from a local counter. */
+   return SQLITE_NOTFOUND;
+  }
+@@ -165,15 +205,20 @@ static int r415_physical(R415Reference *r,const R415Frame *q,R415Frame *reply){
+ static int r415_acquire_service(const R415Frame *q,R415Frame *reply){
+  const char *leaf=r415_leaf(q);
+  if(!leaf||!q->connection||q->category>=4||q->category==2||
+-   q->object!=R405_VFS_OPEN||q->sourceToken||q->reservation||q->generation||
++   (q->object!=R405_VFS_OPEN&&q->object!=R409_VFS_ACCESS)||
++   q->sourceToken||q->reservation||q->generation||
+    q->ticket||q->action||q->offset||q->length||q->maximum||q->observed||
+    q->dataBytes!=4096)return SQLITE_AUTH;
++ int probe=q->object==R409_VFS_ACCESS;
+  const uint32_t kind=q->category==R39_MAIN?SQLITE_OPEN_MAIN_DB:
+    q->category==R39_WAL?SQLITE_OPEN_WAL:SQLITE_OPEN_MAIN_JOURNAL;
+  const uint32_t allowed=kind|SQLITE_OPEN_READONLY|SQLITE_OPEN_READWRITE|
+    SQLITE_OPEN_CREATE|SQLITE_OPEN_EXCLUSIVE|SQLITE_OPEN_URI|SQLITE_OPEN_NOFOLLOW;
+  unsigned access=q->flags&(SQLITE_OPEN_READONLY|SQLITE_OPEN_READWRITE);
+- if((q->flags&~allowed)||!(q->flags&kind)||
++ if(probe){
++  if(q->flags!=SQLITE_ACCESS_EXISTS&&q->flags!=SQLITE_ACCESS_READ&&
++    q->flags!=SQLITE_ACCESS_READWRITE)return SQLITE_AUTH;
++ }else if((q->flags&~allowed)||!(q->flags&kind)||
+    (access!=SQLITE_OPEN_READONLY&&access!=SQLITE_OPEN_READWRITE)||
+    ((q->flags&SQLITE_OPEN_CREATE)&&access!=SQLITE_OPEN_READWRITE)||
+    ((q->flags&SQLITE_OPEN_EXCLUSIVE)&&!(q->flags&SQLITE_OPEN_CREATE)))return SQLITE_AUTH;
+@@ -184,8 +229,8 @@ static int r415_acquire_service(const R415Frame *q,R415Frame *reply){
+  for(unsigned i=0;i<R40_LOCAL_SLOTS;i++)
+   if(local40.objects[i].state==R39_HELD&&!strcmp(local40.objects[i].name,leaf))
+    o=&local40.objects[i];
+- if(o&&(q->flags&SQLITE_OPEN_EXCLUSIVE))return SQLITE_CANTOPEN;
+- if(!o&&(q->flags&SQLITE_OPEN_CREATE)){
++ if(!probe&&o&&(q->flags&SQLITE_OPEN_EXCLUSIVE))return SQLITE_CANTOPEN;
++ if(!probe&&!o&&(q->flags&SQLITE_OPEN_CREATE)){
+   A27Message m={.owner=state.owner,.rootIno=state.ownerStart,.index=q->category,
+    .offset34=site->token,.originalFd=O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC};
+   snprintf(m.path,sizeof(m.path),"%s",leaf);
+@@ -193,19 +238,20 @@ static int r415_acquire_service(const R415Frame *q,R415Frame *reply){
+    * Never describe that as a clean unissued allocation to the client. */
+   if(engine_native_create402(&m,&o)!=R39_OK)return SQLITE_IOERR;
+  }
+- if(!o||o->rpcConnection>=R415_REFS||o->category!=q->category||o->sourceToken!=site->token||
++ if(!o||o->rpcConnection>=R415_REFS*R417_SESSIONS||o->category!=q->category||o->sourceToken!=site->token||
+    !r40_local_identity(&local40,o))return SQLITE_CANTOPEN;
+  R39Obligation *held=r39_find(&engine39,o->reservation);
+  if(!held||held->state!=R39_HELD||held->actorEpoch!=state.ownerStart||
+    held->object!=o->generation)return SQLITE_AUTH;
+  R415Reference *r=NULL;
+  for(unsigned i=0;i<R415_REFS;i++){
+-  R415Reference *existing=&r415_service.refs[i];
++  R415Reference *existing=&r415_active->refs[i];
+   if(existing->object&&existing->connection==q->connection)return SQLITE_AUTH;
+   if(!existing->object&&!r)r=existing;
+  }
+  if(!r)return SQLITE_FULL;
+- *r=(R415Reference){.object=o,.connection=q->connection,.fd=-1};
++ *r=(R415Reference){.object=o,.connection=q->connection,.fd=-1,
++  .acquired=(unsigned)q->object,.acquireFlags=q->flags};
+  /* Durable field now holds the number of independently opened references,
+   * not one chosen connection ID. Runtime reference IDs remain private.
+   * Recovery quarantines all nonzero ownership under either interpretation. */
+@@ -229,8 +275,10 @@ static int r415_operation_service(const R415Frame *q,R415Frame *reply){
+   if(!r415_quarantine(r,q->sequence))return SQLITE_IOERR;
+   reply->cleanup=o->rpcCleanup;return SQLITE_OK;
+  }
+- if(o->state!=R39_HELD||!r40_local_identity(&local40,o))return SQLITE_AUTH;
++ if(o->state!=R39_HELD||!r417_operation_identity(r,q))return SQLITE_AUTH;
+  if(q->op==R415_BEFORE){
++  int route=r417_grant_operation(r->acquired,r->acquireFlags,r->fd,r->closed,q);
++  if(route!=SQLITE_OK)return route;
+   if(q->ticket||o->rpcTicket||q->dataBytes!=4096||q->offset<0||q->length<0||
+     q->offset>INT64_MAX-q->length)return SQLITE_AUTH;
+   if((q->object==R405_VFS_WRITE||q->object==R409_VFS_READ)&&
+@@ -283,7 +331,7 @@ static int r415_operation_service(const R415Frame *q,R415Frame *reply){
+  }
+  if(q->op==R415_AFTER){
+   if(q->dataBytes!=4096||o->rpcState!=2||q->action!=(unsigned)r->result)return SQLITE_AUTH;
+-  int observes=q->object==R409_VFS_SIZE||q->object==R409_VFS_RESERVED||
++  int observes=q->object==R409_VFS_SIZE||q->object==R409_VFS_ACCESS||q->object==R409_VFS_RESERVED||
+    q->object==R409_VFS_SECTOR||q->object==R411_VFS_CHARACTERISTICS||
+    (q->object==R409_VFS_CONTROL&&q->flags!=SQLITE_FCNTL_VFSNAME);
+   if(observes&&q->observed!=r->observed)return SQLITE_AUTH;
+@@ -297,16 +345,14 @@ static int r415_operation_service(const R415Frame *q,R415Frame *reply){
+  }
+  return SQLITE_NOTFOUND;
+ }
+-static int r415_service_dispatch(int socket,R415Packet *packet){
+- R415Service *s=&r415_service;R415Frame *q=&s->request,*reply=&s->response;
++static int r415_service_dispatch(R415Service *s,R415Packet *packet){
++ int socket=s->identity.socket;
++ r415_active=s;R415Frame *q=&s->request,*reply=&s->response;
+  if(!r415_decode(packet,q)||q->kind!=R415_REQUEST||packet->fdCount||
+    q->result||q->systemError||q->rootDev||q->rootIno||q->rootMount||q->capabilities||q->cleanup||
+-   !packet->hasCredentials||packet->credentials.pid!=state.owner||
+-   packet->credentials.uid!=geteuid()||packet->credentials.gid!=getegid()||
+-   q->owner!=(uint32_t)state.owner||q->ownerStart!=state.ownerStart||
+-   q->guardian!=(uint32_t)getpid()||q->guardianStart!=state.brokerStart||
+-   r415_start(state.owner)!=state.ownerStart||s->seq==UINT64_MAX||
+-   q->sequence!=s->seq+1||s->poisoned){s->poisoned=1;return -1;}
++   !r417_packet_actor(&s->identity,packet,q,s->seq)||s->poisoned){
++  r417_session_quarantine(s);return -1;
++ }
+  s->seq=q->sequence;
+  r415_frame(reply,q->op,q->sequence);reply->kind=R415_REPLY;
+  reply->owner=q->owner;reply->ownerStart=q->ownerStart;
+@@ -337,9 +383,12 @@ static int r415_service_dispatch(int socket,R415Packet *packet){
+   }
+  }
+  reply->bytes=R415_HEADER+reply->dataBytes;
+- if(r415_send(socket,reply,right,r415_now()+R415_DEADLINE_MS)){s->poisoned=1;return -1;}
+- dprintf(1,"{\"event\":\"guardian-rpc415\",\"sequence\":%llu,\"op\":%u,\"operation\":%llu,\"result\":%u,\"fdsOut\":%u}\n",
+-  (unsigned long long)q->sequence,q->op,(unsigned long long)q->object,reply->result,reply->fdCount);
++ if(r415_send(socket,reply,right,r415_now()+R415_DEADLINE_MS)){
++  r417_session_quarantine(s);return -1;
++ }
++ dprintf(1,"{\"event\":\"guardian-rpc415\",\"session\":%llu,\"actor\":%u,\"sequence\":%llu,\"op\":%u,\"operation\":%llu,\"result\":%u,\"fdsOut\":%u}\n",
++  (unsigned long long)s->identity.id,q->owner,(unsigned long long)q->sequence,
++  q->op,(unsigned long long)q->object,reply->result,reply->fdCount);
+  return 0;
+ }
+ #endif
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+index 58172bea3fb3df16e1ac9fa435d08f86f785c6cb..b04aa5ec878998566529fbb7ef2983e7db785ddf 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+@@ -120,6 +120,7 @@ static int engine_registry_write403(const void *,size_t);
+ #include "localPoolA405.node.h"
+ #include "storageTransitionA405.node.h"
+ #define R403_NATIVE_WORKSPACE_BYTES (sizeof(R403Bootstrap)+2*sizeof(R405LocalPool))
++#include "guardianSessionStateA417.node.h"
+ #include "sourcePolicyA40.node.h"
+ static R403Bootstrap bootstrap403;
+ /* Real journal/Scratch descriptors are retained here after their independently
+@@ -183,7 +184,7 @@ static int engine_admit39(void){
+    * library, kernel and allocator-site proofs; policy40 must independently
+    * pass above. File bytes are issued by their creation operation. */
+   request[R39_MEMORY][0]=sizeof(engine39)+sizeof(bootstrap403)+sizeof(local_pool405)+sizeof(scratch_pool413)+sizeof(local40)+
+-    sizeof(file_plans40)+2*sizeof(A30Registry)+2*sizeof(A27Message)+sizeof(r415_service);
++    sizeof(file_plans40)+2*sizeof(A30Registry)+2*sizeof(A27Message)+R417_SESSION_WORKSPACE_BYTES;
+   int result=r39_reserve(&engine39,state.rootIno,state.ownerStart,request,&root_reservation39);
+   dprintf(1,"{\"event\":\"a39-engine-reservation\",\"guardian\":%ld,\"owner\":%ld,\"ownerEpoch\":%llu,\"result\":%d,\"reservation\":%llu,\"memoryCharged\":%llu,\"storageCharged\":%llu,\"wholeEnginePolicy\":\"UNKNOWN\",\"capacityStatus\":\"NOT_RESERVED\",\"accountingComplete\":false}\n",
+     (long)getpid(),(long)state.owner,(unsigned long long)state.ownerStart,result,
+@@ -683,26 +684,54 @@ int main(int argc,char **argv){
+   int passCredentials415=1;
+   need(!setsockopt(owner_socket,SOL_SOCKET,SO_PASSCRED,&passCredentials415,
+     sizeof(passCredentials415)),"a415-kernel-packet-credentials");
++  R415Service *primary417=r417_service_adopt(owner_socket,state.owner,state.ownerStart);
++  need(primary417!=NULL,"a417-admitted-primary-actor-channel");
+   if(a27_send(owner_socket,&reply,NULL,0)){quarantine_recovery();return 0;}
++  unsigned next_session417=0;
+   for(;;){
+-    struct pollfd p={owner_socket,POLLIN|POLLHUP,0};int polled=poll(&p,1,35000);need(polled>0,"bounded-control-wait");
+-    R415Packet *packet=&r415_service.packet;
+-    int rc=r415_receive(owner_socket,packet,r415_now()+R415_DEADLINE_MS);
+-    if(rc<0&&(errno==ECONNRESET||errno==EPIPE)){quarantine_recovery();return 0;}
+-    need(rc==0,"bounded-message");
++    struct pollfd channels417[R417_SESSIONS];R415Service *selected417=NULL;
++    for(unsigned i=0;i<R417_SESSIONS;i++){
++      R415Service *s=&r417_services[i];
++      if(s->identity.live&&!s->poisoned&&!r417_channel_same(&s->identity)){
++        r417_session_quarantine(s);
++        if(s==primary417){quarantine_recovery();return 0;}
++      }
++      channels417[i]=(struct pollfd){.fd=s->identity.live&&!s->poisoned?s->identity.socket:-1,
++        .events=POLLIN|POLLHUP};
++    }
++    int polled=poll(channels417,R417_SESSIONS,35000);need(polled>0,"bounded-session-control-wait");
++    for(unsigned n=0;n<R417_SESSIONS;n++){
++      unsigned i=(next_session417+n)%R417_SESSIONS;
++      if(channels417[i].revents){selected417=&r417_services[i];next_session417=(i+1)%R417_SESSIONS;break;}
++    }
++    need(selected417!=NULL,"a417-session-poll-correlation");
++    R415Packet *packet=&selected417->packet;
++    int rc=r415_receive(selected417->identity.socket,packet,r415_now()+R415_DEADLINE_MS);
++    if(rc){
++      r417_session_quarantine(selected417);
++      if(selected417==primary417){quarantine_recovery();return 0;}
++      continue;
++    }
+     uint32_t magic=0;
+     if(packet->count>=sizeof(magic))memcpy(&magic,packet->bytes,sizeof(magic));
+     if(magic==R415_MAGIC){
+-      int dispatched=r415_service_dispatch(owner_socket,packet);
++      int dispatched=r415_service_dispatch(selected417,packet);
+       int closed=r415_dispose(packet);
+-      need(dispatched==0&&closed,"a415-bounded-authenticated-dispatch");
++      if(dispatched||!closed){
++        r417_session_quarantine(selected417);
++        if(selected417==primary417){quarantine_recovery();return 0;}
++      }
+       continue;
+     }
+-    int legacy=magic==A27_MAGIC&&packet->count==sizeof(A27Message)&&packet->fdCount<=3&&
++    int legacy=selected417==primary417&&magic==A27_MAGIC&&packet->count==sizeof(A27Message)&&packet->fdCount<=3&&
+       packet->hasCredentials&&packet->credentials.pid==state.owner&&
+       packet->credentials.uid==geteuid()&&packet->credentials.gid==getegid()&&
+       a27_start(state.owner)==state.ownerStart;
+-    if(!legacy){(void)r415_dispose(packet);need(0,"a415-legacy-framing-or-peer");}
++    if(!legacy){
++      (void)r415_dispose(packet);r417_session_quarantine(selected417);
++      if(selected417==primary417)need(0,"a415-legacy-framing-or-peer");
++      continue;
++    }
+     A27Message m;memcpy(&m,packet->bytes,sizeof(m));int fds[3]={-1,-1,-1};
+     unsigned n=packet->fdCount;memcpy(fds,packet->fds,n*sizeof(int));packet->fdCount=0;
+     if(m.type==A27_SOURCE){
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/sourcePolicyA40.node.h b/artifacts/rahal/lib/rawEvidence/persistence/sourcePolicyA40.node.h
+index 782936b94741fd31f95b1bbe64b4bca736c480c6..05589c8b0d7a716035c4ed1d6674b8ccca541374 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/sourcePolicyA40.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/sourcePolicyA40.node.h
+@@ -8,16 +8,19 @@
+ #ifndef R403_NATIVE_WORKSPACE_BYTES
+ #define R403_NATIVE_WORKSPACE_BYTES 0
+ #endif
++#ifndef R417_SESSION_WORKSPACE_BYTES
++#define R417_SESSION_WORKSPACE_BYTES 0
++#endif
+ #define TERM40(id_,source_,fn_,creator_,admit_,destroy_,payload_,category_) \
+   {.id=id_,.source=source_,.function=fn_,.allocator=creator_,.admission=admit_, \
+    .destructor=destroy_,.payload=payload_,.domain=R39_MEMORY,.category=category_, \
+    .phases=255,.evidence=R40_SITE}
+ static R40Term production_terms40[]={
+-  TERM40("GuardianRPC415","guardianServiceA415.node.h","r415_service_dispatch","fixed parent references, frames, credential and FD receiver","same whole-engine gate plus native namespace and durable ticket","OFD close or retained quarantine; original object/provider hold not released",0,0),
++  TERM40("GuardianRPC415","guardianServiceA415.node.h","r415_service_dispatch","bounded per-actor references, frames, kernel credential/FD receiver and fair dispatcher","same whole-engine gate plus native namespace and durable ticket","OFD close or retained quarantine; original object/provider hold not released",R417_SESSION_WORKSPACE_BYTES,0),
+   TERM40("GuardianClient415","guardianClientA415.node.h","r415_exchange","fixed native client frame arenas and serialized request stream","private inherited FD20 peer/epoch; no alternate socket","process/image lifetime; ambiguous request never replayed",0,0),
+   TERM40("RegistrationAnchor413","guardianAnchorA413.node.ts","registerGuardianAnchor413","one node:sqlite memory registration connection and verified DSO load","native Guardian authentication plus whole-engine admission","disable extension loading; anchor close; permanent DSO retained",0,0),
+   TERM40("GuardianRegistration413","guardianRegistrationA413.node.h","r413_register_guardian413","native binding, bounded proc/path buffers and transient directory FD","native peer/epoch/namespace verification plus transport authority","supplier retains uncertain installation; process-resident image",0,0),
+-  TERM40("Owner","storeOwnership.node.ts","inspectV2A24OwnershipFixture","Node process","requireA22MemoryAdmission","Owner exit and independent backing release",0,0),
++  TERM40("Owner","privateConnectionA29.node.ts","openStoreConnection29","native-admitted actual Store Owner connection","one-use native Inspector admission and whole-engine source policy","native invalidate or quarantine; actual Owner reap and backing release",0,0),
+   TERM40("EarlyGuardian","inspectionGuardianA27.node.c","main","native static and stack","engine_admit39","Guardian reap and kernel release",0,0),
+   TERM40("Tracer","runtimeTraceA28.node.c","emit","native static/stdio/stack","engine_admit39","Tracer reap and retained evidence release",0,0),
+   TERM40("TracedTasks","runtimeTraceA28.node.c","task","tasks[TASKS]","TASK_BOUND","all TIDs reaped",0,0),
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianGrantPolicyA417.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianGrantPolicyA417.node.h
+new file mode 100644
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianGrantPolicyA417.node.h
+@@ -0,0 +1,48 @@
++/* Pure pre-effect operation narrowing of an already issued native grant.
++ * This is not an allocator, storage issuer or substitute for source review. */
++#ifndef RAHAL_GUARDIAN_GRANT_POLICY417
++#define RAHAL_GUARDIAN_GRANT_POLICY417
++#include <sqlite3.h>
++#include "guardianWireA415.node.h"
++#include "guardianOpsA415.node.h"
++#include "guardianRangeA416.node.h"
++static inline int r417_grant_operation(unsigned acquired,unsigned flags,
++ int fd,int closed,const R415Frame *q){
++ if(!q||q->offset<0||q->length<0||q->offset>INT64_MAX-q->length)
++  return SQLITE_AUTH;
++ if(acquired==R409_VFS_ACCESS){
++  return !closed&&q->object==R409_VFS_ACCESS&&!q->offset&&!q->length&&q->flags==flags?
++   SQLITE_OK:SQLITE_AUTH;
++ }
++ if(acquired!=R405_VFS_OPEN)return SQLITE_AUTH;
++ if(q->object==R405_VFS_OPEN)
++  return fd<0&&!closed&&!q->offset&&!q->length&&q->flags==flags?SQLITE_OK:SQLITE_AUTH;
++ if(fd<0||closed)return SQLITE_AUTH;
++ if(q->object==R409_VFS_READ||q->object==R405_VFS_WRITE){
++  if(q->flags||!r416_transfer(q->offset,q->length))return SQLITE_AUTH;
++  if(q->object==R405_VFS_WRITE&&!(flags&SQLITE_OPEN_READWRITE))return SQLITE_READONLY;
++  return SQLITE_OK;
++ }
++ if(q->offset)return SQLITE_AUTH;
++ if(q->object==R405_VFS_TRUNCATE){
++  if(q->flags)return SQLITE_AUTH;
++  return flags&SQLITE_OPEN_READWRITE?SQLITE_OK:SQLITE_READONLY;
++ }
++ if(q->length)return SQLITE_AUTH;
++ if(q->object==R405_VFS_LOCK||q->object==R405_VFS_UNLOCK)
++  return q->flags<=SQLITE_LOCK_EXCLUSIVE?SQLITE_OK:SQLITE_AUTH;
++ if(q->object==R405_VFS_SYNC){
++  unsigned mode=q->flags&~SQLITE_SYNC_DATAONLY;
++  return mode==SQLITE_SYNC_NORMAL||mode==SQLITE_SYNC_FULL?SQLITE_OK:SQLITE_AUTH;
++ }
++ if(q->object==R409_VFS_CONTROL)
++  return q->flags==SQLITE_FCNTL_LOCKSTATE||q->flags==SQLITE_FCNTL_HAS_MOVED||
++   q->flags==SQLITE_FCNTL_VFSNAME||q->flags==SQLITE_FCNTL_DATA_VERSION?
++    SQLITE_OK:SQLITE_NOTFOUND;
++ if(q->flags)return SQLITE_AUTH;
++ if(q->object==R405_VFS_CLOSE||q->object==R409_VFS_SIZE||
++   q->object==R409_VFS_RESERVED||q->object==R409_VFS_SECTOR||
++   q->object==R411_VFS_CHARACTERISTICS)return SQLITE_OK;
++ return SQLITE_NOTFOUND;
++}
++#endif
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianIdentityA417.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianIdentityA417.node.h
+new file mode 100644
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianIdentityA417.node.h
+@@ -0,0 +1,63 @@
++/* Truthful HAS_MOVED without following a substituted leaf. This query does
++ * not grant storage authority or forgive a wrong pinned FD/root identity. */
++#ifndef RAHAL_GUARDIAN_IDENTITY417
++#define RAHAL_GUARDIAN_IDENTITY417
++#include "inspectionPathA408.node.h"
++#include <sqlite3.h>
++/* A metadata probe owns only a transient Guardian O_PATH FD, not a fictional
++ * storage object/reservation for a missing SQLite sidecar. No physical FD is
++ * transferred. openat2/faccessat2 have no weaker fallback. */
++static inline int r417_namespace_access(int root,const char *leaf,int flags,
++ const R408PathIdentity *expectedRoot,uint64_t maximum,int *out){
++ if(!out)return SQLITE_MISUSE;
++ *out=0;
++ R408PathIdentity parent,pinned,after;struct stat st;
++ if(!maximum||!leaf||!leaf[0]||strchr(leaf,'/')||!strcmp(leaf,".")||!strcmp(leaf,"..")||
++   !expectedRoot||r408_fd_identity(root,&parent)||!r408_same_object(&parent,expectedRoot)||
++   (parent.mode&S_IFMT)!=S_IFDIR||parent.uid!=geteuid()||(parent.mode&0777)!=0700||
++   (flags!=SQLITE_ACCESS_EXISTS&&flags!=SQLITE_ACCESS_READ&&flags!=SQLITE_ACCESS_READWRITE))
++  return SQLITE_IOERR_ACCESS;
++ struct open_how how={.flags=O_PATH|O_NOFOLLOW|O_CLOEXEC,
++  .resolve=RESOLVE_BENEATH|RESOLVE_NO_MAGICLINKS|RESOLVE_NO_SYMLINKS|RESOLVE_NO_XDEV};
++ int fd=(int)syscall(SYS_openat2,root,leaf,&how,sizeof(how));
++ if(fd<0)return errno==ENOENT?SQLITE_OK:SQLITE_IOERR_ACCESS;
++ int rc=SQLITE_IOERR_ACCESS,result=0;
++ if(!r408_fd_identity(fd,&pinned)&&(pinned.mode&S_IFMT)==S_IFREG&&
++   pinned.uid==geteuid()&&pinned.nlink==1&&pinned.mount==parent.mount&&
++   pinned.major==parent.major&&pinned.minor==parent.minor&&!fstat(fd,&st)&&
++   st.st_size>=0&&(uint64_t)st.st_size<=maximum){
++  if(flags==SQLITE_ACCESS_EXISTS){result=1;rc=SQLITE_OK;}
++  else{
++   int mode=flags==SQLITE_ACCESS_READ?R_OK:R_OK|W_OK;
++   if(!syscall(SYS_faccessat2,fd,"",mode,AT_EMPTY_PATH|AT_EACCESS)){
++    result=1;rc=SQLITE_OK;
++   }else if(errno==EACCES||errno==EROFS)rc=SQLITE_OK;
++  }
++  if(r408_path_identity(root,leaf,0,&after)||!r408_same_object(&pinned,&after)||
++    after.nlink!=1||r408_fd_identity(root,&after)||!r408_same_object(&parent,&after))
++   rc=SQLITE_IOERR_ACCESS;
++ }
++ if(close(fd))rc=SQLITE_IOERR_ACCESS; /* uncertain close never retried */
++ if(rc==SQLITE_OK)*out=result;
++ return rc;
++}
++static inline int r417_has_moved(int root,int fd,const char *leaf,
++ const R408PathIdentity *expectedRoot,const R408PathIdentity *expectedFile,int *out){
++ R408PathIdentity parent,pinned,named;
++ if(!out)return SQLITE_MISUSE;
++ *out=1;
++ if(!leaf||!leaf[0]||strchr(leaf,'/')||!strcmp(leaf,".")||!strcmp(leaf,"..")||
++   !expectedRoot||!expectedFile||r408_fd_identity(root,&parent)||
++   r408_fd_identity(fd,&pinned)||!r408_same_object(&parent,expectedRoot)||
++   !r408_same_object(&pinned,expectedFile)||(parent.mode&S_IFMT)!=S_IFDIR||
++   (pinned.mode&S_IFMT)!=S_IFREG||parent.uid!=geteuid()||
++   (parent.mode&0777)!=0700||pinned.uid!=geteuid()||
++   pinned.mount!=parent.mount||pinned.major!=parent.major||pinned.minor!=parent.minor)
++  return SQLITE_IOERR_FSTAT;
++ if(r408_path_identity(root,leaf,0,&named)){
++  return errno==ENOENT?SQLITE_OK:SQLITE_IOERR_FSTAT;
++ }
++ *out=!r408_same_object(&pinned,&named)||pinned.nlink!=1||named.nlink!=1;
++ return SQLITE_OK;
++}
++#endif
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianSessionStateA417.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianSessionStateA417.node.h
+new file mode 100644
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianSessionStateA417.node.h
+@@ -0,0 +1,23 @@
++#ifndef RAHAL_GUARDIAN_SESSION_STATE417
++#define RAHAL_GUARDIAN_SESSION_STATE417
++#include "localStorageA40.node.h"
++#include "guardianSessionsA417.node.h"
++#define R415_REFS 16
++typedef struct {
++ R40LocalObject *object;uint64_t connection;
++ unsigned acquired,acquireFlags;
++ int fd,closed,lock,result;int64_t observed;
++ R415Frame admitted;unsigned afterVerified;
++ int64_t progressed,deadline;uint64_t ticket;
++} R415Reference;
++typedef struct {
++ R417SessionIdentity identity;
++ uint64_t seq;int bound,poisoned;
++ R415Reference refs[R415_REFS];
++ R415Frame request,response;R415Packet packet;
++} R415Service;
++/* Exact static payload, not a bound on stack/kernel/allocator/runtime costs.
++ * Actor multiplicity, overlap and destruction evidence remain mandatory. */
++#define R417_SESSION_WORKSPACE_BYTES \
++ (sizeof(R415Service)*R417_SESSIONS+sizeof(R415Service *)+sizeof(uint64_t)+4096)
++#endif
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianSessionsA417.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianSessionsA417.node.h
+new file mode 100644
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianSessionsA417.node.h
+@@ -0,0 +1,58 @@
++/* Finite kernel-authenticated channel custody, not a capacity issuer.
++ * Each actor is a direct child of this native Guardian. An Owner cannot
++ * register arbitrary PIDs/sockets over RPC. Only the native launcher/broker
++ * can adopt its own inherited socketpair endpoint. No untrusted listener. */
++#ifndef RAHAL_GUARDIAN_SESSIONS417
++#define RAHAL_GUARDIAN_SESSIONS417
++#include "guardianWireA415.node.h"
++#define R417_SESSIONS 8
++typedef struct {
++ uint64_t id,start,guardianStart,channelDev,channelIno;
++ pid_t actor;int socket,live,poisoned;
++} R417SessionIdentity;
++static inline pid_t r417_parent(pid_t actor){
++ char name[64],text[4096];int n=snprintf(name,sizeof(name),"/proc/%ld/stat",(long)actor);
++ if(n<=0||n>=(int)sizeof(name))return -1;
++ int fd=open(name,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);if(fd<0)return -1;
++ ssize_t count=read(fd,text,sizeof(text)-1);int closed=close(fd)==0;
++ if(count<=0||count>=(ssize_t)sizeof(text)-1||!closed)return -1;
++ text[count]=0;char *end=strrchr(text,')');long parent=0;char status,tail;
++ if(!end||sscanf(end+1," %c %ld%c",&status,&parent,&tail)!=3||
++   tail!=' '||parent<=0||parent>INT32_MAX)return -1;
++ return (pid_t)parent;
++}
++static inline int r417_channel_same(const R417SessionIdentity *s){
++ struct stat st;
++ return s&&s->live&&!s->poisoned&&s->socket>=0&&s->actor>0&&s->start&&
++  r415_start(s->actor)==s->start&&r417_parent(s->actor)==getpid()&&
++  r415_start(getpid())==s->guardianStart&&!fstat(s->socket,&st)&&S_ISSOCK(st.st_mode)&&
++  (uint64_t)st.st_dev==s->channelDev&&(uint64_t)st.st_ino==s->channelIno;
++}
++static inline int r417_channel_adopt(R417SessionIdentity *out,int socket,pid_t actor,
++ uint64_t start,uint64_t id){
++ if(!out||out->live||!id||actor<=0||!start||r415_start(actor)!=start||
++   r417_parent(actor)!=getpid())return 0;
++ struct stat st;struct ucred peer;int type=0,enabled=1;
++ socklen_t bytes=sizeof(peer),typeBytes=sizeof(type);
++ if(fstat(socket,&st)||!S_ISSOCK(st.st_mode)||
++   getsockopt(socket,SOL_SOCKET,SO_TYPE,&type,&typeBytes)||type!=SOCK_SEQPACKET||
++   getsockopt(socket,SOL_SOCKET,SO_PEERCRED,&peer,&bytes)||bytes!=sizeof(peer)||
++   /* socketpair is created in the Guardian before the admitted exec-first
++    * launch. Its SO_PEERCRED remains the creator; every packet must ALSO
++    * carry credentials from the exact launched actor below. */
++   peer.pid!=getpid()||peer.uid!=geteuid()||peer.gid!=getegid()||
++   setsockopt(socket,SOL_SOCKET,SO_PASSCRED,&enabled,sizeof(enabled)))return 0;
++ uint64_t guardianStart=r415_start(getpid());if(!guardianStart)return 0;
++ *out=(R417SessionIdentity){.id=id,.actor=actor,.start=start,.guardianStart=guardianStart,
++  .channelDev=st.st_dev,.channelIno=st.st_ino,.socket=socket,.live=1};
++ return r417_channel_same(out);
++}
++static inline int r417_packet_actor(const R417SessionIdentity *s,const R415Packet *p,
++ const R415Frame *q,uint64_t previous){
++ return r417_channel_same(s)&&p&&q&&p->hasCredentials&&
++  p->credentials.pid==s->actor&&p->credentials.uid==geteuid()&&p->credentials.gid==getegid()&&
++  q->owner==(uint32_t)s->actor&&q->ownerStart==s->start&&
++  q->guardian==(uint32_t)getpid()&&q->guardianStart==s->guardianStart&&
++  previous!=UINT64_MAX&&q->sequence==previous+1;
++}
++#endif
+diff --git a/scripts/p212/build-a417.py b/scripts/p212/build-a417.py
+new file mode 100644
+--- /dev/null
++++ b/scripts/p212/build-a417.py
+@@ -0,0 +1,101 @@
++"""A417 changed-component build and focused checks. No service or DB startup."""
++import datetime,hashlib,json,os,re,subprocess,sys,time
++from pathlib import Path
++ROOT=Path(__file__).resolve().parents[2];OUT=Path(sys.argv[1]).resolve()
++assert OUT.parent==ROOT/"generated-artifacts/p212-a417" and (OUT/"entry.json").is_file()
++P=ROOT/"artifacts/rahal/lib/rawEvidence/persistence";BUILD=OUT/"build";BUILD.mkdir(exist_ok=True)
++SDK=ROOT/"generated-artifacts/p212-a34/sqlite-sdk"
++NAPI=ROOT/"generated-artifacts/p212-a33/runtime-recovery-public-verifier/headers/node-v26.13.0/include/node"
++NODE=ROOT/"generated-artifacts/p212-a33/runtime-recovery-public-verifier/runtime/node-v26.13.0-linux-x64/bin/node"
++SUPPORT=Path("/nix/store/55byk2fn6548ni8ibgd2dyzpmk4z180w-gcc-12.2.0-lib/lib/libatomic.so.1")
++ENV={"PATH":os.environ["PATH"],"HOME":str(ROOT),"LANG":"C","LC_ALL":"C"}
++LOG=json.loads((OUT/"commands.json").read_text())
++def sha(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
++def save(n,v):(OUT/n).write_text(json.dumps(v,indent=2)+"\n")
++def closure(p,seen=None):
++ seen=set() if seen is None else seen;p=Path(p).resolve()
++ if p in seen:return seen
++ seen.add(p)
++ for name in re.findall(r'^\s*#\s*include\s*["<]([^">]+)[">]',p.read_text(),re.M):
++  for folder in [p.parent,P,SDK,NAPI]:
++   f=folder/name
++   if f.is_file():closure(f,seen);break
++ return seen
++def run(name,cmd,inputs=(),native=False,fresh=False):
++ cmd=list(map(str,cmd));inputs=sorted(set(map(Path,inputs)))
++ ident={"name":name,"command":cmd,"inputs":{str(p):sha(p) for p in inputs},"native":native}
++ for old in reversed([] if fresh else LOG):
++  if all(old.get(k)==v for k,v in ident.items()) and old["exitCode"]==0 and all(
++    (OUT/n).is_file() and sha(OUT/n)==h for n,h in old["outputs"].items()):
++   return (OUT/old["stdout"]).read_bytes()
++ env=dict(ENV)
++ if native:env["LD_LIBRARY_PATH"]=str(SUPPORT.parent)
++ start=datetime.datetime.now(datetime.timezone.utc).isoformat();clock=time.monotonic()
++ result=subprocess.run(cmd,cwd=ROOT,env=env,capture_output=True,timeout=240)
++ stem=f"cmd-{len(LOG)+1:03}-{name}"
++ for ext,data in [("stdout",result.stdout),("stderr",result.stderr)]:(OUT/(stem+"."+ext)).write_bytes(data)
++ outputs={stem+"."+ext:sha(OUT/(stem+"."+ext)) for ext in ("stdout","stderr")}
++ if "-o" in cmd and result.returncode==0:
++  target=Path(cmd[cmd.index("-o")+1]);outputs[str(target.relative_to(OUT))]=sha(target)
++ row=dict(ident,exitCode=result.returncode,stdout=stem+".stdout",stderr=stem+".stderr",
++  started=start,ended=datetime.datetime.now(datetime.timezone.utc).isoformat(),
++  elapsedSeconds=time.monotonic()-clock,outputs=outputs)
++ LOG.append(row);save("commands.json",LOG)
++ if result.returncode:raise RuntimeError(name+"\n"+result.stderr.decode(errors="replace")[-12000:])
++ return result.stdout
++def pins(label):
++ result={}
++ for p,h in [(NODE,"0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b"),
++  (SUPPORT,"39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621")]:
++  assert sha(p)==h and run(label+"-hash-"+p.name,["sha256sum",p],fresh=True).split()[0].decode()==h
++  result[str(p)]={"sha256":h,"resolved":str(p.resolve()),"ELF":run(label+"-ELF-"+p.name,["file","-L",p],fresh=True).decode()}
++ return result
++receipt={"U2":"OPEN","integratedAcceptanceRun":False,"productionStartup":False}
++try:
++ receipt["before"]=pins("before")
++ for n,c in [("compiler",["cc","--version"]),("kernel",["uname","-a"])]:run(n,c)
++ sourceInputs=[p for folder in [P.parent,ROOT/"scripts/p212"] for p in folder.rglob("*")
++  if p.is_file() and p.suffix in (".ts",".mjs",".c",".h",".py") and
++  not any(x in p.parts for x in ("node_modules","native-artifacts"))]
++ sourceInputs += [ROOT/n for n in ["package.json","pnpm-lock.yaml","pnpm-workspace.yaml",
++  "artifacts/rahal/package.json","artifacts/api-server/package.json",
++  "scripts/post-merge.sh","scripts/post-merge.test.mjs"]]
++ inventoryCode="""import fs from 'node:fs';import path from 'node:path';
++ import {inventory402,bindingHeader402} from './scripts/p212/allocation-inventory-a402.mjs';
++ const r=inventory402(),out=process.argv[1];
++ if(r.errors.length)throw Error(JSON.stringify(r.errors));
++ fs.writeFileSync(path.join(out,'current-allocation-inventory.json'),JSON.stringify(r,null,2)+'\\n');
++ fs.writeFileSync(path.join(out,'source-bindings.h'),bindingHeader402(r)
++ .replace('r402_source_bindings[]=', 'r402_source_bindings[] __attribute__((unused))=')
++ .replace('r403_all_sources[]=', 'r403_all_sources[] __attribute__((unused))='));
++ const owner=r.bindings.find(x=>x.id==='Owner');
++ if(owner?.function!=='openStoreConnection29'||!owner.path.endsWith('/privateConnectionA29.node.ts'))
++ throw Error('WRONG_PRODUCTION_OWNER_BINDING');
++ console.log(JSON.stringify({sourceSHA256:r.sourceSHA256,sites:r.sites.length,owner,
++ semanticReviewComplete:false,inventoryComplete:r.inventoryComplete}));
++ """
++ receipt["inventory"]=json.loads(run("current-source-discovery",
++  [NODE,"--input-type=module","-e",inventoryCode,OUT],sourceInputs+[NODE,SUPPORT],True))
++ flags=["cc","-std=c11","-O2","-Wall","-Wextra","-Werror","-fstack-usage",
++  "-mtls-dialect=gnu","-I",SDK,"-I",NAPI,
++  '-DRAHAL_SOURCE_BINDING_HEADER="'+str(OUT/"source-bindings.h")+'"']
++ for source,target,extra in [
++  (P/"catalogReaderA28.node.c","reader.so",["-fPIC","-shared"]),
++  (P/"catalogCombinedA28.node.c","combined.so",["-fPIC","-shared","-DRAHAL_A30_REGISTERED_CLEANUP"]),
++  (P/"inspectionGuardianA27.node.c","guardian",[]),
++  (ROOT/"scripts/p212/focused-a417.c","focused",[])]:
++  run("compile-"+target,flags+extra+[source,"-o",BUILD/target,"-ldl"],
++   closure(source)|{OUT/"source-bindings.h"})
++  run("dynamic-"+target,["readelf","-d",BUILD/target],[BUILD/target])
++ receipt["focused"]=json.loads(run("new-identity-transport",[BUILD/"focused",OUT],[BUILD/"focused"]))
++ code="""const fs=require('node:fs');console.log(JSON.stringify({runtime:process.version,
++ supportMaps:fs.readFileSync('/proc/self/maps','utf8').split('\\n').filter(x=>x.includes('libatomic.so'))}));"""
++ receipt["runtime"]=json.loads(run("runtime-support-identity",[NODE,"-e",code],[NODE,SUPPORT],True))
++ assert receipt["runtime"]["runtime"]=="v26.13.0" and receipt["runtime"]["supportMaps"]
++ assert all(str(SUPPORT.resolve()) in line for line in receipt["runtime"]["supportMaps"])
++ receipt["after"]=pins("after");assert receipt["before"]==receipt["after"]
++ receipt["errors"]=None
++except Exception as error:
++ receipt["errors"]=str(error);raise
++finally:save("build-results.json",receipt)
++print(json.dumps({"result":"CHANGED_COMPONENTS_ONLY","commands":len(LOG),"U2":"OPEN"}))
+diff --git a/scripts/p212/focused-a417.c b/scripts/p212/focused-a417.c
+new file mode 100644
+--- /dev/null
++++ b/scripts/p212/focused-a417.c
+@@ -0,0 +1,126 @@
++#define _GNU_SOURCE
++/* New kernel transport/identity component checks, not admitted Guardian
++ * startup, capacity, provider, COW, SQLite or unit acceptance. No fake host,
++ * supplier, reservation or successful authentication callback is installed. */
++#include <assert.h>
++#include <spawn.h>
++#include <sys/wait.h>
++#include <sys/sysmacros.h>
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/inspectionBrokerA27.node.h"
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/guardianIdentityA417.node.h"
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/guardianSessionsA417.node.h"
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/guardianGrantPolicyA417.node.h"
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/guardianSessionStateA417.node.h"
++extern char **environ;
++static unsigned checks;
++#define CHECK(x) do {if(!(x)){fprintf(stderr,"line %d: %s errno=%d\n",__LINE__,#x,errno);exit(1);}checks++;}while(0)
++static void identities(const char *out){
++ char name[4096];CHECK(snprintf(name,sizeof(name),"%s/identity-cases-%ld",out,(long)getpid())<(int)sizeof(name));
++ CHECK(!mkdir(name,0700));
++ int root=open(name,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);CHECK(root>=0);
++ R408PathIdentity parent,file,wrong;CHECK(!r408_fd_identity(root,&parent));
++ int fd=openat(root,"object",O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);CHECK(fd>=0);
++ CHECK(write(fd,"data",4)==4);CHECK(!r408_fd_identity(fd,&file));int moved=-1;
++ CHECK(r417_has_moved(root,fd,"object",&parent,&file,&moved)==SQLITE_OK&&!moved);
++ int access=-1;
++ CHECK(r417_namespace_access(root,"object",SQLITE_ACCESS_EXISTS,&parent,4,&access)==SQLITE_OK&&access==1);
++ CHECK(r417_namespace_access(root,"object",SQLITE_ACCESS_READWRITE,&parent,4,&access)==SQLITE_OK&&access==1);
++ CHECK(r417_namespace_access(root,"object",SQLITE_ACCESS_READ,&parent,4,&access)==SQLITE_OK&&access==1);
++ CHECK(r417_namespace_access(root,"object",SQLITE_ACCESS_EXISTS,&parent,3,&access)==SQLITE_IOERR_ACCESS&&!access);
++ CHECK(r417_namespace_access(root,"absent",SQLITE_ACCESS_EXISTS,&parent,4,&access)==SQLITE_OK&&!access);
++ CHECK(r417_namespace_access(root,"../object",SQLITE_ACCESS_EXISTS,&parent,4,&access)==SQLITE_IOERR_ACCESS);
++ CHECK(r417_namespace_access(root,"object",99,&parent,4,&access)==SQLITE_IOERR_ACCESS);
++ CHECK(!renameat(root,"object",root,"renamed"));
++ CHECK(r417_has_moved(root,fd,"object",&parent,&file,&moved)==SQLITE_OK&&moved);
++ CHECK(!symlinkat("renamed",root,"object"));
++ CHECK(r417_has_moved(root,fd,"object",&parent,&file,&moved)==SQLITE_OK&&moved);
++ CHECK(r417_namespace_access(root,"object",SQLITE_ACCESS_EXISTS,&parent,4,&access)!=SQLITE_OK&&!access);
++ CHECK(!unlinkat(root,"object",0));CHECK(!linkat(root,"renamed",root,"object",0));
++ CHECK(r417_has_moved(root,fd,"object",&parent,&file,&moved)==SQLITE_OK&&moved);
++ CHECK(r417_namespace_access(root,"object",SQLITE_ACCESS_EXISTS,&parent,4,&access)==SQLITE_IOERR_ACCESS);
++ CHECK(!unlinkat(root,"renamed",0));
++ CHECK(r417_has_moved(root,fd,"object",&parent,&file,&moved)==SQLITE_OK&&!moved);
++ wrong=parent;wrong.inode++;
++ CHECK(r417_has_moved(root,fd,"object",&wrong,&file,&moved)==SQLITE_IOERR_FSTAT&&moved);
++ wrong=file;wrong.inode++;
++ CHECK(r417_has_moved(root,fd,"object",&parent,&wrong,&moved)==SQLITE_IOERR_FSTAT&&moved);
++ CHECK(!unlinkat(root,"object",0));
++ CHECK(r417_has_moved(root,fd,"object",&parent,&file,&moved)==SQLITE_OK&&moved);
++ CHECK(!close(fd));CHECK(!close(root));
++}
++static int actor(void){
++ char go;if(read(20,&go,1)!=1||go!='G')return 41;
++ R415Frame q;r415_frame(&q,R415_BIND,1);
++ q.owner=getpid();q.ownerStart=r415_start(getpid());q.guardian=getppid();
++ q.guardianStart=r415_start(getppid());q.bytes=R415_HEADER;
++ if(r415_send(20,&q,-1,r415_now()+R415_DEADLINE_MS))return 42;
++ if(read(20,&go,1)!=1||go!='Q')return 43;
++ return 0;
++}
++static void sessions(void){
++ int channels[2][2];pid_t children[2];R417SessionIdentity identities[2]={{0}};
++ for(unsigned i=0;i<2;i++){
++  CHECK(!socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,channels[i]));
++  int enabled=1;CHECK(!setsockopt(channels[i][0],SOL_SOCKET,SO_PASSCRED,&enabled,sizeof(enabled)));
++  posix_spawn_file_actions_t actions;CHECK(!posix_spawn_file_actions_init(&actions));
++  CHECK(!posix_spawn_file_actions_adddup2(&actions,channels[i][1],20));
++  char *args[]={"focused-a417","--actor",NULL};
++  CHECK(!posix_spawn(&children[i],"/proc/self/exe",&actions,NULL,args,environ));
++  CHECK(!posix_spawn_file_actions_destroy(&actions));CHECK(!close(channels[i][1]));
++  uint64_t start=r415_start(children[i]);CHECK(start!=0);
++  CHECK(r417_channel_adopt(&identities[i],channels[i][0],children[i],start,i+1));
++  CHECK(write(channels[i][0],"G",1)==1);
++ }
++ R415Packet packets[2];R415Frame frames[2];
++ for(unsigned i=0;i<2;i++){
++  CHECK(!r415_receive(channels[i][0],&packets[i],r415_now()+R415_DEADLINE_MS));
++  CHECK(r415_decode(&packets[i],&frames[i]));
++  CHECK(r417_packet_actor(&identities[i],&packets[i],&frames[i],0));
++  CHECK(!r417_packet_actor(&identities[1-i],&packets[i],&frames[i],0));
++  CHECK(!r417_packet_actor(&identities[i],&packets[i],&frames[i],1));
++  R415Frame corrupt=frames[i];corrupt.ownerStart++;
++  CHECK(!r417_packet_actor(&identities[i],&packets[i],&corrupt,0));
++  CHECK(r415_dispose(&packets[i]));
++ }
++ for(unsigned i=0;i<2;i++){
++  CHECK(write(channels[i][0],"Q",1)==1);int status;
++  CHECK(waitpid(children[i],&status,0)==children[i]&&WIFEXITED(status)&&WEXITSTATUS(status)==0);
++  CHECK(!r417_channel_same(&identities[i]));CHECK(!close(channels[i][0]));
++ }
++}
++static void grant_policy(void){
++ R415Frame q={.object=R405_VFS_OPEN,.flags=SQLITE_OPEN_MAIN_DB|SQLITE_OPEN_READONLY};
++ unsigned flags=q.flags;
++ CHECK(r417_grant_operation(R405_VFS_OPEN,flags,-1,0,&q)==SQLITE_OK);
++ q.flags=SQLITE_OPEN_MAIN_DB|SQLITE_OPEN_READWRITE;
++ CHECK(r417_grant_operation(R405_VFS_OPEN,flags,-1,0,&q)==SQLITE_AUTH);
++ q.object=R405_VFS_WRITE;q.flags=0;q.length=4;
++ CHECK(r417_grant_operation(R405_VFS_OPEN,flags,3,0,&q)==SQLITE_READONLY);
++ CHECK(r417_grant_operation(R405_VFS_OPEN,SQLITE_OPEN_READWRITE,3,0,&q)==SQLITE_OK);
++ q.object=R409_VFS_READ;
++ CHECK(r417_grant_operation(R405_VFS_OPEN,flags,3,0,&q)==SQLITE_OK);
++ q.object=R405_VFS_TRUNCATE;
++ CHECK(r417_grant_operation(R405_VFS_OPEN,flags,3,0,&q)==SQLITE_READONLY);
++ q.object=R409_VFS_CONTROL;q.length=0;q.flags=SQLITE_FCNTL_HAS_MOVED;
++ CHECK(r417_grant_operation(R405_VFS_OPEN,flags,3,0,&q)==SQLITE_OK);
++ q.flags=SQLITE_FCNTL_FILE_POINTER;
++ CHECK(r417_grant_operation(R405_VFS_OPEN,flags,3,0,&q)==SQLITE_NOTFOUND);
++ q.object=R405_VFS_SHM;q.flags=0;
++ CHECK(r417_grant_operation(R405_VFS_OPEN,flags,3,0,&q)==SQLITE_NOTFOUND);
++ q.object=R405_VFS_CLOSE;
++ CHECK(r417_grant_operation(R405_VFS_OPEN,flags,3,0,&q)==SQLITE_OK);
++ CHECK(r417_grant_operation(R405_VFS_OPEN,flags,-1,1,&q)==SQLITE_AUTH);
++ q.object=R409_VFS_ACCESS;q.flags=SQLITE_ACCESS_EXISTS;
++ CHECK(r417_grant_operation(R409_VFS_ACCESS,SQLITE_ACCESS_EXISTS,-1,0,&q)==SQLITE_OK);
++ CHECK(r417_grant_operation(R409_VFS_ACCESS,SQLITE_ACCESS_EXISTS,-1,1,&q)==SQLITE_AUTH);
++ q.object=R405_VFS_WRITE;q.length=4;
++ CHECK(r417_grant_operation(R409_VFS_ACCESS,SQLITE_ACCESS_EXISTS,-1,0,&q)==SQLITE_AUTH);
++}
++int main(int argc,char **argv){
++ if(argc==2&&!strcmp(argv[1],"--actor"))return actor();
++ CHECK(argc==2);identities(argv[1]);sessions();grant_policy();
++ printf("{\"checks\":%u,\"kernelCredentialChannels\":2,\"physicalIdentityChecks\":true,"
++  "\"knownSessionStaticPayload\":%zu,\"productionAuthorityInstalled\":false,"
++  "\"productionStartup\":false,\"unitAcceptance\":false}\n",checks,(size_t)R417_SESSION_WORKSPACE_BYTES);
++ return 0;
++}
+diff --git a/scripts/p212/package-a417.py b/scripts/p212/package-a417.py
+new file mode 100644
+--- /dev/null
++++ b/scripts/p212/package-a417.py
+@@ -0,0 +1,327 @@
++"""Ending live source and honest scoped evidence; never a unit-close receipt."""
++import csv,datetime,difflib,hashlib,io,json,os,subprocess,sys,time,zipfile
++from pathlib import Path
++ROOT=Path(__file__).resolve().parents[2];OUT=Path(sys.argv[1]).resolve()
++assert OUT.parent==ROOT/"generated-artifacts/p212-a417"
++P="artifacts/rahal/lib/rawEvidence/";S="scripts/p212/"
++ENTRY=json.loads((OUT/"entry.json").read_text());RESULT=json.loads((OUT/"build-results.json").read_text())
++assert RESULT["errors"] is None
++def sha(data):return hashlib.sha256(data).hexdigest()
++def save(name,value):(OUT/name).write_text(json.dumps(value,indent=2)+"\n")
++def csvfile(name,rows):
++ assert rows
++ text=io.StringIO();writer=csv.DictWriter(text,fieldnames=list(rows[0]));writer.writeheader();writer.writerows(rows)
++ (OUT/name).write_text(text.getvalue())
++LOG=[]
++def git(label,*args):
++ command=["git","--no-optional-locks","-c","core.fsmonitor=false","-c","core.untrackedCache=false",
++  "-c","diff.autoRefreshIndex=false",*args]
++ start=datetime.datetime.now(datetime.timezone.utc).isoformat();clock=time.monotonic()
++ # Preserve inherited read-only workspace Git context; never override guards.
++ r=subprocess.run(command,cwd=ROOT,capture_output=True,timeout=45)
++ stem=f"package-{len(LOG)+1:03}-{label}"
++ for ext,data in [("stdout",r.stdout),("stderr",r.stderr)]:(OUT/(stem+"."+ext)).write_bytes(data)
++ LOG.append(dict(command=command,started=start,exitCode=r.returncode,elapsedSeconds=time.monotonic()-clock,
++  stdout=stem+".stdout",stderr=stem+".stderr"))
++ save("package-commands.json",LOG);assert r.returncode==0,(label,r.stderr)
++ return r.stdout
++ending={key:git(key,*args).decode().strip() for key,args in [
++ ("branch",["branch","--show-current"]),("head",["rev-parse","HEAD"]),
++ ("tree",["rev-parse","HEAD^{tree}"]),("status",["status","--porcelain=v1"])]}
++assert all(ENTRY[k]==ending[k] for k in ("head","branch","tree"))
++assert sha((ROOT/ENTRY["indexPath"]).read_bytes())==ENTRY["indexSHA256"]
++assert not git("staged","diff","--cached","--name-only")
++git("diff-check","diff","--no-ext-diff","--no-textconv","--check")
++git("name-status","diff","--no-ext-diff","--no-textconv","--name-status")
++git("stat","diff","--no-ext-diff","--no-textconv","--stat")
++changed={};preserved={}
++for name,h in ENTRY["files"].items():
++ f=ROOT/name;now=sha(f.read_bytes()) if f.is_file() else "ABSENT"
++ if now==h:preserved[name]=h
++ else:changed[name]={"before":h,"after":now,"kind":"MODIFIED"}
++for name in filter(None,git("untracked","ls-files","--others","--exclude-standard","-z").decode().split("\0")):
++ if name not in ENTRY["untracked"]:
++  changed[name]={"before":"ABSENT","after":sha((ROOT/name).read_bytes()),"kind":"ADDED"}
++assert changed and all(n.startswith((P,S)) and r["after"]!="ABSENT" for n,r in changed.items())
++production=[n for n in changed if n.startswith(P)]
++diff=git("complete-diff","diff","--no-ext-diff","--no-textconv","--binary","--full-index",ENTRY["head"],"--",P,S)
++for n,row in sorted(changed.items()):
++ if row["kind"]=="ADDED":
++  diff+=(f"diff --git a/{n} b/{n}\nnew file mode 100644\n"+
++   "".join(difflib.unified_diff([],(ROOT/n).read_text().splitlines(keepends=True),
++    fromfile="/dev/null",tofile="b/"+n))).encode()
++(OUT/"complete-source.diff").write_bytes(diff)
++save("ending.json",dict(ending,indexSHA256=ENTRY["indexSHA256"],changedFiles=changed))
++save("preserved-tracked-files.json",preserved)
++csvfile("changed-files.csv",[dict(path=n,scope="production" if n in production else "qualification_delivery",**r)
++ for n,r in sorted(changed.items())])
++commands=json.loads((OUT/"commands.json").read_text());validity=[];latest={}
++for command in commands:
++ mismatch=[n for n,h in command["inputs"].items() if not Path(n).is_file() or sha(Path(n).read_bytes())!=h]
++ row=dict(name=command["name"],exitCode=command["exitCode"],stdout=command["stdout"],
++  matchesFinalInputs=not mismatch,supersededInputs=mismatch)
++ validity.append(row)
++ if not mismatch and command["exitCode"]==0:latest[command["name"]]=command
++required=["current-source-discovery","compile-reader.so","compile-combined.so","compile-guardian",
++ "compile-focused","new-identity-transport","runtime-support-identity"]
++assert all(n in latest for n in required),[n for n in required if n not in latest]
++save("command-source-validity.json",validity)
++save("current-input-build-receipts.json",dict(commands=[latest[n] for n in required],
++ scope="CHANGED_COMPONENTS_NOT_UNIT_ACCEPTANCE",sourceComplete=False,allInputsStillExact=True))
++inventory=json.loads((OUT/"current-allocation-inventory.json").read_text())
++assert inventory["sourceSHA256"]==RESULT["inventory"]["sourceSHA256"]
++assert all((ROOT/n).is_file() and sha((ROOT/n).read_bytes())==h for n,h in inventory["files"].items())
++canonicalPath=ROOT/"generated-artifacts/p212-a402/qualification-complete/inventory/inventory.json"
++canonical=json.loads(canonicalPath.read_text());assert len(canonical["sites"])==839
++current={s["site"]:s for s in inventory["sites"]};original={s["site"]:s for s in canonical["sites"]}
++siteRows=[]
++for name in sorted(set(original)|set(current)):
++ old=original.get(name);now=current.get(name);r=now or old
++ siteRows.append(dict(site=name,canonical=name in original,current=name in current,
++  source=r["file"],symbol=r["function"],creator=r["creator"],allocator=r["allocator"],
++  canonicalSHA256=old["sha256"] if old else "NOT_CANONICAL",
++  currentSHA256=now["sha256"] if now else "NOT_DISCOVERED",
++  creatorLine=now["line"] if now else "NOT_DISCOVERED",candidateTerm=now.get("candidateTerm") or "NONE" if now else "NONE",
++  semanticDisposition="UNREVIEWED_NOT_AN_ACCEPTED_BOUND",
++  acceptedBytes="UNKNOWN",metadata="UNKNOWN",actors="UNKNOWN",instances="UNKNOWN",
++  phases="UNPROVED",overlap="UNPROVED",lifetime="UNPROVED",destructor="UNPROVED",
++  routeStatus="WHOLE_ENGINE_ADMISSION_REFUSED; no per-site finite proof asserted"))
++csvfile("canonical-and-descendant-resource-sites.csv",siteRows)
++save("resource-reconciliation-summary.json",dict(canonicalPath=str(canonicalPath),
++ canonicalSHA256=sha(canonicalPath.read_bytes()),canonicalSites=839,currentSites=len(current),
++ canonicalStillDiscovered=len(set(original)&set(current)),newDescendantSites=len(set(current)-set(original)),
++ canonicalNoLongerDiscovered=len(set(original)-set(current)),semanticReviewComplete=False,
++ perSiteRegistryIntegrated=False,wholeEngineMaximum="UNKNOWN",
++ knownSessionStaticPayload=RESULT["focused"]["knownSessionStaticPayload"],
++ payloadMeaning="Only fixed session state; excludes stack/kernel/loader/runtime/allocator metadata and is NOT policy"))
++directive=ROOT/"attached_assets/RAHAL_P2.12_A40.17_MASTER_HANDOFF_1795374822866.zip"
++with zipfile.ZipFile(directive) as z:
++ blockers=list(csv.DictReader(io.StringIO(z.read("A40.17_BLOCKER_CLOSURE_MATRIX.csv").decode())))
++assert len(blockers)==20
++locations={
++ "B01":("sourcePolicyA40.node.h","inventoryComplete=0"),
++ "B02":("inspectionGuardianA27.node.c","metadata_authority403={0}"),
++ "B03":("inspectionGuardianA27.node.c","static R40Provider provider40"),
++ "B04":("actorExecA416.node.h","r416_actor_exec"),
++ "B05":("guardianServiceA415.node.h","r415_root_valid"),
++ "B06":("guardianIoA415.node.h",".iVersion=1"),
++ "B07":("guardianServiceA415.node.h","static R415Service r417_services"),
++ "B08":("privateConnectionA29.node.ts","throwBeforeOpening29();"),
++ "B09":("storeOwnership.node.ts","guardianSqliteUri413(inspected"),
++ "B10":("guardianServiceA415.node.h","q->category>=4"),
++ "B11":("guardCatalog.node.ts","ORACLE_UNRESOLVED"),
++ "B12":("inspectionGuardianA27.node.c","r416_actor_exec"),
++ "N01":("journalCompatibilityA416.node.h","r416_journal_read"),
++ "N02":("pinnedImageA415.node.ts","pinImage415"),
++ "N03":("inspectionRunA27.node.py","nativeImages"),
++ "N04":("inspectionGuardianA27.node.c","--bootstrap"),
++ "N05":("sourcePolicyA40.node.h",'TERM40("Owner"'),
++ "N06":("resourceEnvelopeA40.node.h","#define R40_TERMS"),
++ "N07":("guardianServiceA415.node.h","r417_reference_moved"),
++ "N08":("sealedImageA415.node.h","r416_seal_image_limit")}
++def locate(file,needle):
++ f=ROOT/P/"persistence"/file
++ rows=f.read_text().splitlines()
++ found=[str(i+1) for i,line in enumerate(rows) if needle in line]
++ return str(f.relative_to(ROOT))+":"+(",".join(found) if found else "SYMBOL_NOT_FOUND")
++updates={
++ "B01":"Exact current build/source catalog and corrected Owner binding; no canonical semantic review or finite whole-engine policy.",
++ "B06":"Actual existing-object xAccess now reaches Guardian under retained typed object/ticket checks. SHM remains iVersion=1, not v2.",
++ "B07":"Bounded 8-session native state, kernel credential/PID-start/channel identity, fair poller and per-session dispatch/quarantine. Only primary production adoption is connected. Additional actor launch, exact durable reference records and concurrency remain OPEN.",
++ "B10":"Narrowed acquired operation/flags before tickets; existing-file access and renamed-file close implemented. Missing-object namespace probe, other temp classes and ten-category end-to-end lifecycle remain OPEN.",
++ "N05":"Production Owner term now names privateConnectionA29.node.ts/openStoreConnection29; generated current-source binding independently asserted.",
++ "N07":"Canonical nofollow entry versus pinned FD/root/mount comparison replaces constant zero; rename/symlink/hardlink/unlink/identity-error component checks passed. Admitted VFS acceptance not run."}
++for row in blockers:
++ row["current_source_location"]=locate(*locations[row["id"]])
++ row["current_source_progress"]=updates.get(row["id"],"No new implementation or acceptance claim for this condition.")
++ row["source_repair"]="IMPLEMENTED_NOT_INTEGRATED_ACCEPTANCE" if row["id"] in ("N05","N07") else "INCOMPLETE"
++ # Unit conditions remain open; source-repaired subdefects are not gate passes.
++ row["status"]="OPEN"
++csvfile("blocker-closure-matrix.csv",blockers)
++newIssues=[
++ dict(id="A417-01",state="SOURCE_REPAIRED",source=locate("guardianClientA415.node.h","R417Reply"),
++  issue="Client callbacks consumed shared decoded reply after exchange lock release.",
++  solution="Copy bounded reply into per-call custody before unlocking; poison state is atomic.",
++  remainingImpact="Whole-engine stack cost and admitted concurrent workload still unqualified."),
++ dict(id="A417-02",state="SOURCE_REPAIRED",source=locate("guardianGrantPolicyA417.node.h","r417_grant_operation"),
++  issue="Acquired open flags/operation not retained; later operation could broaden requested access before physical IO.",
++  solution="Retain acquisition operation/flags; validate exact OPEN, readonly writes/truncation, scalar extents and known routes before journal/ticket effects.",
++  remainingImpact="No admitted production authority installed; full caller-path qualification pending."),
++ dict(id="A417-03",state="SOURCE_REPAIRED",source=locate("guardianServiceA415.node.h","r->closed?o->fd"),
++  issue="Canonical-entry check could prevent physical close after an actual rename/unlink.",
++  solution="Verify pinned inode/root independently for CLOSE, retain base FD identity for AFTER/settlement; never retry close.",
++  remainingImpact="Final production close/recovery acceptance pending; physical object/provider obligation is not released by local close."),
++ dict(id="A417-04",state="OPEN",source=locate("guardianServiceA415.node.h","if(!o||o->rpcConnection"),
++  issue="A genuinely absent optional SQLite sidecar has no actual file object to lease for xAccess.",
++  solution="Implement a separately typed namespace-owned observation obligation and durable journal custody; do not fabricate a file grant or bypass operation accounting.",
++  remainingImpact="Positive SQLite startup/sidecar lifecycle remains blocked; existing-file probe support is not complete xAccess acceptance.")]
++csvfile("newly-discovered-issues.csv",newIssues)
++categories=[
++ ("MAIN","engine_native_create402 / r40_local_create → r415_acquire_service → r415_physical","Physical existing-object IO implemented; original-readonly/Owner admission and full lifecycle unqualified."),
++ ("WAL","same native create/acquire/physical path; independent fresh-open OFDs","SHM v2 and admitted same-engine concurrent WAL unqualified."),
++ ("SHM","r405_vfs_shm_map405 / r415_shm_settle / actual proxy methods","Actual proxy iVersion=1; no memory-only FD policy selected or false v2 claim."),
++ ("SQLite temp","catalog.sqlite-journal through category 3 native create/acquire","Main-journal subset only; statement/temp/subjournal/superjournal/delete-on-close incomplete."),
++ ("Worker","r408_dynamic_site / r408_dynamic_leaf / r40_local_create","Dynamic native helpers exist; actual bounded Worker caller/transport/startup remains unconnected."),
++ ("Scratch","engine_admit39 → bootstrap provision → engine native directory → r403_namespace_bind","Production namespace bind source retained; metadata/provider authority prevents admission."),
++ ("Registry","engine_registry_write403 → r403_record_for embedded bounded registry","Native journal routing exists; complete operational recovery/release acceptance pending."),
++ ("Cleanup journal","r403_bootstrap_provision → r403_record_for / r403_namespace_commit","Existing v2 writer unchanged; exact durable multi-session reference sideband not implemented."),
++ ("Recovery","a27_marker / journalCompatibilityA416 / native quarantine_recovery","Bounded v1 decoder retained; source-bound full two-slot startup/recovery acceptance not run."),
++ ("Other","r408_dynamic_site / r40_local_create / r40_local_release","Native dynamic source capability only; no complete actual caller lifecycle.")]
++csvfile("ten-category-caller-matrix.csv",[dict(category=c,actualSourcePath=p,status="OPEN",
++ createCopyGrowthReadWriteSyncCloseDeleteRecoverySettlement=d,
++ authority="NOT_ADMITTED; provider UNKNOWN; metadata authority absent") for c,p,d in categories])
++csvfile("physical-catalog-matrix.csv",[
++ dict(requirement=k,required=n,current="NOT_OBSERVED_ON_ADMITTED_DATABASE",
++  blocker="B08 actual Owner/Inspector admission and B11 operational Oracle unresolved",status="OPEN")
++ for k,n in [("tables",9),("explicit indexes",46),("PK autoindexes",8),("foreign keys",39),
++ ("operational guards G1-G10",10)]])
++units=dict(U1="CLOSED",U2="OPEN",U3="NOT_ACTIVATED",U4="NOT_ACTIVATED",
++ officialProgress="25%",applicationAdmission="CLOSED",nativeMaterialization="REFUSED",
++ capacityStatus="NOT_RESERVED",accountingComplete=False,integratedAcceptanceRun=False,
++ completeRequestedImplementationDelivered=False)
++save("unit-state.json",units)
++save("preservation-results.json",dict(branchHEADTreeIndex="IDENTICAL_TO_LIVE_ENTRY",
++ trackedProtectedFiles="BYTE_IDENTICAL_TO_ENTRY",otherTrackedFiles=len(preserved),
++ workingTreeClean=False,entryWasClean=not ENTRY["status"],
++ boundariesNotCrossed=["Git/index/ref/history writes","Main promotion","API/service startup or restart",
++ "deployment","migration","live DB/R2 access","secret/configuration/package/lockfile changes",
++ "UFFD retry","U3/U4 activation"],
++ historicalEvidence="Historical tracked hashes preserved. Pre-entry ignored artifacts were not exhaustively hashed.",
++ rawLogScope="Build, new focused qualification and package subprocess output is attached; exploratory chat-only file reads are not fabricated as complete raw command transcripts."))
++before=zipfile.ZipFile(OUT/"entry-source.zip");sourceFiles=[]
++for folder in [ROOT/P,ROOT/S]:
++ for p in folder.rglob("*"):
++  if p.is_file() and p.suffix in (".ts",".mjs",".cjs",".py",".c",".h",".md") and not p.is_symlink() and \
++    not any(x in p.parts for x in ("native-artifacts","node_modules")):sourceFiles.append(p)
++sourceFiles=sorted(set(sourceFiles))
++save("source-hashes.json",{str(p.relative_to(ROOT)):sha(p.read_bytes()) for p in sourceFiles})
++historical=ROOT/"generated-artifacts/p212-a416/delivery-1795372514013023621/RAHAL_P2.12_A40.16_SOURCE_AND_CHANGE_PACKAGE.zip"
++assert sha(historical.read_bytes())=="54ec92cdec5cc672436b7d8717f065e2b031ae0f319c7277c8f71aa79d3ae710"
++save("historical-reference.json",dict(path=str(historical),sha256=sha(historical.read_bytes()),
++ role="Historical comparison only; never restored over live source"))
++with zipfile.ZipFile(historical) as z:
++ matches=[]
++ for member in z.namelist():
++  if member.startswith("source/"):
++   n=member[len("source/"):]
++   if n.startswith((P,S)):
++    matches.append(dict(path=n,historicalSHA256=sha(z.read(member)),
++     currentSHA256=sha((ROOT/n).read_bytes()) if (ROOT/n).is_file() else "ABSENT"))
++ save("historical-source-comparison.json",matches)
++report=f"""# A40.17 source implementation and scoped evidence
++
++## Exact outcome
++U1 CLOSED; U2 OPEN; U3/U4 NOT ACTIVATED. **The complete requested end-to-end implementation is not finished.**
++No UNIT CLOSED or implementation-gate PASS is claimed. Mandatory integrated U2 acceptance was not run:
++source completion and admitted startup prerequisites remain unsatisfied.
++
++## Live baseline and preserved source
++Branch `{ending['branch']}`, HEAD `{ending['head']}`, tree `{ending['tree']}`.
++Index SHA-256 `{ENTRY['indexSHA256']}` remained identical. Entry was clean; ending tree
++contains {len(changed)} intentional changed/new files ({len(production)} production).
++The historical A40.16 archive was hash-verified but not restored.
++
++## Actual connected changes
++- Guardian: bounded eight-session state with per-actor kernel credentials, PID/start,
++  Guardian epoch and socket dev/inode identity; bounded fair poller, independent frame/
++  sequence/reference arenas, relevant-session quarantine. Primary Owner adoption uses
++  this actual broker path. Other actor launch/adoption and durable reference identity
++  are NOT presented as complete multi-session production integration.
++- Client: bounded per-call reply custody before releasing the exchange lock; atomic
++  poison state; no callback consumes the shared reply arena after unlock.
++- Grant enforcement: exact acquired operation/open flags retained and checked before
++  ticket/journal effects; readonly mutation and unknown operation routes refused.
++- File controls: real nofollow canonical entry/pinned inode/mount verification for
++  HAS_MOVED; actual movement is distinguished from identity errors. CLOSE can use the
++  retained pinned identity after rename/unlink without releasing physical obligations.
++- Existing-object xAccess: authenticated typed object/ticket path reaches a Guardian
++  O_PATH/faccessat2 probe. No missing-file storage grant is fabricated. Genuinely
++  absent sidecar observation remains an explicit unresolved namespace-capability gap.
++- Correct actual Owner source/function and current generated build binding; exact
++  session static payload recorded, not promoted into a finite whole-engine policy.
++
++## Focused checks and current-input builds
++Changed Reader, combined extension, Guardian and new focused harness compiled with
++`-O2 -Wall -Wextra -Werror -fstack-usage`. New focused checks:
++{RESULT['focused']['checks']}, including two real kernel-credential channels.
++The harness uses isolated posix_spawn children only to check transport primitives;
++it is NOT qualification of the approved production clone3/cgroup/COW path.
++No fake capacity/provider/host or successful authentication callback was installed.
++Current-input command receipts and raw stdout/stderr are attached, including the
++superseded focused-harness compile failure. No prior successful test batch was
++rerun as unit acceptance. No full API typecheck was run.
++
++Approved Node/support identities were checked with Python SHA-256 and sha256sum,
++resolved ELF paths and actual loaded libatomic maps, then rechecked after this
++qualification. Reader/combined runtime loading and positive admitted SQLite/VFS
++startup were NOT newly qualified by these compile/component checks.
++
++## Resource and catalog matrices
++Canonical inventory: 839 historical candidates; current discovery: {len(current)}.
++The full canonical/descendant reconciliation is attached. It is explicitly NOT a
++complete semantic review or per-site pre-effect registry. Unknown bytes, metadata,
++actors, overlap/lifetime and destruction are not zero. Whole-engine maximum UNKNOWN.
++The physical catalog matrix retains 9 tables, 46 explicit indexes, 8 PK autoindexes,
++39 foreign keys and 10 operational guards as required but not observed/accepted.
++No draft trigger or Guard Oracle was approved or installed.
++
++## Remaining blockers and exact engineering work
++The complete 20-row Owner blocker matrix, new issue matrix and ten-category caller
++matrix are included with current source locations, required repair and impact.
++N05/N07 received source repairs, not integrated closure receipts. Major remaining
++work: exact durable multi-session/reference/OFD journal, actual secondary actor
++launch integration, SHM v2 under an approved capability policy, genuine local
++metadata authority, provider trust/reservation/release contract, actual Inspector/
++Owner admission and dual-capability backup, all-category lifecycles, complete
++839+ semantic resource accounting, operational Guard Oracle, and complete actor/
++loader/mapping/COW/startup closure. Additional independent source work remains;
++this delivery does not claim it has all been exhausted or that only external
++blockers remain.
++
++## Preservation
++Every tracked path outside the scoped source changes is byte-identical to entry,
++including protected Health, Task #8, Phase 1/2, mobile/API/schema/config/package
++files. Branch, HEAD, tree and index are unchanged. No commits, pushes, Git rewrite,
++Main promotion, API restart, deployment, migration, live DB/R2 access or UFFD retry.
++Historical tracked evidence and the verified A40.16 archive remain intact.
++Ignored historical artifacts were not exhaustively inventoried at entry; no false
++claim of a pre-entry all-history checksum comparison is made.
++
++## Package
++Actual ending source files (not only hashes), changed source, before-images, full
++unified diff, source hashes, build inputs/receipts/raw logs, runtime identity and
++preservation results are included. No archived source was restored over live.
++ZIP size and SHA-256 are in the externally generated delivery manifest.
++"""
++(OUT/"A40.17_FINAL_TECHNICAL_REPORT.md").write_text(report)
++archive=OUT/"RAHAL_P2.12_A40.17_SOURCE_AND_CHANGE_PACKAGE.zip"
++with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED,compresslevel=9) as z:
++ for p in sourceFiles:z.writestr("source/"+str(p.relative_to(ROOT)),p.read_bytes())
++ for n,row in sorted(changed.items()):
++  z.writestr("changed-source/"+n,(ROOT/n).read_bytes())
++  if row["before"]!="ABSENT":z.writestr("before-images/"+n,before.read(n))
++ vendor=set()
++ for command in [latest[n] for n in required]:
++  for name in command["inputs"]:
++   p=Path(name)
++   if p.suffix==".h" and p.is_relative_to(ROOT/"generated-artifacts") and p!=OUT/"source-bindings.h":
++    vendor.add(p)
++ for p in sorted(vendor):z.writestr("build-inputs/"+str(p.relative_to(ROOT)),p.read_bytes())
++ z.writestr("changes/complete-source.diff",diff)
++ with zipfile.ZipFile(directive) as owner:
++  for n in owner.namelist():z.writestr("owner-directive/"+n,owner.read(n))
++ for p in sorted(OUT.rglob("*")):
++  if not p.is_file() or p==archive or p.name in ("entry-source.zip","DELIVERY_MANIFEST_A40.17.json"):continue
++  if any(x.startswith("identity-cases-") for x in p.relative_to(OUT).parts):continue
++  z.writestr("evidence/"+str(p.relative_to(OUT)),p.read_bytes())
++before.close()
++with zipfile.ZipFile(archive) as z:
++ assert z.testzip() is None
++ for n in changed:
++  assert z.read("changed-source/"+n)==(ROOT/n).read_bytes()
++ for p in sourceFiles:assert z.read("source/"+str(p.relative_to(ROOT)))==p.read_bytes()
++manifest=dict(archive=str(archive.relative_to(ROOT)),bytes=archive.stat().st_size,sha256=sha(archive.read_bytes()),
++ sourceFiles=len(sourceFiles),changedProductionFiles=len(production),changedFiles=len(changed),
++ focusedChecks=RESULT["focused"]["checks"],commands=len(commands),units=units,
++ report=str((OUT/"A40.17_FINAL_TECHNICAL_REPORT.md").relative_to(ROOT)))
++save("DELIVERY_MANIFEST_A40.17.json",manifest);print(json.dumps(manifest,indent=2))

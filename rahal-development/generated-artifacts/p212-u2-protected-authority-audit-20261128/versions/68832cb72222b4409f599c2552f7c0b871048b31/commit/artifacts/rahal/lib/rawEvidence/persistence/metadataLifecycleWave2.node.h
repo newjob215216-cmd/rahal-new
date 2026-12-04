@@ -1,0 +1,266 @@
+/* Extension of metadata_pool422, NOT a new ledger/issuer. Its dynamic slot
+ * index is the R39 obligation index plus the five immutable bootstrap slots.
+ * Dimensions are derivative proofs tied to that ONE canonical reservation.
+ * No serialized layouts are extended; recovery lacking dimensions remains
+ * quarantined inventory and cannot authorize a new effect or release. */
+#ifndef RAHAL_METADATA_LIFECYCLE_WAVE2
+#define RAHAL_METADATA_LIFECYCLE_WAVE2
+static R422MetadataSlot *r422_dynamic_slot(R39Ledger *l,uint64_t id){
+ if(l!=&engine39||!r39_owner(l)||!id)return NULL;
+ for(unsigned i=0;i<R39_SLOTS;i++)
+  if(l->obligations[i].id==id)return &metadata_pool422.slots[R422_BOOTSTRAP_SLOTS+i];
+ return NULL;
+}
+static int r422_dimensions_used(unsigned category,R40ProviderQuantity *out){
+ R422MetadataPool *p=&metadata_pool422;
+ if(category>=10||!out)return 0;
+ memset(out,0,sizeof(*out));
+ /* Bootstrap holds can span CleanupJournal and embedded Registry. Derive
+  * bytes from their actual canonical R39 requests, never from file labels. */
+ uint64_t storage=0;
+ for(unsigned i=0;i<R422_BOOTSTRAP_SLOTS;i++){
+  const R422MetadataSlot *s=&p->slots[i];
+  if(!s->reservation)continue;
+  const R39Obligation *o=r39_find(&engine39,s->reservation);
+  if(!o||(o->state!=R39_HELD&&o->state!=R39_QUARANTINED)||
+   !r40_add(storage,o->bytes[R39_STORAGE][category],&storage))return 0;
+  if(s->category==category&&
+   (!r40_add(out->inodes,s->inodes,&out->inodes)||
+    !r40_add(out->entries,s->entries,&out->entries)))return 0;
+  if((i==0&&(category==R39_CLEANUP_JOURNAL||category==R39_REGISTRY))||
+    (i==4&&category==R39_SCRATCH))
+   if(!r40_add(out->metadata,p->receipt.categories[category].metadata,&out->metadata))
+    return 0;
+ }
+ if(storage<out->metadata)return 0;
+ out->bytes=storage-out->metadata;
+ for(unsigned i=R422_BOOTSTRAP_SLOTS;i<R422_METADATA_SLOTS;i++){
+  const R422MetadataSlot *s=&p->slots[i];
+  if(!s->reservation||s->state==R422_META_RELEASED||s->category!=category)continue;
+  if(s->dimensionEvidence!=R40_ALL||
+   !r40_add(out->bytes,s->rounded,&out->bytes)||
+   !r40_add(out->metadata,s->metadata,&out->metadata)||
+   !r40_add(out->inodes,s->inodes,&out->inodes)||
+   !r40_add(out->entries,s->entries,&out->entries))return 0;
+ }
+ return 1;
+}
+static int r422_dimensions_fit(const R40ProviderQuantity *used,
+ const R40ProviderQuantity *next,const R40ProviderQuantity *cap){
+ uint64_t sum;
+ return r40_add(used->bytes,next->bytes,&sum)&&sum<=cap->bytes&&
+  r40_add(used->metadata,next->metadata,&sum)&&sum<=cap->metadata&&
+  r40_add(used->inodes,next->inodes,&sum)&&sum<=cap->inodes&&
+  r40_add(used->entries,next->entries,&sum)&&sum<=cap->entries;
+}
+/* Pure candidate validation shared by the real native boundary and tests.
+ * It checks exact identity and all independent dimensions BEFORE R39 commit. */
+static int r422_candidate(unsigned index,const R39Obligation *next,
+ const R422MetadataSlot *intent,const R403LocalReceipt *receipt,
+ const R40ProviderQuantity *used){
+ if(index>=R39_SLOTS||!next||!intent||!receipt||!used||
+  next->state!=R39_HELD||!next->id||!next->object||
+  !receipt->epoch||!receipt->namespaceId||!receipt->generation||
+  intent->state!=R422_META_RESERVED||intent->reservation||
+  intent->dimensionEvidence!=R40_ALL||intent->category>=10||
+  intent->sourceToken!=r403_sites[intent->category].token||
+  intent->epoch!=receipt->epoch||next->actorEpoch!=intent->epoch||
+  intent->namespaceId!=receipt->namespaceId||intent->generation!=receipt->generation||
+  next->object!=intent->object||!intent->object||!intent->metadata||
+  !intent->inodes||(!intent->anonymous&&!intent->entries))return R39_BAD_STATE;
+ for(unsigned c=0;c<10;c++){
+  uint64_t expected=c==intent->category?intent->chargedStorage:0;
+  if(next->bytes[R39_STORAGE][c]!=expected||
+   next->bytes[R39_MEMORY][c]!=(c==intent->category?intent->memory:0))return R39_BAD_STATE;
+ }
+ uint64_t total;
+ if(!r40_add(intent->rounded,intent->metadata,&total))return R39_OVER_LIMIT;
+ if(total!=intent->chargedStorage)return R39_BAD_STATE;
+ R40ProviderQuantity q={intent->rounded,intent->metadata,intent->inodes,intent->entries};
+ return r422_dimensions_fit(used,&q,&receipt->categories[intent->category])?
+  R39_OK:R39_OVER_LIMIT;
+}
+static int r422_plan(R40Local *l,unsigned category,uint64_t object,
+ uint64_t physicalBytes,int anonymous){
+ R422MetadataPool *p=&metadata_pool422;
+ if(!l||!l->initialized||l->issuer!=&engine39||!r39_owner(&engine39)||
+  category>=10||!object||p->pending.state||p->guardian!=getpid()||
+  l->namespaceEpoch!=p->receipt.epoch||l->namespaceId!=p->receipt.namespaceId||
+  l->namespaceGeneration!=p->receipt.generation||
+  p->state==R422_META_QUARANTINED)return R39_BAD_STATE;
+ const R40FilePlan *f=&l->plans[category];
+ const R403StorageSite *site=&r403_sites[category];
+ if(!l->metadataReserved||!l->journalReady||!r422_provider_ready(l->namespaceEpoch)||
+  !r422_metadata_verify(&p->receipt,p->root.fd,p->receipt.epoch,p->receipt.sourceHash)||
+  f->category!=category||f->sourceToken!=site->token||!f->sourceHash||
+  !r403_site_hash(site)||strcmp(f->sourceHash,r403_site_hash(site))||
+  f->evidence!=R40_ALL||f->dimensionEvidence!=R40_ALL||
+  !f->metadataBytes||!f->inodes||!f->maximumObjects||
+  !f->providerCow||!f->providerSnapshots||!f->providerReplication||
+  (!anonymous&&!f->directoryEntries)||!f->maximumBytes||
+  !physicalBytes||physicalBytes>f->maximumBytes)return R39_CAPACITY_UNKNOWN;
+ uint64_t rounded;
+ if(anonymous)rounded=physicalBytes; /* existing SHM memfd fixed capacity */
+ else{
+  struct statvfs fs;
+  if(fstatvfs(l->root,&fs)||!r39_round(physicalBytes,fs.f_frsize,&rounded))
+   return R39_BAD_STATE;
+ }
+ R422MetadataSlot next={.object=object,.fd=-1,.bytes=physicalBytes,.rounded=rounded,
+  .metadata=f->metadataBytes,.inodes=f->inodes,
+  .entries=anonymous?0:f->directoryEntries,.namespaceId=l->namespaceId,
+  .generation=l->namespaceGeneration,.epoch=l->namespaceEpoch,.category=category,
+  .sourceToken=f->sourceToken,.state=R422_META_RESERVED,.anonymous=(unsigned)anonymous,
+  .dimensionEvidence=R40_ALL,.referenceUnknown=1,
+  .parentDev=l->dev,.parentIno=l->ino,.parentMount=l->mount};
+ if(!r40_add(rounded,next.metadata,&next.chargedStorage))return R39_OVER_LIMIT;
+ if(anonymous)next.memory=next.chargedStorage;
+ R40ProviderQuantity used,q={rounded,next.metadata,next.inodes,next.entries};
+ if(!r422_dimensions_used(category,&used))return R39_CAPACITY_UNKNOWN;
+ if(!r422_dimensions_fit(&used,&q,&p->receipt.categories[category]))return R39_OVER_LIMIT;
+ p->pending=next;return R39_OK;
+}
+static void r422_cancel_unissued(void){
+ /* Cancels ONLY an unissued intent. A committed obligation is never undone. */
+ if(!metadata_pool422.pending.reservation)
+  memset(&metadata_pool422.pending,0,sizeof(metadata_pool422.pending));
+}
+static int r422_reserve_hook(R39Ledger *l,unsigned index,const R39Obligation *next){
+ if(l!=&engine39||!next||index>=R39_SLOTS)return R39_BAD_STATE;
+ R422MetadataPool *p=&metadata_pool422;
+ if(p->guardian!=getpid()||p->state==R422_META_QUARANTINED)
+  return R39_CAPACITY_UNKNOWN;
+ unsigned storage=0;for(unsigned c=0;c<10;c++)storage|=next->bytes[R39_STORAGE][c]!=0;
+ if(!storage)return R39_OK; /* no metadata claim for pure memory obligations */
+ if(!r422_provider_ready(p->receipt.epoch)||
+  p->receipt.expires<=(uint64_t)time(NULL))return R39_CAPACITY_UNKNOWN;
+ R422MetadataSlot *slot=&p->slots[R422_BOOTSTRAP_SLOTS+index];
+ if(slot->reservation&&slot->state!=R422_META_RELEASED)return R39_BAD_STATE;
+ R40ProviderQuantity used;
+ if(p->pending.state!=R422_META_RESERVED)return R39_CAPACITY_UNKNOWN;
+ if(!r422_dimensions_used(p->pending.category,&used))return R39_CAPACITY_UNKNOWN;
+ int rc=r422_candidate(index,next,&p->pending,&p->receipt,&used);if(rc)return rc;
+ *slot=p->pending;slot->reservation=next->id;
+ memset(&p->pending,0,sizeof(p->pending));return R39_OK;
+}
+static void r422_quarantine_hook(R39Ledger *l,const R39Obligation *held){
+ R422MetadataSlot *s=r422_dynamic_slot(l,held->id);
+ if(s&&s->reservation==held->id){s->state=R422_META_QUARANTINED;s->referenceUnknown=1;}
+}
+static int r422_terminal_hook(R39Ledger *l,const R39Obligation *held){
+ R422MetadataPool *p=&metadata_pool422;
+ R422MetadataSlot *s=r422_dynamic_slot(l,held->id);
+ unsigned storage=0;for(unsigned c=0;c<10;c++)storage|=held->bytes[R39_STORAGE][c]!=0;
+ if(!storage)return R39_OK;
+ if(!s||s->reservation!=held->id||s->epoch!=held->actorEpoch||
+  s->object!=held->object||s->state!=R422_META_LOCAL_RETIRED||
+  s->dimensionEvidence!=R40_ALL||!s->checkpoint||s->fd!=-1||
+  s->namespaceId!=p->receipt.namespaceId||s->generation!=p->receipt.generation||
+  s->epoch!=p->receipt.epoch||
+  provider40.state!=R40_PROVIDER_RELEASED||
+  strcmp(provider40.reservation.volume,p->receipt.providerVolume)||!p->terminal||
+  p->terminal(s)!=R40_REFS_NONE)return R39_BAD_STATE;
+ /* The only caller is r39_destroyed AFTER complete accounting validation.
+  * No close/release is retried and no metadata count is separately decremented. */
+ s->state=R422_META_RELEASED;s->referenceUnknown=0;return R39_OK;
+}
+static const R39Lifecycle r422_lifecycle={
+ r422_reserve_hook,r422_quarantine_hook,r422_terminal_hook};
+static int r422_checkpoint(R40Local *,R40LocalObject *,unsigned);
+static int r422_bind(R40Local *l){
+ if(!l||l->issuer!=&engine39||!l->initialized||!l->journalReady||
+  l->namespaceId!=metadata_pool422.receipt.namespaceId||
+  l->namespaceGeneration!=metadata_pool422.receipt.generation||
+  l->namespaceEpoch!=metadata_pool422.receipt.epoch)return R39_BAD_STATE;
+ if(l->durable==r422_checkpoint)
+  return metadata_pool422.namespaceDurable?R39_OK:R39_BAD_STATE;
+ if(!l->durable||metadata_pool422.namespaceDurable)return R39_BAD_STATE;
+ int rc=r39_bind_lifecycle(&engine39,&r422_lifecycle);if(rc)return rc;
+ metadata_pool422.namespaceDurable=l->durable;l->durable=r422_checkpoint;
+ return R39_OK;
+}
+static int r422_object_physical(R40Local *l,R40LocalObject *o){
+ if(!l||!o)return 0;
+ R422MetadataSlot *s=r422_dynamic_slot(l->issuer,o->reservation);
+ if(!s||s->reservation!=o->reservation||s->object!=o->generation||
+  s->epoch!=o->epoch||s->state!=R422_META_RESERVED||s->anonymous||
+  s->namespaceId!=l->namespaceId||s->generation!=l->namespaceGeneration||
+  s->parentDev!=l->dev||s->parentIno!=l->ino||s->parentMount!=l->mount||
+  s->sourceToken!=o->sourceToken||!r40_local_identity(l,o))return 0;
+ s->dev=o->dev;s->ino=o->ino;s->mount=o->mount;s->fd=o->fd;
+ memcpy(s->leaf,o->name,sizeof(o->name));s->state=R422_META_PHYSICAL;return 1;
+}
+static int r422_checkpoint(R40Local *l,R40LocalObject *o,unsigned phase){
+ if(!l||!o||!metadata_pool422.namespaceDurable)return 0;
+ R422MetadataSlot *s=r422_dynamic_slot(l->issuer,o->reservation);
+ if(!s||s->reservation!=o->reservation||s->epoch!=o->epoch||
+  s->namespaceId!=l->namespaceId||s->generation!=l->namespaceGeneration||
+  (s->state==R422_META_QUARANTINED&&phase!=R402_QUARANTINED)||
+  s->state==R422_META_RELEASED)return 0;
+ if(phase==R402_MATERIALIZED&&s->state!=R422_META_PHYSICAL)return 0;
+ if(phase==R402_SYNC_COMMITTED&&s->state!=R422_META_CONSUMED&&
+  s->state!=R422_META_SETTLED&&s->state!=R422_META_LOCAL_RETIRED)return 0;
+ if(phase==R402_LOCAL_RELEASED&&(o->fd!=-1||
+  (s->state!=R422_META_SETTLED&&s->state!=R422_META_LOCAL_RETIRED)))return 0;
+ if(phase==R402_OBJECT_CREATED&& !r422_object_physical(l,o))return 0;
+ if(!metadata_pool422.namespaceDurable(l,o,phase)){
+  (void)r39_quarantine(l->issuer,o->reservation);return 0;
+ }
+ s->checkpoint=metadata_pool422.sequence;
+ if(phase==R402_MATERIALIZED)s->state=R422_META_CONSUMED;
+ if(phase==R402_SYNC_COMMITTED&&s->state!=R422_META_LOCAL_RETIRED)
+  s->state=R422_META_SETTLED;
+ if(phase==R402_LOCAL_RELEASED){
+  s->fd=-1;s->state=R422_META_LOCAL_RETIRED;
+ }
+ return 1;
+}
+static int r422_retired(R40Local *l,R40LocalObject *o){
+ if(!l||!o)return 0;
+ uintptr_t address=(uintptr_t)o,first=(uintptr_t)l->objects;
+ if(address<first||address>=first+sizeof(l->objects)||(address-first)%sizeof(*o))
+  return 0;
+ size_t i=(address-first)/sizeof(*o);
+ R422MetadataSlot *s=r422_dynamic_slot(l->issuer,o->reservation);
+ if(!s||s->reservation!=o->reservation||
+  s->object!=o->generation||s->epoch!=o->epoch||o->fd!=-1||
+  l->phases[i]!=R402_LOCAL_RELEASED||s->state==R422_META_QUARANTINED)return 0;
+ s->fd=-1;s->state=R422_META_LOCAL_RETIRED;s->checkpoint=metadata_pool422.sequence;
+ return 1; /* no r39_destroyed: all-reference/provider proof still required */
+}
+static int r422_anonymous_settled(uint64_t reservation,uint64_t object,uint64_t epoch,
+ uint64_t ns,uint64_t generation,int fd,uint64_t dev,uint64_t ino,uint64_t mount){
+ R422MetadataSlot *s=r422_dynamic_slot(&engine39,reservation);
+ if(!s||s->reservation!=reservation||s->object!=object||s->epoch!=epoch||
+  s->namespaceId!=ns||s->generation!=generation||s->state!=R422_META_RESERVED||
+  !s->anonymous||s->category!=R39_SHM||fd<0||!metadata_pool422.sequence)return 0;
+ /* Actual SHM caller has just checked seals, size, blocks and backing identity
+  * and committed the exact reference image. No physical fact comes from IPC. */
+ s->fd=fd;s->dev=dev;s->ino=ino;s->mount=mount;
+ s->checkpoint=metadata_pool422.sequence;s->state=R422_META_SETTLED;return 1;
+}
+static int r422_anonymous_retired(uint64_t reservation,uint64_t object,uint64_t epoch){
+ R422MetadataSlot *s=r422_dynamic_slot(&engine39,reservation);
+ if(!s||s->reservation!=reservation||s->object!=object||s->epoch!=epoch||
+  !s->anonymous||s->state!=R422_META_SETTLED||!metadata_pool422.sequence)return 0;
+ s->fd=-1;s->checkpoint=metadata_pool422.sequence;s->state=R422_META_LOCAL_RETIRED;
+ return 1; /* descriptor/graph disposition only; retains the canonical hold */
+}
+static int r422_recover_inventory(const R403NamespaceImage *im){
+ if(!im||!im->epoch||!im->namespaceId||!im->generation)return 0;
+ R422MetadataPool *p=&metadata_pool422;
+ for(unsigned i=0;i<R39_SLOTS;i++){
+  const R39Obligation *o=&im->ledger.obligations[i];
+  if(o->state!=R39_HELD&&o->state!=R39_QUARANTINED)continue;
+  R422MetadataSlot *s=&p->slots[R422_BOOTSTRAP_SLOTS+i];
+  if(s->reservation&&(s->reservation!=o->id||s->object!=o->object||
+    s->epoch!=o->actorEpoch||s->namespaceId!=im->namespaceId||
+    s->generation!=im->generation))return r422_metadata_poison();
+  if(!s->reservation)*s=(R422MetadataSlot){.reservation=o->id,.object=o->object,
+   .epoch=o->actorEpoch,.namespaceId=im->namespaceId,.generation=im->generation,
+   .fd=-1,.dimensionEvidence=0,.category=R39_CATEGORIES};
+  s->state=R422_META_QUARANTINED;s->referenceUnknown=1;
+ }
+ p->state=R422_META_QUARANTINED;return 1;
+}
+#endif

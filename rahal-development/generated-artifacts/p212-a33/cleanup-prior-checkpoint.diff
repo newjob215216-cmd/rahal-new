@@ -1,0 +1,35 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/scratchCleanupA30.node.c b/artifacts/rahal/lib/rawEvidence/persistence/scratchCleanupA30.node.c
+index 105a038..1bb7b6c 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/scratchCleanupA30.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/scratchCleanupA30.node.c
+@@ -118,7 +118,16 @@ int main(int argc,char **argv){
+   }else if(!strcmp(test_case30,"symlink")){
+     assert(!symlinkat("catalog.sqlite",scratch,"unexpected"));snprintf(expected,sizeof(expected),"A30_UNREGISTERED_ENTRY");
+   }else if(!strcmp(test_case30,"hardlink")){
+-    assert(!linkat(scratch,"catalog.sqlite",scratch,"unexpected",0));snprintf(expected,sizeof(expected),"A30_REGISTERED_OBJECT_CHANGED");
++    /* Isolate the single-link invariant. An alias INSIDE Scratch also
++     * violates the unknown-entry invariant, and readdir order is unspecified:
++     * either refusal may then occur first. Keep the alias in this disposable
++     * fixture's parent, outside the cleanup directory and its deletion scope. */
++    assert(!linkat(scratch,"catalog.sqlite",stage,"hardlink-alias",0));
++    struct stat original,alias;
++    assert(!fstatat(scratch,"catalog.sqlite",&original,AT_SYMLINK_NOFOLLOW)&&
++      !fstatat(stage,"hardlink-alias",&alias,AT_SYMLINK_NOFOLLOW)&&
++      original.st_ino==alias.st_ino&&original.st_dev==alias.st_dev&&original.st_nlink==2);
++    snprintf(expected,sizeof(expected),"A30_REGISTERED_OBJECT_CHANGED");
+   }else if(!strcmp(test_case30,"same-byte-replacement")||!strcmp(test_case30,"different-replacement")){
+     assert(!unlinkat(scratch,"catalog.sqlite",0));
+     int fd=openat(scratch,"catalog.sqlite",O_CREAT|O_EXCL|O_RDWR|O_CLOEXEC,0600);assert(fd>=0);
+@@ -178,6 +187,12 @@ int main(int argc,char **argv){
+     else assert(accepted);
+   }
+   assert_source_bytes30();
++  if(!strcmp(test_case30,"hardlink")){
++    struct stat original,alias;
++    assert(!fstatat(scratch,"catalog.sqlite",&original,AT_SYMLINK_NOFOLLOW)&&
++      !fstatat(stage,"hardlink-alias",&alias,AT_SYMLINK_NOFOLLOW)&&
++      original.st_ino==alias.st_ino&&original.st_dev==alias.st_dev&&original.st_nlink==2);
++  }
+   if(victim[0]){
+     char digest[65];int fd=openat(scratch,victim,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+     assert(fd>=0&&!a27_digest(fd,digest)&&!strcmp(digest,victim_digest));close(fd);

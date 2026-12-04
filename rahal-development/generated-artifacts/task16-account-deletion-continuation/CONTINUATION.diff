@@ -1,0 +1,447 @@
+diff --git a/artifacts/api-server/src/lib/accountDeletion.ts b/artifacts/api-server/src/lib/accountDeletion.ts
+index 19543e5..d448f80 100644
+--- a/artifacts/api-server/src/lib/accountDeletion.ts
++++ b/artifacts/api-server/src/lib/accountDeletion.ts
+@@ -1,5 +1,6 @@
+ import { randomUUID } from "node:crypto";
+ import { sql } from "drizzle-orm";
++import { minimizePrivateAIDrafts, recordExternalDeletionObligations } from "./accountDeletionRetention";
+ import { enqueuePrivateObjectCleanup } from "./privateObjectCleanup";
+ import { isPrivateObjectPath } from "./objectStorage";
+ import { lockDeletionOwner } from "./accountDeletionState";
+@@ -154,6 +155,8 @@ export async function resumeDeletion(t: any, userId: string) {
+       const remaining = await tx.execute(sql`select count(*)::int as n from ai_conversations where owner_id=${userId}`);
+       if (remaining.rows[0].n !== 0) throw new Error("DELETION_STEP_FAILED");
+       await record("personal_conversations", "COMPLETED", "DATABASE_ABSENCE_VERIFIED");
++      await minimizePrivateAIDrafts(tx, userId);
++      await record("personal_ai_drafts", "COMPLETED", "TERMINAL_PRIVATE_OCR_AND_VOICE_PAYLOADS_MINIMIZED");
+ 
+       // Remove direct presentation/contact data from the primary profile.
+       // The opaque, non-deliverable address satisfies the existing NOT NULL
+@@ -227,17 +230,10 @@ export async function resumeDeletion(t: any, userId: string) {
+         ["profile_audit_consent_billing", "AUDIT_CONSENT_AND_BILLING_JURISDICTION_REQUIRED"],
+         ["device_local_state", "DEVICE_ERASURE_NOT_VERIFIED"],
+       ]) await record(category, "BLOCKED", reason);
+-      const external = [
+-        ["CLERK", "DELETE_OR_RETURN", "clerk_identity", "WAIT_FOR_ACCOUNT_LINK_DISPOSITION"],
+-        ["OTHER_PROCESSORS", "DELETE_OR_RETURN", "processor_cleanup", "PROCESSOR_INVENTORY_AND_CONTRACT_REQUIRED"],
+-        ["DATABASE_BACKUPS", "BACKUP_EXPIRATION", "backup_expiration", "BACKUP_EXPIRATION_AND_RESTORE_CONTROL_UNVERIFIED"],
+-      ] as const;
+-      for (const [provider, operation, category, missing] of external) {
+-        await tx.execute(sql`insert into account_deletion_external_obligations
+-          (attempt_id,provider,operation,status,blocked_reason)
+-          values (${request.attempt_id},${provider},${operation},'BLOCKED',${missing}) on conflict do nothing`);
+-        await record(category, "BLOCKED", missing);
+-      }
++      await recordExternalDeletionObligations(tx, request.attempt_id, userId);
++      await record("clerk_identity", "BLOCKED", "WAIT_FOR_ACCOUNT_LINK_DISPOSITION");
++      await record("processor_cleanup", "BLOCKED", "PROCESSOR_INVENTORY_AND_CONTRACT_REQUIRED");
++      await record("backup_expiration", "BLOCKED", "BACKUP_EXPIRATION_AND_RESTORE_CONTROL_UNVERIFIED");
+       // Preserve the aggregated legacy category for clients and records
+       // alongside explicit processor and backup dispositions.
+       await record("external_processors_and_backups", "BLOCKED", "EXTERNAL_DELETION_OBLIGATIONS_UNRESOLVED");
+diff --git a/artifacts/api-server/src/lib/accountDeletionExport.ts b/artifacts/api-server/src/lib/accountDeletionExport.ts
+index 76c22b8..205db4a 100644
+--- a/artifacts/api-server/src/lib/accountDeletionExport.ts
++++ b/artifacts/api-server/src/lib/accountDeletionExport.ts
+@@ -3,7 +3,7 @@ import { sql } from "drizzle-orm";
+ type Db = typeof import("@workspace/db");
+ const PAGE_SIZE = 20;
+ 
+-export async function readPersonalExport(t: Db, userId: string, after: string | null) {
++export async function readPersonalExport(t: Db, userId: string, after: string | null, recoveryAttempt: string | null) {
+   // Deliberate allowlist: no credentials, provider identifiers, shared bike
+   // evidence, billing receipts, or data associated with anyone else's account.
+   const result = await t.db.execute<{
+@@ -18,8 +18,13 @@ export async function readPersonalExport(t: Db, userId: string, after: string |
+         where c.owner_id=${userId} and m.role='user'
+           and (${after}::text is null or m.id>${after})
+         order by m.id limit ${PAGE_SIZE + 1}) q),'[]'::jsonb) as messages
+-    where not exists (select 1 from account_deletion_requests
+-      where user_id=${userId} and lifecycle_state<>'ACTIVE')`);
++    where case when ${recoveryAttempt}::text is null then not exists (
++      select 1 from account_deletion_requests where user_id=${userId} and lifecycle_state<>'ACTIVE'
++    ) else exists (
++      select 1 from account_deletion_requests where user_id=${userId}
++        and attempt_id=${recoveryAttempt} and lifecycle_state='DELETION_PENDING'
++        and sessions_revoked_at is not null and recovery_until>clock_timestamp()
++    ) end`);
+   const row = result.rows[0];
+   if (!row?.profile) return null;
+   const messages = row.messages.slice(0, PAGE_SIZE);
+diff --git a/artifacts/api-server/src/routes/accountDeletion.ts b/artifacts/api-server/src/routes/accountDeletion.ts
+index 5ea8299..006ecf4 100644
+--- a/artifacts/api-server/src/routes/accountDeletion.ts
++++ b/artifacts/api-server/src/routes/accountDeletion.ts
+@@ -92,7 +92,17 @@ router.get("/account/deletion/export", async (req, res) => {
+     if (!deletionIdentity.verify(req)) {
+       res.status(403).json({ code: "RECENT_SIGN_IN_REQUIRED" }); return;
+     }
+-    const page = await readPersonalExport(await import("@workspace/db"), userId, cursor ?? null);
++    const t = await import("@workspace/db");
++    const current = await deletionStatus(t.db, userId);
++    if (current && !current.canCancel) {
++      res.status(409).json({ code: "PERSONAL_EXPORT_UNAVAILABLE" }); return;
++    }
++    if (current && !await deletionIdentity.verifyRecovery(req, userId, new Date(current.created_at))) {
++      res.status(403).json({ code: "RECOVERY_SIGN_IN_REQUIRED" }); return;
++    }
++    // Do not export against a stale snapshot if the attempt was canceled,
++    // replaced or passed the deadline during the identity check.
++    const page = await readPersonalExport(t, userId, cursor ?? null, current?.id ?? null);
+     if (!page) { res.status(409).json({ code: "PERSONAL_EXPORT_UNAVAILABLE" }); return; }
+     res.json(page);
+   } catch {
+diff --git a/artifacts/api-server/src/test/accountDeletionRecovery.integration.test.ts b/artifacts/api-server/src/test/accountDeletionRecovery.integration.test.ts
+index 45692d4..ba7fe06 100644
+--- a/artifacts/api-server/src/test/accountDeletionRecovery.integration.test.ts
++++ b/artifacts/api-server/src/test/accountDeletionRecovery.integration.test.ts
+@@ -129,6 +129,9 @@ describe("recoverable account deletion against disposable PostgreSQL", () => {
+     const ownershipBefore = await t.pool.query(`select id,owner_id,status from motorcycle_ownerships where motorcycle_id='retained-bike' order by id`);
+     expect(ownershipBefore.rows).toHaveLength(1);
+     await t.pool.query("insert into ai_conversations(id,owner_id,motorcycle_context) values('recover-worker-chat',$1,'{}')", [u]);
++    await t.pool.query(`insert into billing_subscriptions
++      (id,user_id,provider,provider_subscription_id,product_id,status,provider_event_time)
++      values ('retention-bill',$1,'apple','synthetic-store-reference','fixture-product','CANCELED',now())`, [u]);
+     const verify = vi.spyOn(deletionIdentity, "verify").mockReturnValue(true);
+     const revoke = vi.spyOn(deletionIdentity, "revokeBefore").mockRejectedValueOnce(new Error("simulated provider failure")).mockResolvedValue();
+     try {
+@@ -155,11 +158,16 @@ describe("recoverable account deletion against disposable PostgreSQL", () => {
+       expect(minimized).toEqual([{ email: expect.stringMatching(/^erased-[0-9a-f-]{36}@account-deletion\.invalid$/),
+         display_name: null, username: null }]);
+       expect(minimized[0].email).not.toContain(id);
+-      expect((await t.pool.query(`select provider,status,requested_at,retention_deadline,verified_at
++      expect((await t.pool.query(`select provider,operation,status,requested_at,retention_deadline,verified_at,evidence_sha256
+         from account_deletion_external_obligations where attempt_id=$1 order by provider`, [id])).rows)
+-        .toEqual(["CLERK", "DATABASE_BACKUPS", "OTHER_PROCESSORS"].map(provider => ({
+-          provider, status: "BLOCKED", requested_at: null, retention_deadline: null, verified_at: null,
++        .toEqual(["APPLE_APP_STORE", "CLERK", "CLOUDFLARE_R2", "DATABASE_BACKUPS", "EXTERNAL_MAPS",
++          "OPENAI_DIRECT", "OPENAI_GATEWAY", "OTHER_PROCESSORS", "REPLIT_OBJECT_STORAGE"].map(provider => ({
++          provider, operation: provider === "APPLE_APP_STORE" ? "RESTRICTED_RETENTION_REVIEW" :
++            provider === "DATABASE_BACKUPS" ? "BACKUP_EXPIRATION" : "DELETE_OR_RETURN",
++          status: "BLOCKED", requested_at: null, retention_deadline: null, verified_at: null, evidence_sha256: null,
+         })));
++      expect((await t.pool.query("select provider,status from billing_subscriptions where id='retention-bill'")).rows)
++        .toEqual([{ provider: "apple", status: "CANCELED" }]);
+       expect((await t.pool.query("select id,owner_id,rahal_motorcycle_id from motorcycles where id='retained-bike'")).rows).toEqual(before);
+       const passportAfter = await method(null, "GET", passportPath);
+       expect(passportAfter.status).toBe(200);
+@@ -174,4 +182,86 @@ describe("recoverable account deletion against disposable PostgreSQL", () => {
+         .toEqual([{ event: "REQUESTED" }, { event: "SESSIONS_REVOKED" }, { event: "CLEANUP_DEFERRED" }]);
+     } finally { revoke.mockRestore(); verify.mockRestore(); }
+   });
++
++  it("exports recoverable data only to a fresh post-request session before the server deadline", async () => {
++    const u = "recovery-export", other = "recovery-export-other";
++    await boot(u); await boot(other);
++    await t.pool.query("insert into ai_conversations(id,owner_id,motorcycle_context) values('recovery-export-chat',$1,'{}'),('unrelated-export-chat',$2,'{}')", [u, other]);
++    await t.pool.query(`insert into ai_messages(id,conversation_id,role,content)
++      select 'message-'||lpad(n::text,2,'0'),'recovery-export-chat','user','synthetic '||n from generate_series(1,21) n`);
++    await t.pool.query("insert into ai_messages(id,conversation_id,role,content) values('foreign-text','unrelated-export-chat','user','private other')");
++    const verify = vi.spyOn(deletionIdentity, "verify").mockReturnValue(true);
++    const revoke = vi.spyOn(deletionIdentity, "revokeBefore").mockResolvedValue();
++    const recover = vi.spyOn(deletionIdentity, "verifyRecovery").mockResolvedValue(false);
++    const exportPath = "/account/deletion/export";
++    try {
++      await request(u);
++      expect(await method(u, "GET", exportPath)).toMatchObject({ status: 403, body: { code: "RECOVERY_SIGN_IN_REQUIRED" } });
++      recover.mockResolvedValue(true);
++      const first = await method(u, "GET", exportPath);
++      expect(first).toMatchObject({ status: 200, cache: "no-store", body: { nextCursor: "message-20" } });
++      expect(first.body.messages).toHaveLength(20);
++      expect(first.body.messages.every((m: { id: string }) => m.id.startsWith("message-"))).toBe(true);
++      expect(await method(u, "GET", `${exportPath}?after=${first.body.nextCursor}`)).toMatchObject({
++        status: 200, body: { nextCursor: null, messages: [{ id: "message-21", content: "synthetic 21" }] },
++      });
++      recover.mockImplementationOnce(async () => { await expire(u); return true; });
++      expect(await method(u, "GET", exportPath)).toMatchObject({ status: 409, body: { code: "PERSONAL_EXPORT_UNAVAILABLE" } });
++      expect(await chats(u)).toBe(1); // The export boundary does not invoke cleanup.
++    } finally { recover.mockRestore(); revoke.mockRestore(); verify.mockRestore(); }
++  });
++
++  it("minimizes only terminal private AI payloads after expiry and preserves committed evidence and credit records", async () => {
++    const u = "recovery-ai-drafts", other = "other-ai-drafts";
++    await boot(u); await boot(other);
++    expect((await method(u, "POST", "/motorcycles", { ...catalogMotorcycle(), id: "ai-drafts-bike" })).status).toBe(201);
++    expect((await method(other, "POST", "/motorcycles", { ...catalogMotorcycle(), id: "other-drafts-bike" })).status).toBe(201);
++    await t.pool.query(`insert into ai_receipt_proposals
++      (id,user_id,motorcycle_id,request_id,request_hash,object_path,expected_revision,status,ocr_data,expires_at)
++      values ('closed-ocr',$1,'ai-drafts-bike','closed','f','/objects/uploads/closed',0,'CANCELLED','{"ownershipEpoch":"fixture-epoch","issuer":"private draft"}',now()),
++      ('working-ocr',$1,'ai-drafts-bike','working','f','/objects/uploads/working',0,'PROCESSING','{"ownershipEpoch":"fixture-epoch","issuer":"pending draft"}',now()),
++      ('committed-ocr',$1,'ai-drafts-bike','committed','f','/objects/uploads/committed',0,'COMMITTED','{"issuer":"retained evidence"}',now()),
++      ('other-ocr',$2,'other-drafts-bike','other','f','/objects/uploads/other',0,'EXPIRED','{"issuer":"other user"}',now())`, [u, other]);
++    await t.pool.query(`insert into ai_credit_operations
++      (id,user_id,request_id,operation,cost,status,motorcycle_id,response)
++      values ('voice-credit',$1,'voice','VOICE_TRANSCRIPTION',2,'COMMITTED','ai-drafts-bike','{"transcript":"private voice","billingMarker":"kept"}'),
++      ('other-credit',$2,'voice','VOICE_TRANSCRIPTION',2,'COMMITTED','other-drafts-bike','{"transcript":"other voice"}')`, [u, other]);
++    await t.pool.query(`insert into ai_media_requests
++      (id,user_id,motorcycle_id,request_id,media_type,status,cleanup_status,result)
++      values ('terminal-voice',$1,'ai-drafts-bike','voice','VOICE','COMPLETED','NOT_REQUIRED','{"transcript":"private voice"}'),
++      ('unrelated-voice',$2,'other-drafts-bike','voice','VOICE','COMPLETED','NOT_REQUIRED','{"transcript":"other voice"}'),
++      ('kept-image',$1,'ai-drafts-bike','image','IMAGE','COMPLETED','COMPLETED','{"observation":"retained"}')`, [u, other]);
++    const select = async (text: string) => (await t.pool.query(text)).rows;
++    const verify = vi.spyOn(deletionIdentity, "verify").mockReturnValue(true);
++    const revoke = vi.spyOn(deletionIdentity, "revokeBefore").mockResolvedValue();
++    try {
++      await request(u);
++      await runAccountDeletionBatch(t);
++      expect(await select("select result from ai_media_requests where id='terminal-voice'"))
++        .toEqual([{ result: { transcript: "private voice" } }]);
++      expect(await select("select ocr_data->>'issuer' as issuer from ai_receipt_proposals where id='closed-ocr'"))
++        .toEqual([{ issuer: "private draft" }]);
++      await expire(u);
++      await runAccountDeletionBatch(t); await runAccountDeletionBatch(t);
++      expect(await select("select id,ocr_data as data from ai_receipt_proposals where id in ('closed-ocr','committed-ocr','other-ocr','working-ocr') order by id"))
++        .toEqual([
++          { id: "closed-ocr", data: { ownershipEpoch: "fixture-epoch" } },
++          { id: "committed-ocr", data: { issuer: "retained evidence" } },
++          { id: "other-ocr", data: { issuer: "other user" } },
++          { id: "working-ocr", data: { ownershipEpoch: "fixture-epoch", issuer: "pending draft" } },
++        ]);
++      expect(await select("select id,result from ai_media_requests where id in ('terminal-voice','unrelated-voice','kept-image') order by id"))
++        .toEqual([
++          { id: "kept-image", result: { observation: "retained" } }, { id: "terminal-voice", result: null },
++          { id: "unrelated-voice", result: { transcript: "other voice" } },
++        ]);
++      expect(await select("select status,cost,response from ai_credit_operations where id='voice-credit'"))
++        .toEqual([{ status: "COMMITTED", cost: 2, response: { billingMarker: "kept" } }]);
++      expect(await select("select response from ai_credit_operations where id='other-credit'"))
++        .toEqual([{ response: { transcript: "other voice" } }]);
++      expect((await status(u)).body.request.operations).toContainEqual(expect.objectContaining({
++        category: "personal_ai_drafts", status: "COMPLETED",
++      }));
++    } finally { revoke.mockRestore(); verify.mockRestore(); }
++  });
+ });
+diff --git a/artifacts/rahal/app/account.tsx b/artifacts/rahal/app/account.tsx
+index 29fa5ba..20d1e04 100644
+--- a/artifacts/rahal/app/account.tsx
++++ b/artifacts/rahal/app/account.tsx
+@@ -371,7 +371,8 @@ export default function AccountScreen() {
+ 
+   const performPersonalExport = async () => {
+     const scope = deletionScope.current;
+-    if (!scope.owner || deletionStatus || deleteGuard.current) return;
++    if (!scope.owner || deleteGuard.current ||
++        (deletionStatus && (!deletionStatus.canCancel || !remaining))) return;
+     deleteGuard.current = true;
+     setDeleteBusy(true);
+     try {
+@@ -655,6 +656,12 @@ export default function AccountScreen() {
+               onPress={() => void performSignOut()}>
+               <Text style={[styles.smallButtonText, { color: colors.primary }]}>{deletionText.signIn}</Text>
+             </Pressable>
++            {(!deletionStatus || (deletionStatus.canCancel && Boolean(remaining))) && (
++              <Pressable testID="export-account-data" accessibilityRole="button" disabled={deleteBusy}
++                onPress={() => void performPersonalExport()}>
++                <Text style={[styles.smallButtonText, { color: colors.primary }]}>{deletionText.export}</Text>
++              </Pressable>
++            )}
+             {deletionStatus ? (
+               <>
+                 <Text testID="account-deletion-status" accessibilityRole="alert" accessibilityLiveRegion="polite"
+@@ -700,10 +707,6 @@ export default function AccountScreen() {
+                 ))}
+               </>
+             ) : <>
+-            <Pressable testID="export-account-data" accessibilityRole="button" disabled={deleteBusy}
+-              onPress={() => void performPersonalExport()}>
+-              <Text style={[styles.smallButtonText, { color: colors.primary }]}>{deletionText.export}</Text>
+-            </Pressable>
+             <Text style={[styles.sectionNote, { color: colors.foreground, textAlign: rtl ? "right" : "left" }]}>{deletionText.confirm}</Text>
+             <TextInput testID="account-deletion-confirmation" accessibilityLabel={deletionText.confirm}
+               placeholder="DELETE MY ACCOUNT" autoCapitalize="characters" autoCorrect={false}
+diff --git a/artifacts/rahal/lib/accountDeletion.ts b/artifacts/rahal/lib/accountDeletion.ts
+index 75a3fdb..8458d63 100644
+--- a/artifacts/rahal/lib/accountDeletion.ts
++++ b/artifacts/rahal/lib/accountDeletion.ts
+@@ -5,6 +5,7 @@ export function deletionOperationLabel(locale: string, category: string, status:
+   const language = locale.split("-")[0];
+   const labels: Record<string, [string, string, string]> = {
+     personal_conversations: ["Private conversations", "المحادثات الخاصة", "Özel konuşmalar"],
++    personal_ai_drafts: ["Private drafts and voice transcripts", "المسودات الخاصة والنصوص الصوتية", "Özel taslaklar ve ses dökümleri"],
+     personal_profile: ["Profile contact and display details", "بيانات الاتصال والعرض في الملف الشخصي", "Profil iletişim ve görünüm bilgileri"],
+     expired_private_objects: ["Eligible expired private uploads", "الملفات الخاصة المنتهية المؤهلة", "Süresi dolan uygun özel yüklemeler"],
+     clerk_identity: ["Sign-in account", "حساب تسجيل الدخول", "Oturum açma hesabı"],
+diff --git a/docs/engineering/ACCOUNT_DELETION_RECOVERY.md b/docs/engineering/ACCOUNT_DELETION_RECOVERY.md
+index 5f4d80f..53ab3d0 100644
+--- a/docs/engineering/ACCOUNT_DELETION_RECOVERY.md
++++ b/docs/engineering/ACCOUNT_DELETION_RECOVERY.md
+@@ -12,11 +12,17 @@ from erasure. Revocation is retried under a durable claim. A recovery session
+ must be newly created at Clerk after the request and recently authenticated.
+ Cancellation restores account access before the server deadline but does not
+ restore withdrawn optional processing consent. Cleanup cannot write customer
+-data during the recovery window. The signed-in status and cancellation are
++data during the recovery window. An allowlisted export is available both
++before the request and during recoverable pending status; pending export
++requires a fresh post-request session and the server rechecks the same
++attempt and the deadline for every page. The signed-in status and cancellation are
+ in-app notifications; no email/SMS transport has been assumed or wired.
+ 
+-After expiration, the worker can remove private conversational content and
+-primary contact/display fields, and process eligible unconsumed expired
++After expiration, the worker can remove private conversational content,
++primary contact/display fields, terminal uncommitted receipt OCR payloads,
++and terminal private voice caches. It retains committed OCR evidence,
++in-flight drafts, credit ledger amounts and dispositions, and object cleanup
++metadata. It also processes eligible unconsumed expired
+ objects through the existing reference-checked queue. A retained row with a
+ non-deliverable address preserves foreign-key integrity; it is **not** proof
+ that the storage graph is anonymous or that all application profile data is
+@@ -39,3 +45,29 @@ The status distinguishes revocation, the server deadline, verified partial
+ primary cleanup, processor and backup blockers, and records retained pending
+ documented legal determination. Do not publish this as a complete account
+ erasure feature or run production deletion operations from the test evidence.
++
++## Repository provider inventory and open records
++
++The source confirms that an adapter or path exists, not that it has been used
++for a particular account or that a tenant's retention or restore settings
++have been approved. No secret values or live account/provider records were
++accessed during this inventory.
++
++| Area | Repository evidence | What remains unverified |
++|---|---|---|
++| Clerk | `artifacts/api-server/src/lib/accountDeletionIdentity.ts`; Replit-managed tenant indicator | Final user-erasure controls, tenant-specific retention and verified confirmation; session revocation alone is not account deletion |
++| Application database | `lib/db/src/databaseConfig.ts`, `lib/db/drizzle.config.ts`, `lib/db/migrations`; PostgreSQL schema and explicit qualification configuration | Operational application provider/instance identity for backup purposes, retention horizon, access roles, and restoration admission with deletion replay. Qualification and local fixture metadata are not production evidence. |
++| Cloudflare R2 and Replit object storage | `artifacts/api-server/src/lib/objectStorage.ts`, `storage/r2Adapter.ts`, `storage/replitAdapter.ts` under the same `lib` directory; existing reference-checked cleanup | Actual historical bucket/account scope, provider contract, versions/lifecycle/retention and purge confirmation. A confirmed individual cleanup job does not cover retained copies. |
++| Apple App Store, Google Play, website | `artifacts/api-server/src/lib/billingProviders.ts`, `routes/billing.ts`, `lib/db/migrations/0018_phase14_billing.sql`; Apple/Google server adapters and account records, but no verified website payment provider found | Actual financial and contractual deadlines, restricted custody and store-side confirmation. A store review is not an instruction to cancel. Website subscribers remain directed to the original purchase channel. |
++| AI | `artifacts/api-server/src/routes/aiMedia.ts`, `aiReceipt.ts`, `lib/integrations-openai-ai-server/src/client.ts`; direct OpenAI and integration-gateway code paths | Actual provider tenancy, request scope, processor role and retention/deletion contract. Neither provider path proves recipient-level erasure. |
++| Maps | `artifacts/api-server/src/lib/mapProviders.ts`; configurable providers can receive coordinates | Deployed operators, data scoped to a request, retention basis and deletion mechanism |
++| Analytics and notifications | No dedicated external analytics or notification transport verified in the scoped application source/configuration. Deletion notice is in-app. | Operational inventory may include infrastructure telemetry; unknowns remain under the processor scope-review entry. No external deletion receipt, delivery or local-device erasure claimed. |
++| Backups and recovery | Database migration/readiness and local fixture evidence; account-deletion history records the known gap | Verified deployed backup schedule, expiry and supported pre-admission replay mechanism. No documented provider backup horizon or qualified restore was found. |
++
++The post-expiry worker records separate review obligations for the known
++paths and for backup expiry. Apple/Google review is recorded only if that
++account has source-owned purchase or subscription rows, including inactive
++ones. Existing receipts are not overwritten. The new inventory never writes
++a provider request timestamp, retention deadline, verification date or
++evidence digest. Those must come from an authenticated, approved workflow,
++not from matching a source path or copying file hashes.
+diff --git a/lib/api-spec/openapi.yaml b/lib/api-spec/openapi.yaml
+index a3b2c76..cfbecaa 100644
+--- a/lib/api-spec/openapi.yaml
++++ b/lib/api-spec/openapi.yaml
+@@ -618,7 +618,7 @@ paths:
+           schema: { type: string, minLength: 1, maxLength: 256 }
+       responses:
+         "200":
+-          description: Private, non-cacheable data for the active authenticated account
++          description: Private, non-cacheable data for the active account or its verified recovery session before the deadline
+           content:
+             application/json:
+               schema:
+@@ -644,7 +644,7 @@ paths:
+                   nextCursor: { type: [string, "null"] }
+         "400": { description: Invalid cursor }
+         "401": { description: Authentication required }
+-        "403": { description: Recent verified sign-in required }
++        "403": { description: "Recent verified sign-in required; during recovery, sign in after the deletion request" }
+         "409": { description: Export unavailable for this account state }
+         "503": { description: Export could not be read }
+   /account/migrate:
+diff --git a/lib/db/migrations/meta/_journal.json b/lib/db/migrations/meta/_journal.json
+index 9662a3b..2e65a68 100644
+--- a/lib/db/migrations/meta/_journal.json
++++ b/lib/db/migrations/meta/_journal.json
+@@ -484,6 +484,13 @@
+       "when": 1795528125135,
+       "tag": "0068_account_deletion_recovery",
+       "breakpoints": true
++    },
++    {
++      "idx": 69,
++      "version": "7",
++      "when": 1795529990000,
++      "tag": "0069_account_deletion_provider_inventory",
++      "breakpoints": true
+     }
+   ]
+ }
+\ No newline at end of file
+diff --git a/artifacts/api-server/src/lib/accountDeletionRetention.ts b/artifacts/api-server/src/lib/accountDeletionRetention.ts
+new file mode 100644
+index 0000000..511271c
+--- /dev/null
++++ b/artifacts/api-server/src/lib/accountDeletionRetention.ts
+@@ -0,0 +1,57 @@
++import { sql, type SQL } from "drizzle-orm";
++
++type Executor = { execute(query: SQL): Promise<unknown> };
++
++// Source-known candidates, not a statement that an adapter was deployed or
++// a processor received this user's data. No provider calls in this module.
++const sourceKnownObligations = [
++  ["CLERK", "DELETE_OR_RETURN", "WAIT_FOR_ACCOUNT_LINK_DISPOSITION"],
++  ["REPLIT_OBJECT_STORAGE", "DELETE_OR_RETURN", "REPLIT_STORAGE_SCOPE_AND_CONTRACT_UNVERIFIED"],
++  ["CLOUDFLARE_R2", "DELETE_OR_RETURN", "R2_SCOPE_AND_CONTRACT_UNVERIFIED"],
++  ["OPENAI_DIRECT", "DELETE_OR_RETURN", "DIRECT_AI_SCOPE_AND_CONTRACT_UNVERIFIED"],
++  ["OPENAI_GATEWAY", "DELETE_OR_RETURN", "AI_GATEWAY_SCOPE_AND_CONTRACT_UNVERIFIED"],
++  ["EXTERNAL_MAPS", "DELETE_OR_RETURN", "MAP_OPERATOR_AND_CONTRACT_UNVERIFIED"],
++  ["OTHER_PROCESSORS", "DELETE_OR_RETURN", "PROCESSOR_INVENTORY_AND_CONTRACT_REQUIRED"],
++  ["DATABASE_BACKUPS", "BACKUP_EXPIRATION", "BACKUP_EXPIRATION_AND_RESTORE_CONTROL_UNVERIFIED"],
++] as const;
++
++export async function recordExternalDeletionObligations(tx: Executor, attemptId: string, userId: string) {
++  const values = sourceKnownObligations.map(([provider, operation, reason]) =>
++    sql`(${attemptId},${provider},${operation},'BLOCKED',${reason})`);
++  // The existing subscription and purchase records can establish a store
++  // relationship. Inactive records still matter for retention review.
++  // Nothing here requests cancellation or dispatches a deletion instruction.
++  await tx.execute(sql`
++    insert into account_deletion_external_obligations (attempt_id,provider,operation,status,blocked_reason)
++    values ${sql.join(values, sql`, `)}
++    on conflict(attempt_id,provider) do nothing`);
++  await tx.execute(sql`
++    insert into account_deletion_external_obligations (attempt_id,provider,operation,status,blocked_reason)
++    select ${attemptId},store_name,'RESTRICTED_RETENTION_REVIEW','BLOCKED','STORE_RETENTION_TERMS_UNVERIFIED'
++      from (select case provider when 'apple' then 'APPLE_APP_STORE' when 'google' then 'GOOGLE_PLAY' end as store_name
++        from (select provider from billing_subscriptions where user_id=${userId}
++          union select provider from billing_purchases where user_id=${userId}) billing
++        where provider in ('apple','google')) stores
++    on conflict(attempt_id,provider) do nothing`);
++}
++
++/** Private draft/cache payloads are not shared evidence. Keep committed OCR
++ * records, in-flight work, credit/charge metadata, object pointers and
++ * cleanup state. Other media kinds can contain verified bike observations
++ * and stay behind classification. Called only inside the locked expiry step. */
++export async function minimizePrivateAIDrafts(tx: Executor, userId: string) {
++  await tx.execute(sql`update ai_receipt_proposals
++    set ocr_data=jsonb_strip_nulls(jsonb_build_object('ownershipEpoch',ocr_data->'ownershipEpoch',
++      'errorCode',ocr_data->'errorCode'))
++    where user_id=${userId} and status in ('CANCELLED','EXPIRED','FAILED')
++      and jsonb_typeof(ocr_data)='object'
++      and (ocr_data - 'ownershipEpoch' - 'errorCode') <> '{}'::jsonb`);
++
++  await tx.execute(sql`update ai_media_requests set result=null
++    where user_id=${userId} and media_type='VOICE'
++      and status in ('COMPLETED','FAILED','UNAVAILABLE') and result is not null`);
++  await tx.execute(sql`update ai_credit_operations set response=response-'transcript'
++    where user_id=${userId} and operation='VOICE_TRANSCRIPTION'
++      and status in ('COMMITTED','REFUNDED') and jsonb_typeof(response)='object'
++      and response ? 'transcript'`);
++}
+diff --git a/lib/db/migrations/0069_account_deletion_provider_inventory.sql b/lib/db/migrations/0069_account_deletion_provider_inventory.sql
+new file mode 100644
+index 0000000..0cf317c
+--- /dev/null
++++ b/lib/db/migrations/0069_account_deletion_provider_inventory.sql
+@@ -0,0 +1,17 @@
++-- Expand the durable inventory without changing the meaning or status of
++-- existing receipts. A source path supports recording a review obligation;
++-- it does not prove deployment, disclosure, provider policy, or confirmation.
++ALTER TABLE account_deletion_external_obligations
++  DROP CONSTRAINT account_deletion_external_obligations_provider_check,
++  DROP CONSTRAINT account_deletion_external_obligations_operation_check,
++  ADD CONSTRAINT account_deletion_external_obligations_provider_check CHECK (provider IN (
++    'CLERK','OTHER_PROCESSORS','DATABASE_BACKUPS','REPLIT_OBJECT_STORAGE',
++    'CLOUDFLARE_R2','OPENAI_DIRECT','OPENAI_GATEWAY','APPLE_APP_STORE',
++    'GOOGLE_PLAY','EXTERNAL_MAPS'
++  )),
++  ADD CONSTRAINT account_deletion_external_obligations_operation_check CHECK (
++    CASE WHEN provider='DATABASE_BACKUPS' THEN operation='BACKUP_EXPIRATION'
++      WHEN provider IN ('APPLE_APP_STORE','GOOGLE_PLAY') THEN operation='RESTRICTED_RETENTION_REVIEW'
++      ELSE operation='DELETE_OR_RETURN'
++    END
++  );

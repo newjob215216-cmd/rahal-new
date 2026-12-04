@@ -1,0 +1,1924 @@
+diff --git a/artifacts/api-server/src/app.ts b/artifacts/api-server/src/app.ts
+index 179050a..4277c57 100644
+--- a/artifacts/api-server/src/app.ts
++++ b/artifacts/api-server/src/app.ts
+@@ -1,3 +1,5 @@
++import { healthIngress } from "./middlewares/healthIngress";
++import { isHealthRequest } from "./lib/healthRuntime";
+ import express, { type Express } from "express";
+ import cors from "cors";
+ import pinoHttp from "pino-http";
+@@ -211,7 +213,9 @@ app.use((req, res, next) => {
+   clerkAuthMiddleware(req, res, next);
+ });
+ 
+-app.use("/api", provisionDevelopmentMockAccount);
++app.use("/api", (req, res, next) => isHealthRequest(req)
++  ? next() : provisionDevelopmentMockAccount(req, res, next));
++app.use("/api", healthIngress);
+ app.use("/api", sensitiveEndpointRateLimit);
+ // Distributed protection must run before the ownership/lock guard so denied
+ // locked-bike attempts still consume the account/IP budget.
+diff --git a/artifacts/api-server/src/lib/canonicalHealthIdentity.ts b/artifacts/api-server/src/lib/canonicalHealthIdentity.ts
+index 03f14c8..135232d 100644
+--- a/artifacts/api-server/src/lib/canonicalHealthIdentity.ts
++++ b/artifacts/api-server/src/lib/canonicalHealthIdentity.ts
+@@ -1,6 +1,6 @@
+ import { createHash } from "node:crypto";
+ import { assertData, canonicalJson } from "./canonicalHealthIdentityEncoding";
+-import { captureProofSchema, identitySchema, type AdmittedHealthIdentity, type IdentityCaptureProof } from "./canonicalHealthIdentitySchema";
++import { captureProofSchema, identitySchema, isPostgresQueryTimestamp, isSourceTimestampCell, type AdmittedHealthIdentity, type IdentityCaptureProof } from "./canonicalHealthIdentitySchema";
+ 
+ export type { AdmittedHealthIdentity, IdentityCaptureProof, AdmittedMetadata } from "./canonicalHealthIdentitySchema";
+ export const IDENTITY_FORMAT = "health-v9-option-b-1" as const;
+@@ -17,12 +17,37 @@ export function canonicalHealthIdentity(material: AdmittedHealthIdentity, proof:
+   const capture = captureProofSchema.parse(proof);
+   assertData(material, true);
+   const wire = identitySchema.parse(material);
++  const rawQuery = capture.sourceBoundary === "health-v9-raw-query-text-1";
++  if (rawQuery
++    ? !isPostgresQueryTimestamp(material.ownership.startedAt, "motorcycle_ownerships.started_at")
++    : !(material.ownership.startedAt instanceof Date)) throw new Error("Ownership timestamp source boundary mismatch");
++  const inputCompletions = [
++    ...(material.maintenance.history ?? []),
++    ...material.maintenance.items.flatMap(i => i.lastCompletion ? [i.lastCompletion] : []),
++    ...(material.maintenance.nextMaintenance?.lastCompletion ? [material.maintenance.nextMaintenance.lastCompletion] : []),
++  ];
++  if (capture.sourceBoundary === "health-v9-raw-query-text-1") {
++    const ids = new Set(inputCompletions.map(c => c.id));
++    const proofIds = Object.keys(capture.completionTimestampSources);
++    if (proofIds.length !== ids.size || proofIds.some(id => !ids.has(id))) throw new Error("Incomplete completion source proof");
++    for (const completion of inputCompletions) {
++      const source = capture.completionTimestampSources[completion.id];
++      if (["postgres-query-text","postgres-json-text","synthetic-iso"].includes(source)
++        ? !isSourceTimestampCell(completion.completedAt, source, "maintenance_records.completed_at")
++        : typeof completion.completedAt !== "string") throw new Error("Completion timestamp source boundary mismatch");
++    }
++  } else if (inputCompletions.some(c => typeof c.completedAt !== "string")) {
++    throw new Error("Decoded producer cannot claim raw-query completion cells");
++  }
+   if (capture.evidenceTimestampSources.length !== material.safeEvidence.length) throw new Error("Incomplete timestamp source proof");
+   material.safeEvidence.forEach((e, i) => {
+     const source = capture.evidenceTimestampSources[i];
+     const present = Object.hasOwn(e, "recordedAt");
+     if (source === "absent" ? present : !present ||
+-      (source === "decoded-date" ? !(e.recordedAt instanceof Date) : typeof e.recordedAt !== "string")) {
++      (source === "decoded-date" ? !(e.recordedAt instanceof Date)
++        : ["postgres-query-text","postgres-json-text","synthetic-iso"].includes(source)
++          ? !rawQuery || !isSourceTimestampCell(e.recordedAt, source, "maintenance_records.completed_at")
++          : typeof e.recordedAt !== "string")) {
+       throw new Error("Timestamp source boundary mismatch");
+     }
+   });
+@@ -42,4 +67,4 @@ export function canonicalHealthIdentity(material: AdmittedHealthIdentity, proof:
+   const bytes = canonicalJson(wire);
+   const digest = createHash("sha256").update(DOMAIN, "utf8").update(bytes).digest("hex");
+   return { wire, bytes, digest };
+-}
+\ No newline at end of file
++}
+diff --git a/artifacts/api-server/src/lib/canonicalHealthIdentitySchema.ts b/artifacts/api-server/src/lib/canonicalHealthIdentitySchema.ts
+index afcc1bb..556fb50 100644
+--- a/artifacts/api-server/src/lib/canonicalHealthIdentitySchema.ts
++++ b/artifacts/api-server/src/lib/canonicalHealthIdentitySchema.ts
+@@ -31,6 +31,41 @@ const derivedDate = text.refine(s => {
+   return Number.isFinite(d.getTime()) && d.toISOString() === s;
+ }, "Exact producer ISO milliseconds required");
+ const decodedDate = z.date().transform(d => Date.prototype.toISOString.call(d));
++
++/** Proposed known ISO raw-query boundary; validation never rewrites the value.
++ * Other DateStyle outputs, infinity, BC/expanded years, unsupported offsets and
++ * nonfinite application dates deny eligibility. Caller must prove actual query
++ * provenance: this shape is not an authorization/admission certificate.
++ */
++function validPostgresQueryTimestamp(value: string): boolean {
++  const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?([+-])(\d{2})(?::(\d{2})(?::(\d{2}))?)?$/.exec(value);
++  if (!m) return false;
++  const [year, month, day, hour, minute, second] = m.slice(1, 7).map(Number);
++  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
++  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
++  return year >= 1 && month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1]
++    && hour < 24 && minute < 60 && second < 60
++    && Number(m[9]) < 24 && Number(m[10] ?? "0") < 60 && Number(m[11] ?? "0") < 60
++    && Number.isFinite(Date.parse(value));
++}
++const postgresQueryTimestamp = <P extends "motorcycle_ownerships.started_at" | "maintenance_records.completed_at">(sourcePath: P) => object({
++  kind: z.literal("postgres-query-text"),
++  path: z.literal(sourcePath),
++  value: text.refine(validPostgresQueryTimestamp, "Unsupported raw-query timestamp"),
++});
++const jsonTimestamp = object({ kind: z.literal("postgres-json-text"), path: z.literal("maintenance_records.completed_at"), branch: z.enum(["numeric-anchor","legacy-anchor"]), value: capturedDate });
++const syntheticTimestamp = object({ kind: z.literal("synthetic-iso"), path: z.literal("maintenance_records.completed_at"), branch: z.literal("no-anchor"), value: z.literal("1970-01-01T00:00:00.000Z") });
++export function isSourceTimestampCell(v: unknown, kind: string, path: string): boolean {
++ return typeof v === "object" && v !== null && (v as any).kind === kind && (v as any).path === path;
++}
++const ownershipQueryTimestamp = postgresQueryTimestamp("motorcycle_ownerships.started_at");
++const completionQueryTimestamp = postgresQueryTimestamp("maintenance_records.completed_at");
++export type PostgresQueryTimestamp = z.input<typeof ownershipQueryTimestamp> | z.input<typeof completionQueryTimestamp>;
++export function isPostgresQueryTimestamp(value: unknown, sourcePath: PostgresQueryTimestamp["path"]): value is PostgresQueryTimestamp {
++  return value !== null && typeof value === "object" && !(value instanceof Date)
++    && (value as PostgresQueryTimestamp).kind === "postgres-query-text"
++    && (value as PostgresQueryTimestamp).path === sourcePath;
++}
+ const anchor = <T extends z.ZodTypeAny>(value: T) => z.discriminatedUnion("state", [
+   object({ state: z.literal("absent") }), object({ state: z.literal("null") }),
+   object({ state: z.literal("excluded") }), object({ state: z.literal("value"), value }),
+@@ -41,7 +76,7 @@ export const admittedMetadataSchema = object({
+ });
+ const completion = object({
+   id: text, ruleId: maybeText, ruleKey: maybeText, eventKey: maybeText,
+-  completedMileage: integer, completedAt: capturedDate, verification: maybeText,
++  completedMileage: integer, completedAt: z.union([capturedDate, completionQueryTimestamp, jsonTimestamp, syntheticTimestamp]), verification: maybeText,
+   calculationMetadata: admittedMetadataSchema,
+   occurrenceSummary: object({
+     legacyCount: integer, numericCount: integer, numericDistinct: integer,
+@@ -69,7 +104,7 @@ const item = object({
+ export const identitySchema = object({
+   identityFormat: z.literal("health-v9-option-b-1"),
+   calculationVersion: z.literal("9.0.0"), motorcycleId: text,
+-  ownership: object({ epoch: text, startedAt: decodedDate }),
++  ownership: object({ epoch: text, startedAt: z.union([decodedDate, ownershipQueryTimestamp]) }),
+   utcTimeBucket: derivedDate.refine(s => new Date(s).getTime() % 900000 === 0, "Producer bucket required"),
+   motorcycle: object({ currentMileage: text.transform(milliKm) }),
+   maintenance: object({
+@@ -86,7 +121,7 @@ export const identitySchema = object({
+     id: text, sourceKey: text.optional(),
+     category: z.enum(["maintenance", "engine_drivetrain", "brakes", "tires", "chain_final_drive", "fluids", "electrical_battery", "suspension", "service_history", "evidence_coverage"]),
+     provenance: z.enum(["DOCUMENT_VERIFIED", "WORKSHOP_VERIFIED", "MANUFACTURER_BACKED_COMPLETION", "SYSTEM_GENERATED", "OWNER_REPORTED", "UNKNOWN"]), health: integer,
+-    recordedAt: z.union([decodedDate, capturedDate]).optional(), recordedMileage: number.optional(),
++    recordedAt: z.union([capturedDate, decodedDate, completionQueryTimestamp, jsonTimestamp, syntheticTimestamp]).optional(), recordedMileage: number.optional(),
+   })),
+   safeHistory: z.array(text),
+ });
+@@ -97,11 +132,24 @@ export type AdmittedMetadata = z.input<typeof admittedMetadataSchema>;
+  * No client/raw-metadata entry point is provided. This describes preconditions;
+  * the future caller must actually establish them before calling the serializer.
+  */
+-export const captureProofSchema = object({
++const decodedCaptureProofSchema = object({
+   admission: z.literal("proven"), lineage: z.literal("proven"),
+   authorization: z.literal("established"), execution: z.literal("complete"),
+   sourceBoundary: z.literal("health-v9-path-specific-1"),
+   decoder: z.literal("pg-types@2.2.0/postgres-date@1.0.7:text"),
+   evidenceTimestampSources: z.array(z.enum(["decoded-date", "json-string", "absent"])),
+ });
+-export type IdentityCaptureProof = z.input<typeof captureProofSchema>;
+\ No newline at end of file
++const rawQueryCaptureProofSchema = object({
++  admission: z.literal("proven"), lineage: z.literal("proven"),
++  authorization: z.literal("established"), execution: z.enum(["complete","numerical-input-detached"]),
++  sourceBoundary: z.literal("health-v9-raw-query-text-1"),
++  decoder: z.literal("drizzle-orm@0.45.2/pg@8.22.0:raw-query-text"),
++  isoDateStyle: z.literal("established"),
++  ownershipTimestampSource: z.literal("postgres-query-text"),
++  completionTimestampSources: z.record(text, z.enum(["postgres-query-text", "postgres-json-text", "synthetic-iso", "json-string"])),
++  evidenceTimestampSources: z.array(z.enum(["decoded-date", "json-string", "postgres-query-text", "postgres-json-text", "synthetic-iso", "absent"])),
++});
++export const captureProofSchema = z.discriminatedUnion("sourceBoundary", [
++  decodedCaptureProofSchema, rawQueryCaptureProofSchema,
++]);
++export type IdentityCaptureProof = z.input<typeof captureProofSchema>;
+diff --git a/artifacts/api-server/src/lib/healthAdmission.test.ts b/artifacts/api-server/src/lib/healthAdmission.test.ts
+new file mode 100644
+index 0000000..6f94cd5
+--- /dev/null
++++ b/artifacts/api-server/src/lib/healthAdmission.test.ts
+@@ -0,0 +1,34 @@
++import { describe,expect,it } from "vitest";
++import { fixture,proof } from "./canonicalHealthIdentity.fixture";
++import { canonicalHealthIdentity } from "./canonicalHealthIdentity";
++import { admitLiveFrame,registerLiveFrame,calculateDetachedHealth } from "./healthLiveAdmission";
++import { isHealthRequest } from "./healthRuntime";
++
++describe("production admission and approved legacy representation boundary",()=>{
++  it("unprotected data and caller-supplied flags cannot create an admitted capture",()=>{
++    const forged={input:{asOf:new Date(0)},proof:{admission:"proven",authorization:"established"}};
++    expect(()=>registerLiveFrame({},forged)).toThrow("Missing private collector");
++    expect(()=>admitLiveFrame(forged,0)).toThrow("Health source not admitted");
++    expect(()=>calculateDetachedHealth(forged)).toThrow("Health source not admitted");
++  });
++  it("genuine decoded Date remains an explicitly legacy fixture, not a raw-query claim",()=>{
++    const m=fixture();
++    const date=new Date("2020-01-01T00:00:00.123Z");
++    m.safeEvidence[0].recordedAt=date;
++    const encoded=canonicalHealthIdentity(m,proof(m));
++    expect(encoded.wire.safeEvidence[0].recordedAt).toBe("2020-01-01T00:00:00.123Z");
++    expect(date.toISOString()).toBe("2020-01-01T00:00:00.123Z");
++    // This independently supplied fixture cannot be admitted as live SQL.
++    expect(()=>admitLiveFrame(m,0)).toThrow("Health source not admitted");
++  });
++  it.each([
++    ["GET","/motorcycles/x/health",true],["HEAD","/MOTORCYCLES/x/HEALTH/HISTORY/",true],
++    ["POST","/motorcycles/x/health/recalculate",true],
++    ["GET","/motorcycles/x/health/recalculate",false],
++    ["HEAD","/motorcycles/x/health/recalculate",false],
++    ["POST","/motorcycles/x/health",false],["DELETE","/motorcycles/x/health",false],
++    ["OPTIONS","/motorcycles/x/health",false],["GET","/motorcycles/x/health/other",false],
++  ])("recognizes %s %s exactly", (method,path,expected)=>{
++    expect(isHealthRequest({method:String(method),path:String(path)})).toBe(expected);
++  });
++});
+\ No newline at end of file
+diff --git a/artifacts/api-server/src/lib/healthLiveAdmission.ts b/artifacts/api-server/src/lib/healthLiveAdmission.ts
+new file mode 100644
+index 0000000..dc49137
+--- /dev/null
++++ b/artifacts/api-server/src/lib/healthLiveAdmission.ts
+@@ -0,0 +1,177 @@
++import { assertData } from "./canonicalHealthIdentityEncoding";
++import { canonicalHealthIdentity } from "./canonicalHealthIdentity";
++import { validSourceDate } from "./canonicalHealthIdentitySchema";
++import { protectedFrameReceipt, type Scope } from "./healthPhaseExecutor";
++import { calculateHealth } from "./healthEngine";
++
++const liveFrames=new WeakMap<object,any>();
++export function registerLiveFrame(db:object,frame:any) {
++  const receipt = protectedFrameReceipt(db, frame);
++  // No request supplies this frame; the closed SQL loader registers its private
++  // original before returning a caller-visible handle. Later mutation is inert.
++  liveFrames.set(frame,{ frame:structuredClone(frame), receipt });
++  return frame;
++}
++
++type Origin = "postgres-query-text" | "postgres-json-text" | "synthetic-iso";
++const completionFields = ["id","ruleId","ruleKey","eventKey","completedMileage","completedAt","verification","occurrenceSummary"];
++const itemFields = ["ruleId","ruleKey","eventKey","item","action","serviceGroup","status","dueMileage","dueDate",
++  "remainingKm","remainingDays","warningThreshold","timeWarningThresholdDays","dueBasis","nextBy","breakIn",
++  "oneTime","severeUseApplied","supportedSevereUseConditions","provenance"];
++function pick(row: any, keys: string[]) {
++  return Object.fromEntries(keys.filter(key => row[key] !== undefined).map(key => [key, row[key]]));
++}
++function fail(): never { throw Object.assign(new Error("Health source not admitted"), { code: "HEALTH_ADMISSION_FAILED" }); }
++function anchor(interval: any, key: string, consumed: boolean) {
++  if (interval == null || !Object.hasOwn(Object(interval), key)) return { state: "absent" };
++  const value = interval[key];
++  if (value === null) return { state: "null" };
++  const accepted = key === "dueMileage" ? Number.isSafeInteger(value)
++    : typeof value === "string" && validSourceDate(value);
++  if (!accepted) {
++    if (consumed) fail();
++    return { state: "excluded" };
++  }
++  return { state: "value", value };
++}
++function metadata(raw: any, consumesMileage: boolean, consumesDate: boolean) {
++  // Data-only JSON roots cannot execute getters/coercion. Historical roots are
++  // retained in the DB, not replaced with this dependency-local projection.
++  assertData(raw);
++  const interval = raw == null ? undefined : raw.interval;
++  const lineage: any = {};
++  for (const key of ["sourceId","sourceVersionId","sourceChunkId","historyAnchor"]) {
++    if (raw != null && Object.hasOwn(Object(raw), key)) {
++      const value = raw[key];
++      if (typeof value !== "string" && !(value === null && ["sourceChunkId","historyAnchor"].includes(key))) fail();
++      lineage[key] = value;
++    }
++  }
++  return { interval: { dueMileage: anchor(interval,"dueMileage",consumesMileage),
++    dueDate: anchor(interval,"dueDate",consumesDate) }, lineage };
++}
++export function admitLiveFrame(handle: any, instant: number) {
++  const registration=liveFrames.get(handle);
++  if(!registration) fail();
++  const {frame,receipt}=registration;
++  if(!Number.isSafeInteger(instant) || !(frame.input.asOf instanceof Date) ||
++    Date.prototype.getTime.call(frame.input.asOf)!==instant) fail();
++  const evidence = structuredClone(frame.input.evidence);
++  const maintenance = frame.maintenance;
++  const origins: Record<string, Origin> = Object.create(null);
++  const dependency = new Map<string, { mileage: boolean; date: boolean }>();
++  const selected = new Set(maintenance.items.map((item: any) => item.provenance.factId));
++  for (const fact of frame.facts) {
++    if (!selected.has(fact.id)) continue;
++    const rule = fact.valueJson;
++    if (!rule || typeof rule.ruleKey !== "string") continue;
++    const severe = maintenance.items.some((item:any)=>item.provenance.factId===fact.id && item.severeUseApplied);
++    const interval = rule.interval ?? {};
++    const mileage = severe ? rule.severeUseAdjustment.mileageKm ?? interval.mileageKm : interval.mileageKm;
++    const date = severe ? rule.severeUseAdjustment.months ?? interval.months : interval.months;
++    const prior = dependency.get(rule.ruleKey);
++    dependency.set(rule.ruleKey, { mileage: Boolean(prior?.mileage || mileage != null),
++      date: Boolean(prior?.date || date != null) });
++  }
++  const completion = (c: any) => {
++    const descriptor = frame.completionOrigins.get(c.id);
++    const origin = descriptor?.kind as Origin;
++    if (!origin) fail();
++    const previous = origins[c.id];
++    if (previous && previous !== origin) fail();
++    origins[c.id] = origin;
++    const use = dependency.get(c.ruleKey);
++    const result = pick(c, completionFields);
++    result.completedAt = { ...descriptor, path: "maintenance_records.completed_at", value: c.completedAt };
++    if(c.occurrenceSummary) result.occurrenceSummary=pick(c.occurrenceSummary,
++      ["legacyCount","numericCount","numericDistinct","numericMin","numericMax","malformedCount","duplicateCount"]);
++    result.calculationMetadata = metadata(c.calculationMetadata, Boolean(use?.mileage), Boolean(use?.date));
++    return result;
++  };
++  const item = (i: any) => ({ ...pick(i,itemFields),
++    provenance:{...pick(i.provenance,["factId","sourceId","sourceVersionId","sourceChunkId","verificationState"]),
++      applicability:pick(i.provenance.applicability,["manufacturer","model","modelYear","engineSize","variant","market","language"])},
++    ...(i.lastCompletion ? { lastCompletion: completion(i.lastCompletion) } : {}) });
++  const projected: any = pick(maintenance, ["status","knowledgeStatus","currentMileage","breakIn","warningThresholds","conflicts","discrepancies"]);
++  projected.items = maintenance.items.map(item);
++  projected.breakIn=pick(maintenance.breakIn,["active","endpointMileage","eventKey"]);
++  if (maintenance.nextMaintenance) projected.nextMaintenance = item(maintenance.nextMaintenance);
++  if (maintenance.history) projected.history = maintenance.history.map(completion);
++  const safeEvidence = evidence.map((e: any, index: number) => {
++    const result = pick(e, ["id","sourceKey","category","provenance","health","recordedAt","recordedMileage"]);
++    const descriptor = frame.evidenceOrigins[index];
++    const origin = descriptor === "absent" ? "absent" : descriptor?.kind;
++    if (Object.hasOwn(result,"recordedAt")) {
++      if (!origin || origin === "absent") fail();
++      result.recordedAt = { ...descriptor, path: "maintenance_records.completed_at", value: e.recordedAt };
++    } else if (origin !== "absent") fail();
++    return result;
++  });
++  const material = {
++    identityFormat: "health-v9-option-b-1", calculationVersion: "9.0.0",
++    motorcycleId: frame.bike.id,
++    ownership: { epoch: frame.ownership.id, startedAt: {
++      kind: "postgres-query-text", path: "motorcycle_ownerships.started_at", value: frame.ownership.started_at } },
++    utcTimeBucket: new Date(Math.floor(instant/900000)*900000).toISOString(),
++    motorcycle: { currentMileage: frame.bike.current_mileage },
++    maintenance: projected, safeEvidence, safeHistory: frame.safeHistory,
++  };
++  const proof = { admission: "proven", lineage: "proven", authorization: "established", execution: "numerical-input-detached",
++    sourceBoundary: "health-v9-raw-query-text-1",
++    decoder: receipt.decoder, isoDateStyle: "established",
++    ownershipTimestampSource: "postgres-query-text", completionTimestampSources: origins,
++    evidenceTimestampSources: frame.evidenceOrigins.map((o: any) => o === "absent" ? "absent" : o.kind) };
++  // The frame is constructed only by the owned live loader after protection;
++  // flags are downstream consequences of the preceding validation, not API input.
++  let canonical;
++  try { canonical = canonicalHealthIdentity(material as any, proof as any); }
++  catch (cause) { throw Object.assign(new Error("Health source not admitted", {cause}), {code:"HEALTH_ADMISSION_FAILED"}); }
++  const bytes = Buffer.from(canonical.bytes);
++  const input = structuredClone(frame.input);
++  const guard = JSON.stringify({configurationId:frame.bike.configuration_id,
++    context:frame.context,conditions:frame.requestedSevereUseConditions});
++  const admitted = Object.freeze({
++    digest: canonical.digest, motorcycleId: frame.bike.id, epoch: frame.ownership.id,
++    ownershipStartedAt: frame.ownership.started_at, context: structuredClone(frame.context),
++    conditions: Object.freeze([...frame.requestedSevereUseConditions]),
++    numericalInput: () => structuredClone(input),
++    assertCurrent(other: ReturnType<typeof admitLiveFrame>, principal: string, nextPrincipal: string) {
++      if (principal !== receipt.scope.owner || nextPrincipal !== receipt.scope.owner ||
++        !captures.has(other) || !bytes.equals(other.copyBytes()) ||
++        captures.get(other).guard !== guard) {
++        throw Object.assign(new Error("Health input changed"), { code: "HEALTH_INPUT_CHANGED" });
++      }
++    },
++    copyBytes: () => Buffer.from(bytes),
++  });
++  captures.set(admitted,{ scope:receipt.scope,guard });
++  return admitted;
++}
++// Neither a TypeScript brand nor a caller's copyBytes implementation is a
++// certificate. Only the actual private registration populates these maps.
++const captures=new WeakMap<object,{scope:Scope;guard:string}>();
++const computed=new WeakMap<object,{owner:string;bike:string;instant:number;capture:any;result:any}>();
++export function assertCaptureCurrent(initial:any,current:any,scope:Scope) {
++  const a=captures.get(initial),b=captures.get(current);
++  if(!a||!b||a.scope.owner!==scope.owner||b.scope.owner!==scope.owner||
++    a.scope.bike!==scope.bike||b.scope.bike!==scope.bike||
++    a.scope.instant!==scope.instant||b.scope.instant!==scope.instant||
++    a.guard!==b.guard||!initial.copyBytes().equals(current.copyBytes()))
++    throw Object.assign(Error("Health input changed"),{code:"HEALTH_INPUT_CHANGED"});
++}
++export function calculateDetachedHealth(capture:any):object {
++  const admitted=captures.get(capture);
++  if(!admitted)throw Object.assign(Error("Health source not admitted"),{code:"HEALTH_ADMISSION_FAILED"});
++  // Sole calculation call: detached original input; no wrapper/proof/context
++  // guard can alter the frozen Health 9.0.0 calculation.
++  const result=calculateHealth(capture.numericalInput());
++  const handle=Object.freeze({});
++  computed.set(handle,{owner:admitted.scope.owner,bike:admitted.scope.bike,
++    instant:admitted.scope.instant,capture,result:structuredClone(result)});
++  return handle;
++}
++export function computedHealth(handle:object) {
++  const value=computed.get(handle);
++  if(!value)throw Object.assign(Error("Unadmitted calculation"),{code:"HEALTH_ADMISSION_FAILED"});
++  return {...value,result:structuredClone(value.result)};
++}
+\ No newline at end of file
+diff --git a/artifacts/api-server/src/lib/healthPhaseActions.ts b/artifacts/api-server/src/lib/healthPhaseActions.ts
+new file mode 100644
+index 0000000..2d50446
+--- /dev/null
++++ b/artifacts/api-server/src/lib/healthPhaseActions.ts
+@@ -0,0 +1,146 @@
++import { randomUUID } from "node:crypto";
++import { sql } from "drizzle-orm";
++import * as tables from "@workspace/db/schema";
++import type { Phase, Scope } from "./healthPhaseExecutor";
++import { establishProtectedCollection } from "./healthPhaseExecutor";
++import { protectHealth, assertCanonicalStorage } from "./healthProtection";
++import { resolveAccessibleMotorcycle, PLUS_STATUSES, GarageLockedError } from "./garageAccess";
++import { provisionDevelopmentMockCredits } from "./aiCredits";
++import { DEVELOPMENT_MOCK_USER_ID } from "./developmentMockAuth";
++import { admitLiveFrame, computedHealth, assertCaptureCurrent } from "./healthLiveAdmission";
++import { HEALTH_CATEGORIES } from "./healthEngine";
++
++// Trusted fixed domain actions. This factory never exposes its db/query
++// arguments. Public methods accept no SQL, callback, db, parser or provenance.
++export function createHealthActions(db:any,query:any,scope:Scope,phase:Phase,active:()=>boolean) {
++  let pending=0,used=false,authorized=false,deliveryUntil=Infinity;
++  const check=()=>{if(!active())throw Error("Closed Health capability");};
++  const once=async<T>(allowed:Phase[],body:()=>Promise<T>)=>{
++    check();
++    if(used||pending||!allowed.includes(phase))throw Error("Health action not available");
++    used=true;pending++;
++    try{return await body();}finally{pending--;}
++  };
++  const authorize=async()=>{
++    if(!await protectHealth(db,query,scope.owner,scope.bike))return false;
++    if(!await resolveAccessibleMotorcycle(db,tables,scope.owner,scope.bike))return false;
++    const bike=(await db.execute(sql`select garage_access_type from motorcycles
++      where id=${scope.bike} and owner_id=${scope.owner} and deleted_at is null`)).rows[0];
++    if(!bike)throw Error("Authorized motorcycle disappeared");
++    if(bike.garage_access_type==="SUBSCRIPTION_ONLY") {
++      const subscriptions=(await db.execute(sql`select status,current_period_ends_at
++        from billing_subscriptions where user_id=${scope.owner}`)).rows;
++      deliveryUntil=Math.max(0,...subscriptions.filter((s:any)=>PLUS_STATUSES.has(s.status))
++        .map((s:any)=>new Date(s.current_period_ends_at).getTime()).filter(Number.isFinite));
++    }
++    authorized=true;
++    return true;
++  };
++  const collect=async()=>{
++    const style=(await query("show DateStyle")).rows[0]?.DateStyle;
++    establishProtectedCollection(db,scope,style);
++    const loader=await import("../routes/healthIntelligence");
++    const frame=await loader.loadHealthSourceFrame(db,scope.bike,scope.owner,new Date(scope.instant),scope.request as any);
++    if(!frame)throw Object.assign(Error("Health source disappeared"),{code:"HEALTH_INPUT_CHANGED"});
++    return admitLiveFrame(frame,scope.instant);
++  };
++  const checkDelivery=()=>{
++    check();
++    if(authorized&&Date.now()>=deliveryUntil)
++      throw new GarageLockedError();
++  };
++  return Object.freeze({
++    pending:()=>pending,
++    checkDelivery,
++    bootstrap:()=>once(["bootstrap"],async()=>{
++      if(scope.owner!==DEVELOPMENT_MOCK_USER_ID)throw Error("Invalid mock bootstrap principal");
++      await db.insert(tables.usersTable).values({id:scope.owner,email:"dev-local-tester@rahal.invalid",
++        displayName:"Developer Mock User"}).onConflictDoNothing({target:tables.usersTable.id});
++      await db.insert(tables.syncOwnerStateTable).values({ownerId:scope.owner,clearEpoch:0}).onConflictDoNothing();
++      await provisionDevelopmentMockCredits(db,tables,new Date());
++      return null;
++    }),
++    capture:()=>once(["capture"],async()=>{
++      if(!await authorize())return null;
++      await assertCanonicalStorage(query);
++      return collect();
++    }),
++    current:(computed:object)=>once(["current"],async()=>{
++      const initial=computedHealth(computed);
++      if(initial.owner!==scope.owner||initial.bike!==scope.bike||initial.instant!==scope.instant)
++        throw Error("Computed Health scope mismatch");
++      if(!await authorize())return null;
++      await assertCanonicalStorage(query);
++      const current=await collect();
++      assertCaptureCurrent(initial.capture,current,scope);
++      // No identity lookup occurs before complete byte AND separate context guards.
++      const capture=current;
++      const result=initial.result;
++      const key=`health-v9-option-b-1:${scope.bike}:${capture.epoch}:${capture.digest}`;
++      const lock=await query("select pg_try_advisory_xact_lock(hashtextextended($1,0)) as acquired",[key]);
++      if(lock.rows[0]?.acquired!==true)
++        throw Object.assign(Error("Health identity busy"),{code:"HEALTH_IDENTITY_BUSY"});
++      const lookup=async()=>(await db.execute(sql`select * from health_snapshots
++        where motorcycle_id=${scope.bike} and ownership_epoch=${capture.epoch}
++        and calculation_version='9.0.0' and identity_format='health-v9-option-b-1'
++        and input_fingerprint=${capture.digest} limit 1 for update nowait`)).rows[0];
++      let row=await lookup();
++      if(row&&new Date(row.calculated_at).getTime()!==scope.instant)
++        throw Object.assign(Error("Canonical bucket already has a different exact evaluation instant"),
++          {code:"HEALTH_EVALUATION_INSTANT_CONFLICT"});
++      if(!row) {
++        const inserted=(await db.execute(sql`insert into health_snapshots
++          (id,motorcycle_id,ownership_epoch,ownership_started_at,calculation_version,identity_format,
++           input_fingerprint,calculated_at,overall_score,overall_status,evidence_coverage,confidence,
++           warnings,positive_factors,negative_factors,missing_evidence,source_references)
++          values (${randomUUID()},${scope.bike},${capture.epoch},${capture.ownershipStartedAt},'9.0.0',
++            'health-v9-option-b-1',${capture.digest},${result.calculatedAt},${result.overallScore},
++            ${result.overallStatus},${result.evidenceCoverage},${result.confidence},
++            ${JSON.stringify(result.warnings.slice(0,20))},${JSON.stringify(result.positiveFactors.slice(0,10))},
++            ${JSON.stringify(result.negativeFactors.slice(0,10))},${JSON.stringify(result.missingEvidence.slice(0,20))},
++            ${JSON.stringify(["PHASE7_MAINTENANCE","PHASE8_HISTORY"])})
++          on conflict (motorcycle_id,ownership_epoch,calculation_version,identity_format,input_fingerprint)
++          where identity_format='health-v9-option-b-1' do nothing returning *`)).rows[0];
++        row=inserted??await lookup();
++        if(!row)throw Error("Missing canonical winner");
++        if(new Date(row.calculated_at).getTime()!==scope.instant)
++          throw Object.assign(Error("Canonical winner has a different evaluation instant"),
++            {code:"HEALTH_EVALUATION_INSTANT_CONFLICT"});
++        if(inserted)for(const category of result.categories)await db.execute(sql`
++          insert into health_category_results
++            (id,snapshot_id,category_id,score,status,confidence,evidence_coverage,positive_factors,
++             negative_factors,warnings,missing_evidence,evidence_count)
++          values (${randomUUID()},${row.id},${category.id},${category.score},${category.status},
++            ${category.confidence},${category.evidenceCoverage},
++            ${JSON.stringify(category.positiveFactors.slice(0,10))},${JSON.stringify(category.negativeFactors.slice(0,10))},
++            ${JSON.stringify(category.warnings.slice(0,20))},${JSON.stringify(category.missingEvidence.slice(0,20))},
++            ${category.evidenceCount})`);
++      }
++      const categories=(await db.execute(sql`select * from health_category_results
++        where snapshot_id=${row.id} order by category_id limit 11`)).rows;
++      const expected=[...HEALTH_CATEGORIES];
++      if(categories.length!==expected.length||new Set(categories.map((c:any)=>c.category_id)).size!==expected.length||
++        categories.some((c:any)=>!expected.includes(c.category_id)))
++        throw Object.assign(Error("Health categories incomplete"),{code:"HEALTH_CATEGORIES_INCOMPLETE"});
++      const loader=await import("../routes/healthIntelligence");
++      return loader.healthSnapshotDto(row,categories.map(loader.healthCategoryDto),
++        {...capture.context,severeUseConditions:[...capture.conditions]});
++    }),
++    history:()=>once(["history"],async()=>{
++      if(!await authorize())return null;
++      const epoch=(await db.execute(sql`select id from motorcycle_ownerships where motorcycle_id=${scope.bike}
++        and owner_id=${scope.owner} and status='CURRENT' limit 1`)).rows[0];
++      if(!epoch)return {motorcycleId:scope.bike,snapshots:[]};
++      const rows=(await db.execute(sql`select * from health_snapshots where motorcycle_id=${scope.bike}
++        and ownership_epoch=${epoch.id} order by calculated_at desc,id desc limit 100 for update nowait`)).rows;
++      const loader=await import("../routes/healthIntelligence");
++      const snapshots=[];
++      for(const row of rows) {
++        const categories=(await db.execute(sql`select * from health_category_results
++          where snapshot_id=${row.id} order by category_id limit 10 for share nowait`)).rows;
++        snapshots.push(loader.healthSnapshotDto(row,categories.map(loader.healthCategoryDto)));
++      }
++      return {motorcycleId:scope.bike,snapshots};
++    }),
++  });
++}
+\ No newline at end of file
+diff --git a/artifacts/api-server/src/lib/healthPhaseExecutor.test.ts b/artifacts/api-server/src/lib/healthPhaseExecutor.test.ts
+new file mode 100644
+index 0000000..d19f820
+--- /dev/null
++++ b/artifacts/api-server/src/lib/healthPhaseExecutor.test.ts
+@@ -0,0 +1,100 @@
++import { beforeEach,describe,expect,it,vi } from "vitest";
++
++describe("closed owned protocol fixtures; NOT native qualification",()=>{
++  let executor:any;
++  const scope={owner:"protocol-owner",bike:"protocol-bike",instant:0,request:{query:{}}};
++  beforeEach(async()=>{
++    vi.resetModules();
++    executor=await import("./healthPhaseExecutor");
++    executor.installQualifiedHealthPolicy({lockMs:5,statementMs:20,acquireMs:30,
++      deliveryMs:40,phaseMs:200,qualificationId:"PROTOCOL-ONLY",
++      decoder:"drizzle-orm@0.45.2/pg@8.22.0:raw-query-text"},(p:any)=>p.qualificationId==="PROTOCOL-ONLY");
++  });
++  function driver(failure?:string,state?:string,hang?:string,committedBeforeLoss=false) {
++    const operations:string[]=[],releases:boolean[]=[];
++    let committed=false,aborted=false;
++    const client={query:async(config:any)=>{
++      const text=config.text;operations.push(text);
++      const op=text.startsWith("select set_config")?"SETTINGS":text;
++      if(op===hang) return new Promise<any>(()=>{}); // Disposal does NOT resolve it.
++      if(op===failure) {
++        if(op==="COMMIT"&&committedBeforeLoss)committed=true;
++        aborted=Boolean(state);
++        throw Object.assign(Error("Independent protocol fault"),state?{code:state}:{});
++      }
++      if(aborted&&op!=="ROLLBACK")throw Object.assign(Error("aborted"),{code:"25P02"});
++      if(op==="ROLLBACK")aborted=false;
++      if(op==="COMMIT")committed=true;
++      return {command:op==="BEGIN"?"BEGIN":op==="COMMIT"?"COMMIT":op==="ROLLBACK"?"ROLLBACK":"SELECT",rows:[],fields:[]};
++    },release:(destroy:boolean)=>{releases.push(destroy);}};
++    return {pool:{connect:async()=>client} as any,operations,releases,committed:()=>committed};
++  }
++  it.each(["55P03","40P01","40001","57014"])("retains %s and acknowledged rollback",async(state)=>{
++    const d=driver("SETTINGS",state);
++    await expect(executor.ownedHealthPhase(d.pool,"current",scope,async()=>null))
++      .rejects.toMatchObject({sqlState:state,outcome:"ROLLED_BACK",operation:"SETTINGS"});
++    expect(d.operations.at(-1)).toBe("ROLLBACK");expect(d.releases).toEqual([false]);
++    expect(d.committed()).toBe(false);
++  });
++  it("public capability has no SQL/ORM/transaction surface",async()=>{
++    const d=driver();
++    await executor.ownedHealthPhase(d.pool,"current",scope,async(cap:any)=>{
++      expect(Object.keys(cap).sort()).toEqual(["bootstrap","capture","checkDelivery","current","history","pending"]);
++      for(const name of ["query","execute","transaction","$client","db"])expect(cap[name]).toBeUndefined();
++      const attacks=["/*x*/ COMMIT","SELECT 1; COMMIT","SET lock_timeout=0","SELECT set_config('statement_timeout','0',true)"];
++      await expect(cap.current(attacks[0])).rejects.toMatchObject({code:"HEALTH_ADMISSION_FAILED"});
++      for(const attack of attacks.slice(1))
++        await expect(cap.current(attack)).rejects.toThrow("Health action not available");
++      // No attacker-controlled string can reach the driver. Once-only action
++      // guard failures after the first attempt are expected, not SQL parsing.
++      expect(d.operations.some(s=>s.includes("/*x*/")||s.includes("SELECT 1;"))).toBe(false);
++    });
++    expect(d.operations.at(-1)).toBe("COMMIT");
++  });
++  it.each(["BEGIN","SETTINGS","COMMIT","ROLLBACK"])("bounds a never-settling %s",async(op)=>{
++    const d=driver(undefined,undefined,op);
++    const start=performance.now();
++    await expect(executor.ownedHealthPhase(d.pool,"current",scope,async()=>{
++      if(op==="ROLLBACK")throw Error("Deliberate body fault");return null;
++    })).rejects.toMatchObject({outcome:"UNKNOWN"});
++    expect(performance.now()-start).toBeLessThan(1000);
++    expect(d.releases).toEqual([true]);expect(d.operations).toHaveLength(op==="BEGIN"?1:op==="SETTINGS"?2:3);
++  });
++  it.each([false,true])("reports UNKNOWN when COMMIT acknowledgement is lost, committed=%s",async(committed)=>{
++    const d=driver("COMMIT",undefined,undefined,committed);
++    await expect(executor.ownedHealthPhase(d.pool,"current",scope,async()=>null))
++      .rejects.toMatchObject({outcome:"UNKNOWN",operation:"COMMIT"});
++    expect(d.committed()).toBe(committed);expect(d.releases).toEqual([true]);
++    expect(d.operations).not.toContain("ROLLBACK");
++  });
++  it("acquisition returns bounded NOT_STARTED and discards a late client",async()=>{
++    let deliver:any;const releases:boolean[]=[];
++    const pool={connect:()=>new Promise(resolve=>{deliver=resolve;})} as any;
++    await expect(executor.ownedHealthPhase(pool,"current",scope,async()=>null))
++      .rejects.toMatchObject({outcome:"NOT_STARTED",operation:"ACQUIRE"});
++    deliver({release:(destroy:boolean)=>releases.push(destroy)});
++    await new Promise(resolve=>setTimeout(resolve,0));
++    expect(releases).toEqual([true]);
++  });
++  it("discards acquisition resolved after the phase deadline before timer dispatch",async()=>{
++    const releases:boolean[]=[];
++    const clock=vi.spyOn(performance,"now").mockReturnValue(0);
++    try {
++      const pool={connect:async()=>{
++        clock.mockReturnValue(1000);
++        return {release:(destroy:boolean)=>releases.push(destroy)};
++      }} as any;
++      await expect(executor.ownedHealthPhase(pool,"current",scope,async()=>null))
++        .rejects.toMatchObject({outcome:"NOT_STARTED",operation:"ACQUIRE"});
++      expect(releases).toEqual([true]);
++    }finally{clock.mockRestore();}
++  });
++  it.each(["CONFIGURATION_UNRESOLVED","CONFIGURATION_UNAVAILABLE","INVALID_APPLICABILITY_CONTEXT",
++    "INVALID_SEVERE_USE_CONTEXT","UNSUPPORTED_SEVERE_USE_CONTEXT","GARAGE_MOTORCYCLE_LOCKED"])(
++    "preserves exact domain %s only after rollback acknowledgement",async(code)=>{
++      const d=driver(),error=Object.assign(Error("Independent domain failure"),{code});
++      await expect(executor.ownedHealthPhase(d.pool,"current",scope,async()=>{throw error;})).rejects.toBe(error);
++      expect((error as any).healthPhaseFailure.outcome).toBe("ROLLED_BACK");
++      expect(d.operations.at(-1)).toBe("ROLLBACK");
++    });
++});
+\ No newline at end of file
+diff --git a/artifacts/api-server/src/lib/healthPhaseExecutor.ts b/artifacts/api-server/src/lib/healthPhaseExecutor.ts
+new file mode 100644
+index 0000000..554efb8
+--- /dev/null
++++ b/artifacts/api-server/src/lib/healthPhaseExecutor.ts
+@@ -0,0 +1,258 @@
++import { drizzle } from "drizzle-orm/node-postgres";
++import { types } from "pg";
++import type { Pool, PoolClient } from "pg";
++import * as schema from "@workspace/db/schema";
++import { createHealthActions } from "./healthPhaseActions";
++
++export type Phase = "bootstrap" | "capture" | "current" | "history";
++export type Scope = Readonly<{ owner: string; bike: string; instant: number; request: { query: any } }>;
++export type Policy = Readonly<{
++  lockMs: number; statementMs: number; acquireMs: number; deliveryMs: number; phaseMs: number;
++  qualificationId: string;
++  decoder: "drizzle-orm@0.45.2/pg@8.22.0:raw-query-text";
++}>;
++export type Outcome = "NOT_STARTED" | "COMMITTED" | "ROLLED_BACK" | "UNKNOWN";
++export class HealthPhaseError extends Error {
++  readonly code="HEALTH_PHASE_FAILED";
++  constructor(readonly phase: Phase, readonly outcome: Outcome, readonly sqlState: string|undefined,
++    readonly operation: string, readonly abortedObserved: boolean, cause: unknown) {
++    super("Health phase failed",{cause});
++  }
++}
++type Receipt={text:string;values:any[];fields:any[];rows:any[];arrayMode:boolean};
++type Context={active:()=>boolean;scope:Scope;phase:Phase;receipts:Receipt[];
++  protected:boolean;style?:string;decoder:Policy["decoder"]};
++const contexts=new WeakMap<object,Context>();
++let installed:Policy|undefined;
++export function installQualifiedHealthPolicy(p:Policy, verifier:(p:Policy)=>boolean) {
++  if(installed) throw Error("Health policy already installed");
++  for(const n of [p.lockMs,p.statementMs,p.acquireMs,p.deliveryMs,p.phaseMs])
++    if(!Number.isSafeInteger(n)||n<=0) throw Error("Invalid Health budget");
++  if(p.lockMs>=p.statementMs||!p.qualificationId||
++    p.decoder!=="drizzle-orm@0.45.2/pg@8.22.0:raw-query-text"||!verifier(p)) throw Error("Unqualified Health policy");
++  installed=Object.freeze({...p});
++}
++export function healthPolicy() {
++  if(!installed) throw Object.assign(Error("Health policy is not qualified"),{code:"HEALTH_POLICY_UNQUALIFIED"});
++  return installed;
++}
++function sqlState(error:any):string|undefined {
++  const seen=new Set();
++  for(let e=error;e&&!seen.has(e);e=e.cause) {
++    seen.add(e); if(typeof e.code==="string"&&/^[0-9A-Z]{5}$/.test(e.code)) return e.code;
++  }
++}
++// Only the private actions factory receives this DB. The public phase capability
++// has domain methods, no execute/query/client/transaction or SQL-bearing argument.
++export function establishProtectedCollection(db:object, scope:Scope, style:string) {
++  const c=contexts.get(db);
++  if(!c?.active()||c.scope!==scope||!["capture","current"].includes(c.phase)||
++    !/^ISO, (MDY|DMY|YMD)$/.test(style)) throw Error("Invalid protected collection");
++  c.protected=true;c.style=style;
++}
++export function assertProtectedCollectionDb(db:object,owner:string,bike:string,instant:number) {
++  const c=contexts.get(db);
++  if(!c?.active()||!c.protected||!c.style||c.scope.owner!==owner||
++    c.scope.bike!==bike||c.scope.instant!==instant) throw Error("Health protected collection escaped");
++}
++const normalize=(s:string)=>s.replace(/\s+/g," ").trim().toLowerCase();
++export function protectedFrameReceipt(db:object,frame:any) {
++  const c=contexts.get(db);
++  if(!c) throw Error("Missing private collector");
++  assertProtectedCollectionDb(db,c.scope.owner,c.scope.bike,c.scope.instant);
++  const source=(prefix:string,table:string,fields:Record<string,number>,values:any[]=[])=>{
++    const matches=c.receipts.filter(r=>normalize(r.text).startsWith(prefix)&&normalize(r.text).includes(table));
++    if(matches.length!==1) throw Error("Missing/ambiguous real producer: "+prefix);
++    const r=matches[0];
++    if(r.arrayMode||values.some(v=>!r.values.includes(v))) throw Error("Unbound source producer");
++    for(const [key,oid] of Object.entries(fields)) {
++      if(!r.fields.some(f=>f.name===key&&f.dataTypeID===oid)) throw Error("Unknown producer descriptor: "+key);
++      if(oid===1184&&r.rows.some(row=>typeof row[key]!=="string")) throw Error("Timestamp decoder mismatch");
++    }
++    return r.rows;
++  };
++  const bikes=source("select id, configuration_id, manufacturer","from motorcycles",
++    {current_mileage:1700},[c.scope.bike,c.scope.owner]);
++  const ownerships=source("select id, started_at","from motorcycle_ownerships",
++    {started_at:1184},[c.scope.bike,c.scope.owner]);
++  source("select manufacturer, model, model_year","from motorcycle_configurations",{},[frame.bike.configuration_id]);
++  const facts=source("select f.id as fact_id,","from manufacturer_facts",{value_json:3802},
++    [frame.context.manufacturer,frame.context.model,frame.context.modelYear,frame.context.engineSize,
++      frame.context.variant,frame.context.market,frame.context.language]);
++  for(const fact of facts)if(fact.version_source_id!==fact.source_id||
++    (fact.source_chunk_id!==null&&fact.chunk_source_version_id!==fact.source_version_id))
++    throw Error("Source/version/chunk lineage mismatch");
++  source("select fc.id as conflict_id,","from manufacturer_fact_conflicts",{});
++  const history=source("select id, maintenance_rule_id,","from maintenance_records",
++    {completed_at:1184},[c.scope.bike]);
++  const services=source("select id, completed_mileage, completed_at, verification","from maintenance_records",
++    {completed_at:1184},[c.scope.bike]);
++  const events=source("select event_type","from motorcycle_history_events",{event_type:25},[c.scope.bike]);
++  if(bikes.length!==1||ownerships.length!==1||
++    JSON.stringify(bikes[0])!==JSON.stringify(frame.bike)||
++    JSON.stringify(ownerships[0])!==JSON.stringify(frame.ownership)||
++    events.map(r=>r.event_type).join("\0")!==frame.safeHistory.join("\0")||
++    facts.map(r=>r.fact_id).join("\0")!==frame.facts.map((r:any)=>r.id).join("\0"))
++    throw Error("Frame does not match scoped producer rows");
++  const aggregates=c.receipts.filter(r=>normalize(r.text).startsWith("with rules(rule_key) as"));
++  const hasRules=frame.facts.some((f:any)=>typeof f.valueJson?.ruleKey==="string"&&f.valueJson.ruleKey.length);
++  if(aggregates.length!==(hasRules?1:0)) throw Error("Incomplete aggregate producer");
++  for(const r of aggregates) {
++    if(!r.values.includes(c.scope.bike)||!r.fields.some(f=>f.name==="numeric_anchor"&&f.dataTypeID===3802)||
++      !r.fields.some(f=>f.name==="legacy_anchor"&&f.dataTypeID===3802)) throw Error("Unknown JSON anchor producer");
++  }
++  const completionValues=new Map([...history,...services].map(r=>[r.id,r.completed_at]));
++  for(const completion of frame.rawHistory) {
++    if(completionValues.get(completion.id)!==completion.completedAt) throw Error("Unbound completion value");
++  }
++  for(const completion of frame.calculationHistory) {
++    const descriptor=frame.completionOrigins.get(completion.id);
++    const row=aggregates.flatMap(r=>r.rows).find(r=>r.rule_key===completion.ruleKey);
++    if(!row||!descriptor) throw Error("Unbound aggregate completion");
++    const anchor=row.numeric_anchor??row.legacy_anchor;
++    const branch=row.numeric_anchor?"numeric-anchor":row.legacy_anchor?"legacy-anchor":"no-anchor";
++    if(descriptor.branch!==branch||descriptor.kind!==(anchor?"postgres-json-text":"synthetic-iso")||
++      completion.completedAt!==(anchor?anchor.completed_at:"1970-01-01T00:00:00.000Z"))
++      throw Error("Aggregate source-kind/value mismatch");
++  }
++  // Explicit original pointers must resolve to the collected source lineage.
++  // No missing/unknown pointer is silently promoted to verified evidence.
++  for(const completion of [...frame.rawHistory,...frame.calculationHistory]) {
++    const m=completion.calculationMetadata;
++    if(m?.sourceId!==undefined||m?.sourceVersionId!==undefined||m?.sourceChunkId!=null) {
++      if(!facts.some(f=>(m.sourceId===undefined||m.sourceId===f.source_id)&&
++        (m.sourceVersionId===undefined||m.sourceVersionId===f.source_version_id)&&
++        (m.sourceChunkId==null||m.sourceChunkId===f.source_chunk_id)))
++        throw Object.assign(Error("Original lineage is not admitted"),{code:"HEALTH_ADMISSION_FAILED"});
++    }
++    if(m?.historyAnchor!=null&&!frame.rawHistory.some((r:any)=>r.id===m.historyAnchor)&&
++      !frame.calculationHistory.some((r:any)=>r.id===m.historyAnchor))
++      throw Object.assign(Error("Original history anchor is not admitted"),{code:"HEALTH_ADMISSION_FAILED"});
++  }
++  return Object.freeze({scope:c.scope,phase:c.phase,decoder:c.decoder,style:c.style});
++}
++const domainCodes=new Set(["GARAGE_MOTORCYCLE_LOCKED","INVALID_APPLICABILITY_CONTEXT",
++  "INVALID_SEVERE_USE_CONTEXT","UNSUPPORTED_SEVERE_USE_CONTEXT","CONFIGURATION_UNRESOLVED","CONFIGURATION_UNAVAILABLE"]);
++export async function ownedHealthPhase<T>(
++  pool:Pool,phase:Phase,scope:Scope,
++  body:(cap:ReturnType<typeof createHealthActions>)=>Promise<T>,
++):Promise<T> {
++  const p=healthPolicy();
++  // Scope is detached before any await; no caller mutation can retarget actions.
++  const fixed=Object.freeze(structuredClone(scope));
++  let client:PoolClient|undefined,active=true,poisoned=false,released=false,inFlight=0;
++  let begun=false,commitSent=false,outcome:Outcome="NOT_STARTED",operation="ACQUIRE",aborted=false;
++  let failedOperation:string|undefined,disposalFailure:unknown;
++  const receipts:Receipt[]=[];
++  const end=performance.now()+p.phaseMs;
++  const dispose=(destroy:boolean)=>{
++    active=false;
++    if(client&&!released) {
++      released=true;
++      try {client.release(destroy);}
++      catch(error){disposalFailure=error;poisoned=true;}
++    }
++  };
++  // A timeout actively closes the capability and disposes its connection; it
++  // settles the owned wait even if a provider never settles its original promise.
++  // Server cancellation/disposal guarantees still require native qualification.
++  const bounded=<R>(work:()=>Promise<R>,ms:number,late?:(r:R)=>void):Promise<R>=>new Promise((resolve,reject)=>{
++    let settled=false;
++    const remaining=Math.min(ms,end-performance.now());
++    if(remaining<=0) {poisoned=true;dispose(true);reject(Error("Health deadline expired"));return;}
++    const timer=setTimeout(()=>{
++      if(settled)return;settled=true;poisoned=true;dispose(true);reject(Error("Health delivery deadline expired"));
++    },remaining);
++    Promise.resolve().then(()=>{
++      if(settled||poisoned||performance.now()>=end)throw Error("Health operation closed before dispatch");
++      return work();
++    }).then(value=>{
++      if(settled){
++        try {late?.(value);}
++        catch {console.error("Health late-client disposal failed; provider qualification required");}
++        return;
++      }
++      settled=true;clearTimeout(timer);
++      if(poisoned||performance.now()>=end) {
++        poisoned=true;dispose(true);
++        // Acquisition may resolve past the deadline before the timer callback
++        // runs. It has not assigned `client` yet, so dispose that value too.
++        try {late?.(value);}
++        catch {console.error("Health late-client disposal failed; provider qualification required");}
++        reject(Error("Late Health acknowledgement"));return;
++      }
++      resolve(value);
++    },error=>{if(!settled){settled=true;clearTimeout(timer);reject(error);}});
++  });
++  const run=async(statement:any,args?:any[])=>{
++    if(!active||poisoned) throw Error("Closed Health capability");
++    if(inFlight) {poisoned=true;dispose(true);throw Error("Concurrent/unawaited Health work");}
++    const config=typeof statement==="string"?{text:statement}:{...statement};
++    if(args)config.values=args;
++    // Raw 1184/1114 text and numeric text survive Drizzle's query-specific
++    // parser configuration. JSONB keeps the native JSON parser unchanged.
++    const originalTypes=config.types;
++    config.types={getTypeParser:(oid:number,format?:any)=>
++      [1184,1114,1700].includes(oid)?(value:string)=>value:
++        originalTypes?.getTypeParser?.(oid,format)??types.getTypeParser(oid,format)};
++    inFlight++;
++    try {
++      const r=await bounded(()=>client!.query(config),p.deliveryMs);
++      if(Array.isArray(r)) throw Error("Multi-result Health query");
++      receipts.push({text:config.text,values:structuredClone(config.values??[]),
++        fields:r.fields??[],rows:structuredClone(r.rows??[]),arrayMode:config.rowMode==="array"});
++      return r;
++    } catch(e) {if(sqlState(e)==="25P02")aborted=true;throw e;}
++    finally{inFlight--;}
++  };
++  let cap:ReturnType<typeof createHealthActions>|undefined;
++  try {
++    client=await bounded(()=>pool.connect(),p.acquireMs,c=>c.release(true));
++    operation="BEGIN";
++    // READ COMMITTED plus the complete protection set: metadata reads do not
++    // establish a stale repeatable-read snapshot before parent locking.
++    const begin=await run("BEGIN");
++    if(begin.command!=="BEGIN")throw Error("Unknown BEGIN acknowledgement");
++    begun=true;operation="SETTINGS";
++    await run("select set_config('lock_timeout',$1,true),set_config('statement_timeout',$2,true),"+
++      "set_config('idle_in_transaction_session_timeout',$3,true),"+
++      "set_config('TimeZone','UTC',true),set_config('DateStyle','ISO, MDY',true)",
++      [String(p.lockMs),String(p.statementMs),String(p.phaseMs)]);
++    const db=drizzle({query:run} as any,{schema});
++    contexts.set(db,{active:()=>active&&!poisoned,scope:fixed,phase,receipts,protected:false,decoder:p.decoder});
++    cap=createHealthActions(db,run,fixed,phase,()=>active&&!poisoned);
++    operation="BODY";
++    const value=await bounded(()=>body(cap!),p.phaseMs);
++    if(inFlight||cap.pending()||poisoned) {poisoned=true;throw Error("Unfinished Health work");}
++    operation="PRECOMMIT";cap.checkDelivery();
++    operation="COMMIT";commitSent=true;
++    const ack=await run("COMMIT");
++    if(ack.command==="ROLLBACK"){outcome="ROLLED_BACK";throw Error("Health commit refused");}
++    if(ack.command!=="COMMIT")throw Error("Unknown COMMIT acknowledgement");
++    outcome="COMMITTED";
++    // Prevent expiration during COMMIT delivery from releasing a historical DTO.
++    cap.checkDelivery();
++    return value;
++  } catch(error) {
++    failedOperation=operation;
++    if(outcome!=="ROLLED_BACK"&&outcome!=="COMMITTED") {
++      if(!client)outcome="NOT_STARTED";
++      else if(commitSent||poisoned||inFlight)outcome="UNKNOWN";
++      else if(begun) {
++        operation="ROLLBACK";
++        try {const ack=await run("ROLLBACK");outcome=ack.command==="ROLLBACK"?"ROLLED_BACK":"UNKNOWN";}
++        catch{outcome="UNKNOWN";}
++      } else outcome="UNKNOWN";
++    }
++    const failure=new HealthPhaseError(phase,outcome,sqlState(error),failedOperation,aborted,error);
++    if((outcome==="ROLLED_BACK"||(outcome==="COMMITTED"&&(error as any)?.code==="GARAGE_MOTORCYCLE_LOCKED"))&&
++      error instanceof Error&&domainCodes.has((error as any).code)) {
++      Object.defineProperty(error,"healthPhaseFailure",{value:failure,enumerable:false});throw error;
++    }
++    throw failure;
++  } finally {
++    dispose(poisoned||outcome==="UNKNOWN");
++    if(disposalFailure)throw new HealthPhaseError(phase,outcome,sqlState(disposalFailure),
++      "DISPOSE",aborted,disposalFailure);
++  }
++}
+\ No newline at end of file
+diff --git a/artifacts/api-server/src/lib/healthProtection.ts b/artifacts/api-server/src/lib/healthProtection.ts
+new file mode 100644
+index 0000000..4cea8a6
+--- /dev/null
++++ b/artifacts/api-server/src/lib/healthProtection.ts
+@@ -0,0 +1,107 @@
++import { sql } from "drizzle-orm";
++
++const same=(a:any,b:any)=>JSON.stringify(a)===JSON.stringify(b);
++export async function protectHealth(db:any,query:any,owner:string,bike:string):Promise<boolean> {
++  // Ownership is established before *any* target child-row locking.
++  const root=(await db.execute(sql`select id from motorcycles where id=${bike}
++    and owner_id=${owner} and deleted_at is null for update nowait`)).rows[0];
++  if(!root)return false;
++  await query(`LOCK TABLE public.motorcycle_configurations,public.motorcycle_sources,
++    public.manufacturer_source_versions,public.manufacturer_extracted_chunks,
++    public.manufacturer_facts,public.manufacturer_fact_conflicts IN SHARE MODE NOWAIT`);
++  await query(`LOCK TABLE public.rahal_users,public.sync_owner_state,public.motorcycles,
++    public.motorcycle_ownerships,public.maintenance_records,public.motorcycle_history_events,
++    public.billing_subscriptions,public.billing_entitlements,public.health_snapshots,
++    public.health_category_results IN ROW EXCLUSIVE MODE NOWAIT`);
++  const fks=(await query(`select child.relname as child,parent.relname as parent,
++    cn.nspname as child_schema,pn.nspname as parent_schema,c.convalidated,c.condeferrable,c.condeferred,
++    array(select a.attname from unnest(c.conkey) WITH ORDINALITY k(attnum,position)
++      join pg_attribute a on a.attrelid=c.conrelid and a.attnum=k.attnum order by k.position) as child_keys,
++    array(select a.attname from unnest(c.confkey) WITH ORDINALITY k(attnum,position)
++      join pg_attribute a on a.attrelid=c.confrelid and a.attnum=k.attnum order by k.position) as parent_keys,
++    (select count(*) from pg_trigger t where t.tgconstraint=c.oid) as trigger_count,
++    (select bool_and(t.tgenabled='O') from pg_trigger t where t.tgconstraint=c.oid) as enabled
++    from pg_constraint c join pg_class child on child.oid=c.conrelid
++    join pg_class parent on parent.oid=c.confrelid
++    join pg_namespace cn on cn.oid=child.relnamespace join pg_namespace pn on pn.oid=parent.relnamespace
++    where c.contype='f' and cn.nspname='public' and child.relname in
++    ('motorcycles','maintenance_records','motorcycle_ownerships','motorcycle_history_events',
++     'billing_subscriptions','billing_entitlements','health_snapshots','health_category_results')`)).rows;
++  const required=[
++    ["motorcycles",["owner_id"],"rahal_users",["id"]],
++    ...["maintenance_records","motorcycle_ownerships","motorcycle_history_events","health_snapshots"]
++      .map(child=>[child,["motorcycle_id"],"motorcycles",["id"]]),
++    ...["billing_subscriptions","billing_entitlements"].map(child=>[child,["user_id"],"rahal_users",["id"]]),
++    ["motorcycle_history_events",["correction_of","motorcycle_id"],"motorcycle_history_events",["id","motorcycle_id"]],
++    ["health_category_results",["snapshot_id"],"health_snapshots",["id"]],
++  ];
++  for(const [child,keys,parent,parentKeys] of required)if(!fks.some((r:any)=>
++    r.child===child&&r.parent===parent&&r.child_schema==="public"&&r.parent_schema==="public"&&
++    same(r.child_keys,keys)&&same(r.parent_keys,parentKeys)&&r.convalidated&&!r.condeferrable&&
++    !r.condeferred&&r.enabled&&Number(r.trigger_count)===4))throw Error("Health FK protection unavailable");
++  await db.execute(sql`select id from rahal_users where id=${owner} for update nowait`);
++  await db.execute(sql`insert into sync_owner_state(owner_id,clear_epoch) values(${owner},0) on conflict do nothing`);
++  await db.execute(sql`select owner_id from sync_owner_state where owner_id=${owner} for update nowait`);
++  await db.execute(sql`select id from motorcycles where owner_id=${owner} order by id for update nowait`);
++  await db.execute(sql`select id from motorcycle_ownerships where motorcycle_id=${bike} order by id for update nowait`);
++  await db.execute(sql`select id from maintenance_records where motorcycle_id=${bike} order by id for update nowait`);
++  await db.execute(sql`select id from motorcycle_history_events where motorcycle_id=${bike} order by id for update nowait`);
++  await db.execute(sql`select id from billing_subscriptions where user_id=${owner} order by id for update nowait`);
++  await db.execute(sql`select id from billing_entitlements where user_id=${owner} order by id for update nowait`);
++  return true;
++}
++const compact=(s:string)=>s.replace(/\s+/g," ").trim();
++const expectedFunction=compact(`BEGIN
++  IF current_setting('rahal.allow_health_snapshot_purge', true) = 'on' THEN
++    RETURN OLD;
++  END IF;
++  RAISE EXCEPTION 'health snapshots are immutable';
++END;`);
++export async function assertCanonicalStorage(query:any) {
++  const column=(await query(`select a.attnotnull,a.atttypid,
++    pg_get_expr(d.adbin,d.adrelid) as default_value from pg_attribute a
++    left join pg_attrdef d on d.adrelid=a.attrelid and d.adnum=a.attnum
++    where a.attrelid='public.health_snapshots'::regclass and a.attname='identity_format'
++      and not a.attisdropped`)).rows;
++  if(column.length!==1||!column[0].attnotnull||Number(column[0].atttypid)!==25||
++    column[0].default_value!==null)throw Error("Health storage not cut over");
++  const indexes=(await query(`select ic.relname,i.indisunique,i.indisvalid,i.indisready,
++    am.amname,i.indexprs is null as simple,i.indnkeyatts,i.indnatts,
++    array(select a.attname from unnest(i.indkey) WITH ORDINALITY k(attnum,position)
++      join pg_attribute a on a.attrelid=i.indrelid and a.attnum=k.attnum order by k.position) as keys,
++    pg_get_expr(i.indpred,i.indrelid) as predicate from pg_index i
++    join pg_class ic on ic.oid=i.indexrelid join pg_am am on am.oid=ic.relam
++    where i.indrelid='public.health_snapshots'::regclass`)).rows;
++  const has=(name:string,keys:string[],predicate:string)=>indexes.some((r:any)=>
++    r.relname===name&&r.indisunique&&r.indisvalid&&r.indisready&&r.amname==="btree"&&r.simple&&
++    Number(r.indnkeyatts)===keys.length&&Number(r.indnatts)===keys.length&&same(r.keys,keys)&&r.predicate===predicate);
++  if(!has("health_snapshots_legacy_input_unique",["motorcycle_id","calculation_version","input_fingerprint"],
++    "(identity_format = 'LEGACY'::text)")||
++    !has("health_snapshots_canonical_input_unique",["motorcycle_id","ownership_epoch","calculation_version","identity_format","input_fingerprint"],
++      "(identity_format = 'health-v9-option-b-1'::text)")||
++    indexes.some((r:any)=>r.indisunique&&!["health_snapshots_pkey",
++      "health_snapshots_legacy_input_unique","health_snapshots_canonical_input_unique"].includes(r.relname)))
++    throw Error("Health indexes unavailable");
++  const checks=(await query(`select conname,convalidated,pg_get_constraintdef(oid,false) as definition
++    from pg_constraint where conrelid='public.health_snapshots'::regclass and contype='c'`)).rows;
++  const expected=[
++    ["health_snapshots_identity_format_check","CHECK ((identity_format = ANY (ARRAY['LEGACY'::text, 'health-v9-option-b-1'::text])))"],
++    ["health_snapshots_canonical_identity_check","CHECK (((identity_format <> 'health-v9-option-b-1'::text) OR ((calculation_version = '9.0.0'::text) AND (input_fingerprint ~ '^[0-9a-f]{64}$'::text))))"],
++  ];
++  for(const [name,definition] of expected)if(!checks.some((r:any)=>
++    r.conname===name&&r.convalidated&&r.definition===definition))throw Error("Health format constraint mismatch");
++  const triggers=(await query(`select c.relname,t.tgname,t.tgtype,t.tgenabled,t.tgnargs,
++    cardinality(t.tgattr::smallint[]) as restricted_columns,t.tgqual is null as unconditional,
++    n.nspname,p.proname,p.prosrc,p.prosecdef,p.proconfig,p.prorettype,p.pronargs,l.lanname
++    from pg_trigger t join pg_class c on c.oid=t.tgrelid
++    join pg_proc p on p.oid=t.tgfoid join pg_namespace n on n.oid=p.pronamespace
++    join pg_language l on l.oid=p.prolang
++    where t.tgrelid in ('public.health_snapshots'::regclass,'public.health_category_results'::regclass)
++      and not t.tgisinternal`)).rows;
++  for(const table of ["health_snapshots","health_category_results"])if(!triggers.some((r:any)=>
++    r.relname===table&&r.tgname===`${table}_immutable`&&Number(r.tgtype)===27&&r.tgenabled==="O"&&
++    Number(r.tgnargs)===0&&Number(r.restricted_columns)===0&&r.unconditional&&r.nspname==="public"&&
++    r.proname==="reject_health_snapshot_mutation"&&r.lanname==="plpgsql"&&!r.prosecdef&&r.proconfig===null&&
++    Number(r.prorettype)===2279&&Number(r.pronargs)===0&&compact(r.prosrc)===expectedFunction))
++    throw Error("Health UPDATE/DELETE immutability mismatch");
++}
+\ No newline at end of file
+diff --git a/artifacts/api-server/src/lib/healthRuntime.integration.test.ts b/artifacts/api-server/src/lib/healthRuntime.integration.test.ts
+new file mode 100644
+index 0000000..e5674ed
+--- /dev/null
++++ b/artifacts/api-server/src/lib/healthRuntime.integration.test.ts
+@@ -0,0 +1,402 @@
++import { beforeEach,afterEach,describe,expect,it,vi } from "vitest";
++import { randomUUID,createHash } from "node:crypto";
++import { readFile } from "node:fs/promises";
++import { createServer } from "node:http";
++import { catalogMotorcycle,createPhase1Database } from "../test/phase1Harness";
++
++// Every test has a separately created native DB, module instance and principal.
++// Nothing here was run during preparation; these are not qualification receipts.
++describe.sequential("corrected native Health contract",()=>{
++  let fixture:any,pool:any,server:any,base:string,executor:any,runtime:any,admission:any;
++  let owner:string,other:string;
++  const instant=Date.parse("2026-10-06T00:00:00.000Z");
++  const query=async(text:string,values?:any[])=>(await pool.query(text,values)).rows;
++  const call=async(method:string,path:string,body?:any,actor=owner)=>{
++    const r=await fetch(`${base}/api${path}`,{method,headers:{...fixture.auth(actor),"content-type":"application/json"},
++      body:body===undefined?undefined:JSON.stringify(body)});
++    return {status:r.status,body:method==="HEAD"?undefined:await r.json(),headers:r.headers};
++  };
++  const bike=async(overrides:any={})=>{
++    const r=await call("POST","/motorcycles",catalogMotorcycle(overrides));
++    expect(r.status).toBe(201);return r.body.id;
++  };
++  const plus=async()=>query(`insert into billing_subscriptions
++    (id,user_id,provider,provider_subscription_id,product_id,status,current_period_ends_at,provider_event_time)
++    values($1,$2,'TEST',$1,'PLUS','ACTIVE','2099-01-01',now())`,[randomUUID(),owner]);
++  const subscriptionBike=async()=>{
++    await plus();await bike();const id=await bike();
++    expect((await query("select garage_access_type from motorcycles where id=$1",[id]))[0].garage_access_type)
++      .toBe("SUBSCRIPTION_ONLY");return id;
++  };
++  const service=async(id:string,key?:string,eventKey?:string)=>{
++    const record=randomUUID();
++    await query(`insert into maintenance_records(id,motorcycle_id,type,title,completed_mileage,
++      completed_at,verification,maintenance_rule_key,maintenance_event_key)
++      values($1,$2,'service','Native service',0,'2025-12-01 00:00:00.123456+00',
++      'owner_recorded',$3,$4)`,[record,id,key??null,eventKey??null]);
++    return record;
++  };
++  const rule=async(key:string)=>{
++    const source=randomUUID(),version=randomUUID(),chunk=randomUUID(),fact=randomUUID();
++    const checksum=createHash("sha256").update(source).digest("hex");
++    await query(`insert into motorcycle_sources(id,source_type,title,manufacturer,model,model_year,engine_size,
++      variant,market,language,provenance_type,content_checksum,checksum_algorithm,status,verification_state,url)
++      values($1,'OWNER_MANUAL','Test-only seeded fact','Honda','CB500',2020,'500 cc','UNKNOWN','UNKNOWN','UNKNOWN',
++        'URL_RETRIEVED',$2,'SHA256','ACTIVE','OFFICIAL_SOURCE','https://review.invalid')`,[source,checksum]);
++    await query(`insert into manufacturer_source_versions(id,source_id,version_number,content_checksum,
++      checksum_algorithm,status,verification_state) values($1,$2,1,$3,'SHA256','ACTIVE','OFFICIAL_SOURCE')`,
++      [version,source,checksum]);
++    await query(`insert into manufacturer_extracted_chunks(id,source_version_id,chunk_index,text,heading,verification_state)
++      values($1,$2,0,'Seeded test text','Maintenance','OFFICIAL_SOURCE')`,[chunk,version]);
++    const applicability={manufacturer:"Honda",model:"CB500",modelYear:2020,engineSize:"500 cc",
++      variant:"UNKNOWN",market:"UNKNOWN",language:"UNKNOWN"};
++    await query(`insert into manufacturer_facts(id,source_id,source_version_id,source_chunk_id,fact_type,
++      applicability,value_json,verification_state,evidence_layer,evidence_level)
++      values($1,$2,$3,$4,'maintenance_rule',$5,$6,'OFFICIAL_SOURCE','GENERAL','GENERAL')`,
++      [fact,source,version,chunk,JSON.stringify(applicability),JSON.stringify({schemaVersion:1,kind:"maintenance_rule",
++        ruleKey:key,item:{key,label:"Oil"},action:"inspect",interval:{mileageKm:1000,semantics:"mileage"}})]);
++  };
++  const capture=(id:string)=>runtime.captureOwnedHealth(pool,runtime.healthScope(owner,id,{},instant));
++  const counts=async(id:string)=>({
++    roots:(await query("select count(*)::int as n from health_snapshots where motorcycle_id=$1",[id]))[0].n,
++    categories:(await query(`select count(*)::int as n from health_category_results c
++      join health_snapshots s on s.id=c.snapshot_id where s.motorcycle_id=$1`,[id]))[0].n,
++  });
++  const afterCapture=(writer:()=>Promise<void>)=>{
++    let reached=false;
++    const wrapped={connect:async()=>{
++      const c=await pool.connect();
++      return new Proxy(c,{get(target,key){
++        if(key!=="query")return typeof target[key]==="function"?target[key].bind(target):target[key];
++        return async(config:any)=>{
++          const result=await target.query(config);
++          if(!reached&&config.text==="COMMIT"){reached=true;await writer();}
++          return result;
++        };
++      }});
++    }};
++    return {pool:wrapped,reached:()=>reached};
++  };
++  beforeEach(async()=>{
++    vi.resetModules();
++    fixture=await createPhase1Database({enforceBillingCapacity:true});
++    pool=(await import("@workspace/db")).pool;
++    // Explicit disposable-only transaction. No activation through the journal.
++    const migrationClient=await pool.connect();
++    await migrationClient.query("BEGIN");
++    try {
++      await migrationClient.query("SET LOCAL lock_timeout='1s'");
++      await migrationClient.query("SET LOCAL statement_timeout='10s'");
++      for(const name of ["0064_health_identity_format_additive.sql","0065_health_identity_format_cutover.sql"])
++        await migrationClient.query(await readFile(new URL(`../../../../lib/db/migrations/${name}`,import.meta.url),"utf8"));
++      await migrationClient.query("COMMIT");
++    }catch(e){await migrationClient.query("ROLLBACK");throw e;}
++    finally{migrationClient.release();}
++    executor=await import("./healthPhaseExecutor");
++    runtime=await import("./healthRuntime");
++    admission=await import("./healthLiveAdmission");
++    executor.installQualifiedHealthPolicy({lockMs:50,statementMs:500,acquireMs:1000,deliveryMs:2000,
++      phaseMs:5000,qualificationId:"DISPOSABLE-ONLY",decoder:"drizzle-orm@0.45.2/pg@8.22.0:raw-query-text"},
++      (p:any)=>process.env.NODE_ENV==="test"&&p.qualificationId==="DISPOSABLE-ONLY");
++    server=createServer((await import("../app")).default).listen(0);
++    await new Promise<void>(resolve=>server.once("listening",resolve));
++    base=`http://127.0.0.1:${server.address().port}`;
++    owner=`native-a-${randomUUID()}`;other=`native-b-${randomUUID()}`;
++    for(const actor of [owner,other])expect((await call("POST","/account/bootstrap",
++      {email:`${actor}@review.invalid`},actor)).status).toBe(200);
++    await query("update motorcycle_configurations set engine_size='500 cc' where id='test-catalog-honda-cb500-2020'");
++    vi.spyOn(Date,"now").mockReturnValue(instant);
++  },120000);
++  afterEach(async()=>{
++    vi.restoreAllMocks();
++    if(server)await new Promise<void>(resolve=>server.close(()=>resolve()));
++    await fixture?.destroy();
++    fixture=pool=server=undefined;
++  });
++  it("pristine result uses independent category/status/score oracle and exact-instant reuse",async()=>{
++    const id=await bike();
++    const value=await runtime.calculateOwnedHealth(pool,id,owner,{});
++    expect(value.overallScore).toBeNull();expect(value.overallStatus).toBe("INSUFFICIENT_EVIDENCE");
++    expect(value.categories.map((c:any)=>c.id).sort()).toEqual(["maintenance","engine_drivetrain","brakes","tires",
++      "chain_final_drive","fluids","electrical_battery","suspension","service_history","evidence_coverage"].sort());
++    expect(value.categories.every((c:any)=>c.score===null&&c.status==="INSUFFICIENT_EVIDENCE")).toBe(true);
++    expect(await runtime.calculateOwnedHealth(pool,id,owner,{})).toEqual(value);
++    expect(await counts(id)).toEqual({roots:1,categories:10});
++  });
++  it.each(["numeric-anchor","legacy-anchor","no-anchor"])("real %s retains exact producer text",async(branch)=>{
++    const key=`rule-${randomUUID()}`;await rule(key);
++    const id=await bike({configurationId:"test-catalog-honda-cb500-2020",manufacturer:"Honda",
++      model:"CB500",modelYear:2020,engineSize:"500 cc"});
++    await service(id,key,branch==="numeric-anchor"?`${key}:occurrence:1`:
++      branch==="legacy-anchor"?`${key}:legacy`:`${key}:occurrence:malformed`);
++    const c=await capture(id),wire=c.copyBytes().toString();
++    expect(wire).toContain(`"branch":"${branch}"`);
++    expect(wire).toContain(branch==="no-anchor"?'"kind":"synthetic-iso"':'"kind":"postgres-json-text"');
++    expect(wire).toContain('"kind":"postgres-query-text"');
++    expect(wire).toContain(branch==="no-anchor"?"1970-01-01T00:00:00.000Z":"2025-12-01T00:00:00.123456+00:00");
++    expect(c.numericalInput().evidence.some((e:any)=>e.recordedAt==="2025-12-01 00:00:00.123456+00")).toBe(true);
++  });
++  it("mixed producers preserve independent branch and source-kind pairs",async()=>{
++    const keys=[randomUUID(),randomUUID(),randomUUID()];for(const key of keys)await rule(key);
++    const id=await bike({configurationId:"test-catalog-honda-cb500-2020",manufacturer:"Honda",
++      model:"CB500",modelYear:2020,engineSize:"500 cc"});
++    await service(id,keys[0],`${keys[0]}:occurrence:1`);
++    await service(id,keys[1],`${keys[1]}:legacy`);
++    await service(id,keys[2],`${keys[2]}:occurrence:malformed`);
++    const c=await capture(id),wire=c.copyBytes().toString();
++    for(const s of ["numeric-anchor","legacy-anchor","no-anchor","postgres-query-text","postgres-json-text","synthetic-iso"])
++      expect(wire).toContain(`"${s}"`);
++    expect(c.numericalInput().evidence.every((e:any)=>typeof e.recordedAt==="string"||e.recordedAt===undefined)).toBe(true);
++  });
++  it("forged registration, capture and computed handles never become certificates",async()=>{
++    expect(()=>admission.registerLiveFrame({},{})).toThrow("Missing private collector");
++    expect(()=>admission.admitLiveFrame({},instant)).toThrow("Health source not admitted");
++    expect(()=>admission.calculateDetachedHealth({numericalInput:()=>({})})).toThrow("Health source not admitted");
++  });
++  it("saved context changes with no facts are rejected before lookup",async()=>{
++    const id=await bike(),barrier=afterCapture(async()=>{
++      await query("update motorcycles set configuration_id='test-catalog-honda-cb-2024' where id=$1",[id]);
++    });
++    await expect(runtime.calculateOwnedHealth(barrier.pool,id,owner,{}))
++      .rejects.toMatchObject({outcome:"ROLLED_BACK",cause:{code:"HEALTH_INPUT_CHANGED"}});
++    expect(barrier.reached()).toBe(true);expect(await counts(id)).toEqual({roots:0,categories:0});
++  });
++  it.each(["mileage","maintenance","evidence","history","tombstone","A→B","A→B→A"])(
++    "intended %s barrier executes and produces exact freshness rejection",async(kind)=>{
++      const id=await bike(),record=await service(id);
++      const event=randomUUID();
++      await query(`insert into motorcycle_history_events(id,motorcycle_id,event_type,title,description,
++        created_by,operation_id,operation_hash) values($1,$2,'DAMAGE','Seed','Seed',$3,$1,'fixture')`,[event,id,owner]);
++      const barrier=afterCapture(async()=>{
++        if(kind==="mileage")await query("update motorcycles set current_mileage=100 where id=$1",[id]);
++        if(kind==="maintenance")await service(id);
++        if(kind==="evidence")await query("update maintenance_records set verification='workshop_verified' where id=$1",[record]);
++        if(kind==="history")await query(`insert into motorcycle_history_events(id,motorcycle_id,event_type,title,
++          description,created_by,operation_id,operation_hash) values($1,$2,'INCIDENT','Seed','Seed',$3,$1,'fixture')`,
++          [randomUUID(),id,owner]);
++        if(kind==="tombstone")await query(`update motorcycle_history_events set tombstone=true,
++          correction_reason='Native test correction' where id=$1`,[event]);
++        if(kind==="A→B"||kind==="A→B→A") {
++          await query("update motorcycle_ownerships set status='ENDED',ended_at=now() where motorcycle_id=$1 and status='CURRENT'",[id]);
++          await query("update motorcycles set owner_id=$2 where id=$1",[id,other]);
++          await query(`insert into motorcycle_ownerships(id,motorcycle_id,owner_id,started_at,status)
++            values($1,$2,$3,now(),'CURRENT')`,[randomUUID(),id,other]);
++          if(kind==="A→B→A") {
++            await query("update motorcycle_ownerships set status='ENDED',ended_at=now() where motorcycle_id=$1 and status='CURRENT'",[id]);
++            await query("update motorcycles set owner_id=$2 where id=$1",[id,owner]);
++            await query(`insert into motorcycle_ownerships(id,motorcycle_id,owner_id,started_at,status)
++              values($1,$2,$3,now(),'CURRENT')`,[randomUUID(),id,owner]);
++          }
++        }
++      });
++      if(kind==="A→B")expect(await runtime.calculateOwnedHealth(barrier.pool,id,owner,{})).toBeNull();
++      else await expect(runtime.calculateOwnedHealth(barrier.pool,id,owner,{}))
++        .rejects.toMatchObject({outcome:"ROLLED_BACK",cause:{code:"HEALTH_INPUT_CHANGED"}});
++      expect(barrier.reached()).toBe(true);expect(await counts(id)).toEqual({roots:0,categories:0});
++    });
++  it("real classification assignment rolls back on unsupported native timestamp admission",async()=>{
++    const id=await bike();
++    await query("update motorcycles set garage_access_type=null where id=$1",[id]);
++    await service(id);
++    await query("update maintenance_records set completed_at='0001-01-01 BC'::timestamptz where motorcycle_id=$1",[id]);
++    let classified=false;
++    const wrapped={connect:async()=>{
++      const c=await pool.connect();
++      return new Proxy(c,{get(target,key){
++        if(key!=="query")return typeof target[key]==="function"?target[key].bind(target):target[key];
++        return async(config:any)=>{
++          const result=await target.query(config);
++          if(/update[\s\S]*motorcycles[\s\S]*garage_access_type/i.test(config.text)) {
++            expect(result.rowCount).toBe(1);classified=true;
++          }
++          return result;
++        };
++      }});
++    }};
++    await expect(runtime.calculateOwnedHealth(wrapped,id,owner,{}))
++      .rejects.toMatchObject({outcome:"ROLLED_BACK",cause:{code:"HEALTH_ADMISSION_FAILED"}});
++    expect(classified).toBe(true);
++    expect((await query("select garage_access_type from motorcycles where id=$1",[id]))[0].garage_access_type).toBeNull();
++    expect(await counts(id)).toEqual({roots:0,categories:0});
++  });
++  it("third category violates a real native check; first two and snapshot roll back",async()=>{
++    const id=await bike();let attempted=0;
++    const wrapped={connect:async()=>{
++      const c=await pool.connect();
++      return new Proxy(c,{get(target,key){
++        if(key!=="query")return typeof target[key]==="function"?target[key].bind(target):target[key];
++        return async(config:any)=>{
++          if(/insert into health_category_results/i.test(config.text)&&++attempted===3) {
++            const values=[...config.values];values[3]=101;
++            return target.query({...config,values});
++          }
++          return target.query(config);
++        };
++      }});
++    }};
++    await expect(runtime.calculateOwnedHealth(wrapped,id,owner,{}))
++      .rejects.toMatchObject({sqlState:"23514",outcome:"ROLLED_BACK"});
++    expect(attempted).toBe(3);expect(await counts(id)).toEqual({roots:0,categories:0});
++  });
++  it("subscription-only history denies explicit downgrade without relying on population order",async()=>{
++    const id=await subscriptionBike();await runtime.calculateOwnedHealth(pool,id,owner,{});
++    expect((await runtime.readOwnedHealthHistory(pool,id,owner)).snapshots).toHaveLength(1);
++    expect(await runtime.readOwnedHealthHistory(pool,id,other)).toBeNull();
++    await query("update billing_subscriptions set status='REVOKED' where user_id=$1",[owner]);
++    await expect(runtime.readOwnedHealthHistory(pool,id,owner)).rejects.toMatchObject({code:"GARAGE_MOTORCYCLE_LOCKED"});
++  });
++  it("different exact instant in the same bucket never silently returns the old numerical result",async()=>{
++    const id=await bike();await runtime.calculateOwnedHealth(pool,id,owner,{});
++    vi.spyOn(Date,"now").mockReturnValue(instant+1);
++    await expect(runtime.calculateOwnedHealth(pool,id,owner,{}))
++      .rejects.toMatchObject({outcome:"ROLLED_BACK",cause:{code:"HEALTH_EVALUATION_INSTANT_CONFLICT"}});
++    expect(await counts(id)).toEqual({roots:1,categories:10});
++  });
++  it.each([["GET",""],["HEAD",""],["GET","/categories"],["GET","/explanation"],
++    ["POST","/recalculate"],["GET","/history"],["GET","/HISTORY"]])(
++    "%s %s follows Health routing without a new quota",async(method,suffix)=>{
++      const id=await bike(),r=await call(method,`/motorcycles/${id}/health${suffix}`,method==="POST"?{}:undefined);
++      expect(r.status).toBe(200);expect(r.headers.has("RateLimit-Limit")).toBe(false);
++      expect((await query("select count(*)::int as n from api_rate_limit_windows where key like 'v1:motorcycles:%'"))[0].n).toBe(0);
++    });
++  it.each(["ordinary writer","REINDEX","implicit index","uniqueness","FK"])(
++    "native %s produces bounded controlled failure, not a product PASS",async(kind)=>{
++      const id=await bike(),actor=await pool.connect();
++      try {
++        await actor.query("BEGIN");
++        if(kind==="ordinary writer")await actor.query("update motorcycles set current_mileage=1 where id=$1",[id]);
++        if(kind==="FK")await actor.query("select id from rahal_users where id=$1 for update",[owner]);
++        if(kind==="uniqueness")await actor.query(`insert into rahal_users(id,email)
++          values('dev_local_tester','dev-local-tester@rahal.invalid')`);
++        if(kind==="REINDEX"||kind==="implicit index") {
++          const name="health_snapshots_canonical_input_unique";
++          if(kind==="REINDEX")await actor.query(`REINDEX INDEX "${name}"`);
++          else {
++            await actor.query(`ALTER INDEX "${name}" RENAME TO "${name}_held"`);
++            expect((await actor.query(`select count(*)::int as n from pg_locks where pid=pg_backend_pid()
++              and mode='AccessExclusiveLock' and granted
++              and relation='public.health_snapshots_canonical_input_unique_held'::regclass`)).rows[0].n).toBe(1);
++          }
++        }
++        const start=performance.now();
++        const operation=kind==="uniqueness"
++          ? executor.ownedHealthPhase(pool,"bootstrap",runtime.healthScope("dev_local_tester","bootstrap",{}), (cap:any)=>cap.bootstrap())
++          : runtime.calculateOwnedHealth(pool,id,owner,{});
++        await expect(operation).rejects.toMatchObject({sqlState:"55P03",outcome:"ROLLED_BACK"});
++        expect(performance.now()-start).toBeLessThan(2000);
++        expect((await actor.query("select 1 as alive")).rows[0].alive).toBe(1);
++      } finally {await actor.query("ROLLBACK");actor.release();}
++      // A planner can wait on the actor's index even for COUNT(*). Observe
++      // final state only after releasing the intentional maintenance conflict.
++      expect(await counts(id)).toEqual({roots:0,categories:0});
++    });
++  it("same owned client runs all phase SQL; caller cannot request another checkout",async()=>{
++    const id=await bike();let connections=0;
++    const wrapped={connect:async()=>{
++      connections++;
++      const c=await pool.connect(),pid=(await c.query("select pg_backend_pid() as pid")).rows[0].pid;
++      return new Proxy(c,{get(target,key){
++        if(key!=="query")return typeof target[key]==="function"?target[key].bind(target):target[key];
++        return async(config:any)=>{
++          expect((await target.query("select pg_backend_pid() as pid")).rows[0].pid).toBe(pid);
++          return target.query(config);
++        };
++      }});
++    }};
++    const escape=vi.spyOn(pool,"query").mockImplementation(()=>{throw Error("Forbidden pool.query");});
++    const leases=vi.spyOn(pool,"connect");
++    try {
++      expect(await runtime.calculateOwnedHealth(wrapped,id,owner,{})).not.toBeNull();
++      expect(connections).toBe(2);expect(leases).toHaveBeenCalledTimes(2);
++      expect((await runtime.readOwnedHealthHistory(wrapped,id,owner)).snapshots).toHaveLength(1);
++      expect(connections).toBe(3);expect(leases).toHaveBeenCalledTimes(3);expect(escape).not.toHaveBeenCalled();
++    }finally{escape.mockRestore();leases.mockRestore();}
++  });
++  it.each(["READ","COMMIT_ACK"])("expiry at %s withholds history DTO",async(point)=>{
++    const id=await subscriptionBike();await runtime.calculateOwnedHealth(pool,id,owner,{});
++    await query("update billing_subscriptions set current_period_ends_at='2090-01-01' where user_id=$1",[owner]);
++    let readReached=false;
++    const wrapped={connect:async()=>{
++      const c=await pool.connect();
++      return new Proxy(c,{get(target,key){
++        if(key!=="query")return typeof target[key]==="function"?target[key].bind(target):target[key];
++        return async(config:any)=>{
++          const r=await target.query(config);
++          if((point==="READ"&&/select \* from health_snapshots/i.test(config.text))||
++            (point==="COMMIT_ACK"&&config.text==="COMMIT")) {
++            readReached=true;vi.spyOn(Date,"now").mockReturnValue(Date.parse("2091-01-01"));
++          }
++          return r;
++        };
++      }});
++    }};
++    if(point==="READ")await expect(runtime.readOwnedHealthHistory(wrapped,id,owner))
++      .rejects.toMatchObject({code:"GARAGE_MOTORCYCLE_LOCKED"});
++    else await expect(runtime.readOwnedHealthHistory(wrapped,id,owner))
++      .rejects.toMatchObject({code:"GARAGE_MOTORCYCLE_LOCKED",healthPhaseFailure:{outcome:"COMMITTED"}});
++    expect(readReached).toBe(true);
++  });
++  it("generic revision alone remains outside Option B and its separate context guard",async()=>{
++    const id=await bike();await runtime.calculateOwnedHealth(pool,id,owner,{});
++    await query("update motorcycles set revision=revision+1 where id=$1",[id]);
++    expect(await runtime.calculateOwnedHealth(pool,id,owner,{})).not.toBeNull();
++    expect(await counts(id)).toEqual({roots:1,categories:10});
++  });
++  it("foreign owner's locked children cannot cause Health authorization contention",async()=>{
++    const id=await bike();await service(id);const actor=await pool.connect();
++    try {
++      await actor.query("BEGIN");
++      await actor.query("select id from maintenance_records where motorcycle_id=$1 for update",[id]);
++      expect(await runtime.readOwnedHealthHistory(pool,id,other)).toBeNull();
++      expect((await actor.query("select 1 as alive")).rows[0].alive).toBe(1);
++    }finally{await actor.query("ROLLBACK");actor.release();}
++  });
++  it("missing category denies canonical reuse with an exact failure class",async()=>{
++    const id=await bike();await runtime.calculateOwnedHealth(pool,id,owner,{});
++    const row=(await query("select id from health_snapshots where motorcycle_id=$1",[id]))[0];
++    await query("alter table health_category_results disable trigger user");
++    try {await query("delete from health_category_results where snapshot_id=$1 and category_id='brakes'",[row.id]);}
++    finally{await query("alter table health_category_results enable trigger user");}
++    await expect(runtime.calculateOwnedHealth(pool,id,owner,{}))
++      .rejects.toMatchObject({outcome:"ROLLED_BACK",cause:{code:"HEALTH_CATEGORIES_INCOMPLETE"}});
++    expect(await counts(id)).toEqual({roots:1,categories:9});
++  });
++  it.each(["snapshot UPDATE","snapshot DELETE","category UPDATE","category DELETE"])(
++    "real %s rejects mutation with the intended immutable function",async(kind)=>{
++      const id=await bike();await runtime.calculateOwnedHealth(pool,id,owner,{});
++      const snapshot=(await query("select * from health_snapshots where motorcycle_id=$1",[id]))[0];
++      const categories=await query("select * from health_category_results where snapshot_id=$1 order by category_id",[snapshot.id]);
++      const sql=kind==="snapshot UPDATE"?"update health_snapshots set overall_score=1 where id=$1":
++        kind==="snapshot DELETE"?"delete from health_snapshots where id=$1":
++        kind==="category UPDATE"?"update health_category_results set score=1 where snapshot_id=$1":
++        "delete from health_category_results where snapshot_id=$1";
++      await expect(pool.query(sql,[snapshot.id]))
++        .rejects.toMatchObject({code:"P0001",message:"health snapshots are immutable"});
++      expect((await query("select * from health_snapshots where motorcycle_id=$1",[id]))[0]).toEqual(snapshot);
++      expect(await query("select * from health_category_results where snapshot_id=$1 order by category_id",[snapshot.id]))
++        .toEqual(categories);
++    });
++  it.each(["descriptor","decoded-Date"])("actual producer %s fault is rejected by production admission",async(kind)=>{
++    const id=await bike();await service(id);let reached=false;
++    const wrapped={connect:async()=>{
++      const c=await pool.connect();
++      return new Proxy(c,{get(target,key){
++        if(key!=="query")return typeof target[key]==="function"?target[key].bind(target):target[key];
++        return async(config:any)=>{
++          const r=await target.query(config);
++          if(/select id, maintenance_rule_id,/i.test(config.text)) {
++            reached=true;
++            if(kind==="descriptor")return {...r,fields:r.fields.map((f:any)=>
++              f.name==="completed_at"?{...f,name:"wrong_completed_at"}:f)};
++            return {...r,rows:r.rows.map((row:any)=>({...row,completed_at:new Date(row.completed_at)}))};
++          }
++          return r;
++        };
++      }});
++    }};
++    await expect(runtime.calculateOwnedHealth(wrapped,id,owner,{}))
++      .rejects.toMatchObject({outcome:"ROLLED_BACK",cause:{message:kind==="descriptor"
++        ?"Unknown producer descriptor: completed_at":"Timestamp decoder mismatch"}});
++    expect(reached).toBe(true);expect(await counts(id)).toEqual({roots:0,categories:0});
++  });
++});
+\ No newline at end of file
+diff --git a/artifacts/api-server/src/lib/healthRuntime.ts b/artifacts/api-server/src/lib/healthRuntime.ts
+new file mode 100644
+index 0000000..51e5684
+--- /dev/null
++++ b/artifacts/api-server/src/lib/healthRuntime.ts
+@@ -0,0 +1,30 @@
++import type { Pool } from "pg";
++import { ownedHealthPhase, type Scope } from "./healthPhaseExecutor";
++import { calculateDetachedHealth } from "./healthLiveAdmission";
++
++// Express's default case-insensitive, non-strict Health Router; GET also serves
++// HEAD. req.path remains encoded like Express's route matcher. No query is read.
++export function isHealthRequest(req:{path:string;method:string}):boolean {
++  const read=/^\/motorcycles\/[^/]+\/health(?:\/(?:categories|explanation|history))?\/?$/i;
++  const recalculate=/^\/motorcycles\/[^/]+\/health\/recalculate\/?$/i;
++  return ["GET","HEAD"].includes(req.method.toUpperCase())?read.test(req.path):
++    req.method.toUpperCase()==="POST"&&recalculate.test(req.path);
++}
++export function healthScope(owner:string,bike:string,req:any,instant=Date.now()):Scope {
++  if(!owner||!bike||!Number.isSafeInteger(instant))throw Error("Invalid Health scope");
++  return {owner,bike,instant,request:{query:structuredClone(req.query??{})}};
++}
++export async function captureOwnedHealth(pool:Pool,scope:Scope) {
++  return ownedHealthPhase(pool,"capture",scope,cap=>cap.capture());
++}
++export async function calculateOwnedHealth(pool:Pool,bike:string,owner:string,req:any) {
++  const scope=healthScope(owner,bike,req);
++  const capture=await captureOwnedHealth(pool,scope);
++  if(!capture)return null;
++  // This factory only accepts a privately admitted capture, never caller input.
++  const computed=calculateDetachedHealth(capture);
++  return ownedHealthPhase(pool,"current",scope,cap=>cap.current(computed));
++}
++export async function readOwnedHealthHistory(pool:Pool,bike:string,owner:string) {
++  return ownedHealthPhase(pool,"history",healthScope(owner,bike,{}),cap=>cap.history());
++}
+\ No newline at end of file
+diff --git a/artifacts/api-server/src/middlewares/garageAccess.ts b/artifacts/api-server/src/middlewares/garageAccess.ts
+index e4877ba..82c6234 100644
+--- a/artifacts/api-server/src/middlewares/garageAccess.ts
++++ b/artifacts/api-server/src/middlewares/garageAccess.ts
+@@ -1,3 +1,4 @@
++import { isHealthRequest } from "../lib/healthRuntime";
+ import type { NextFunction, Request, Response } from "express";
+ import { authenticatedUserId } from "../lib/authenticatedUser";
+ import { lockGarageOwner, resolveAccessibleMotorcycle } from "../lib/garageAccess";
+@@ -15,7 +16,7 @@ export async function garageAccessMiddleware(req: Request, res: Response, next:
+   // calculation transaction. Do not serialize concurrent recalculations here:
+   // doing so prevents the calculation coalescer from recognizing same-key
+   // waiters and makes each waiter consume a rate-limit event.
+-  if (/^\/motorcycles\/[^/]+\/health\/recalculate(?:\/|$)/.test(req.path)) { next(); return; }
++  if (isHealthRequest(req)) { next(); return; }
+   const ownerId = authenticatedUserId(req);
+   if (!ownerId) { next(); return; }
+   try {
+diff --git a/artifacts/api-server/src/middlewares/healthIngress.ts b/artifacts/api-server/src/middlewares/healthIngress.ts
+new file mode 100644
+index 0000000..fcd7df5
+--- /dev/null
++++ b/artifacts/api-server/src/middlewares/healthIngress.ts
+@@ -0,0 +1,21 @@
++import type { Request,Response,NextFunction } from "express";
++import { authenticatedUserId } from "../lib/authenticatedUser";
++import { isDevelopmentMockRequest } from "../lib/developmentMockAuth";
++import { ownedHealthPhase } from "../lib/healthPhaseExecutor";
++import { healthScope,isHealthRequest } from "../lib/healthRuntime";
++
++// No new distributed quota, headers, cleanup or policy. Existing explicit
++// recalculation limit and the existing sensitive limiter remain unchanged.
++export async function healthIngress(req:Request,res:Response,next:NextFunction) {
++  if(!isHealthRequest(req)||!isDevelopmentMockRequest(req)){next();return;}
++  const actor=authenticatedUserId(req);
++  if(!actor){next();return;}
++  try {
++    const {pool}=await import("@workspace/db");
++    await ownedHealthPhase(pool,"bootstrap",healthScope(actor,"mock-bootstrap",req),cap=>cap.bootstrap());
++    next();
++  } catch(error) {
++    req.log?.error({error},"Development mock account provisioning failed");
++    res.status(503).json({error:"Development mock account unavailable",code:"DEV_MOCK_ACCOUNT_UNAVAILABLE"});
++  }
++}
+\ No newline at end of file
+diff --git a/artifacts/api-server/src/routes/healthIntelligence.ts b/artifacts/api-server/src/routes/healthIntelligence.ts
+index daff09c..f603440 100644
+--- a/artifacts/api-server/src/routes/healthIntelligence.ts
++++ b/artifacts/api-server/src/routes/healthIntelligence.ts
+@@ -1,18 +1,18 @@
++import { assertProtectedCollectionDb } from "../lib/healthPhaseExecutor";
++import { registerLiveFrame } from "../lib/healthLiveAdmission";
++import { calculateOwnedHealth, readOwnedHealthHistory } from "../lib/healthRuntime";
+ import { Router, type Request, type Response } from "express";
+-import { createHash, randomUUID } from "node:crypto";
+ import { sql } from "drizzle-orm";
+ import { authenticatedUserId } from "../lib/authenticatedUser";
+ import { load as loadMaintenance } from "./maintenance";
+ import { calculateMaintenance, type MaintenanceCompletion } from "../lib/maintenanceEngine";
+ import {
+-  calculateHealth, HEALTH_CALCULATION_VERSION, HEALTH_CODE_CATALOG, type EvidenceProvenance, type HealthCategoryId,
+-  type HealthCalculation, type HealthEvidence,
++  HEALTH_CODE_CATALOG, type EvidenceProvenance, type HealthCategoryId, type HealthEvidence,
+ } from "../lib/healthEngine";
+-import { GarageLockedError, lockGarageOwner, resolveAccessibleMotorcycle } from "../lib/garageAccess";
++import { GarageLockedError } from "../lib/garageAccess";
+ 
+ const router = Router();
+ const MAX_HISTORY = 500;
+-const MAX_SNAPSHOTS = 100;
+ const RECALCULATION_BUCKET_MS = 15 * 60_000;
+ const RECALCULATION_RATE_WINDOW_MS = 60_000;
+ const RECALCULATION_RATE_LIMIT = 5;
+@@ -44,7 +44,6 @@ function owner(req: Request, res: Response) {
+   if (!id) { res.status(401).json({ error: "Authentication required", code: "AUTHENTICATION_REQUIRED" }); return null; }
+   return id;
+ }
+-function fingerprint(value: unknown) { return createHash("sha256").update(JSON.stringify(value)).digest("hex"); }
+ function array(value: unknown): string[] { return Array.isArray(value) ? value.filter((x): x is string => typeof x === "string").slice(0, 20) : []; }
+ function boundedArray(value: unknown, max: number): string[] { return array(value).slice(0, max); }
+ function contextFields(context: { variant: string; market: string; language: string; severeUseConditions: readonly string[] }) {
+@@ -53,7 +52,7 @@ function contextFields(context: { variant: string; market: string; language: str
+     severeUseConditions: [...context.severeUseConditions],
+   };
+ }
+-function dto(row: any, categories: any[], context?: { variant: string; market: string; language: string; severeUseConditions: readonly string[] }) {
++export function healthSnapshotDto(row: any, categories: any[], context?: { variant: string; market: string; language: string; severeUseConditions: readonly string[] }) {
+   // Snapshot/database IDs and all source references remain private. The
+   // motorcycle is addressed by the already-authorized route, not by snapshot ID.
+   return {
+@@ -65,7 +64,7 @@ function dto(row: any, categories: any[], context?: { variant: string; market: s
+     ...(context ? contextFields(context) : {}),
+   };
+ }
+-function categoryDto(r: any) {
++export function healthCategoryDto(r: any) {
+   return {
+     id: r.category_id, score: r.score == null ? null : Number(r.score), status: r.status,
+     confidence: Number(r.confidence), evidenceCoverage: Number(r.evidence_coverage),
+@@ -77,7 +76,8 @@ function safeFactor(code: string) {
+   return (HEALTH_CODE_CATALOG as readonly string[]).includes(code) ? code : "NO_MEANINGFUL_EVIDENCE";
+ }
+ 
+-async function loadCalculation(db: any, motorcycleId: string, ownerId: string, asOf: Date, request: Request) {
++export async function loadHealthSourceFrame(db: any, motorcycleId: string, ownerId: string, asOf: Date, request: Request) {
++  assertProtectedCollectionDb(db, ownerId, motorcycleId, asOf.getTime());
+   // Phase 7 resolves the saved configuration; request view dimensions cannot
+   // substitute another configuration. The V9 calculator remains unchanged.
+   const loaded = await loadMaintenance(ownerId, motorcycleId, request, db);
+@@ -99,7 +99,8 @@ async function loadCalculation(db: any, motorcycleId: string, ownerId: string, a
+     severeUseConditions: loaded.requestedSevereUseConditions,
+   });
+   const evidence: HealthEvidence[] = [];
+-  const add = (item: HealthEvidence) => evidence.push(item);
++  const evidenceOrigins: any[] = [];
++  const add = (item: HealthEvidence, origin: any = "absent") => { evidence.push(item); evidenceOrigins.push(origin); };
+   for (const item of maintenance.items) {
+     if (item.status === "INSUFFICIENT_EVIDENCE" || item.status === "CONFLICTING_EVIDENCE") continue;
+     const category = categoryFor(`${item.item.key} ${item.item.label} ${item.serviceGroup ?? ""}`);
+@@ -110,14 +111,14 @@ async function loadCalculation(db: any, motorcycleId: string, ownerId: string, a
+     // A component gets evidence only from an actual completion, with the
+     // completion's exact verification provenance. Upcoming/not-overdue never
+     // propagates to physical component health.
+-    if (category && completed) add({ id: `completion:${item.ruleKey}`, sourceKey: `completion:${item.ruleKey}`, category, provenance: provenance(completed.verification), health: 85, recordedAt: completed.completedAt, recordedMileage: completed.completedMileage, mileageRelevant: true, positive: safeFactor("COMPONENT_SERVICE_RECORDED") });
++    if (category && completed) add({ id: `completion:${item.ruleKey}`, sourceKey: `completion:${item.ruleKey}`, category, provenance: provenance(completed.verification), health: 85, recordedAt: completed.completedAt, recordedMileage: completed.completedMileage, mileageRelevant: true, positive: safeFactor("COMPONENT_SERVICE_RECORDED") }, loaded.completionOrigins.get(completed.id));
+   }
+   const records = (await db.execute(sql`
+     select id, completed_mileage, completed_at, verification
+     from maintenance_records where motorcycle_id=${motorcycleId}
+     order by completed_at desc, id desc limit ${MAX_HISTORY}
+   `)).rows;
+-  for (const record of records) add({ id: `service:${record.id}`, sourceKey: `service:${provenance(record.verification)}`, category: "service_history", provenance: provenance(record.verification), health: 80, recordedAt: record.completed_at, recordedMileage: Number(record.completed_mileage), mileageRelevant: true, positive: safeFactor("SERVICE_HISTORY_RECORDED") });
++  for (const record of records) add({ id: `service:${record.id}`, sourceKey: `service:${provenance(record.verification)}`, category: "service_history", provenance: provenance(record.verification), health: 80, recordedAt: record.completed_at, recordedMileage: Number(record.completed_mileage), mileageRelevant: true, positive: safeFactor("SERVICE_HISTORY_RECORDED") }, {kind:"postgres-query-text"});
+ 
+   // Use the Phase 8 active composition: corrections hide the source event and
+   // tombstones are excluded. Only generic, transfer-safe warning codes leave
+@@ -140,71 +141,20 @@ async function loadCalculation(db: any, motorcycleId: string, ownerId: string, a
+   if (evidence.length) add({ id: "coverage:available", sourceKey: "coverage-system", category: "evidence_coverage", provenance: "SYSTEM_GENERATED", health: 60, positive: "EVIDENCE_COVERAGE_PRESENT" });
+   // Documentation presence is deliberately not physical evidence: document
+   // names and private paths are not read or copied into health.
+-  const snapshotBucket = Math.floor(asOf.getTime() / RECALCULATION_BUCKET_MS) * RECALCULATION_BUCKET_MS;
+-  const result = calculateHealth({
++  const input = {
+     asOf, currentMileage: Number(loaded.bike.current_mileage), evidence,
+     conflicts: loaded.conflicts.length ? [{ category: "maintenance", description: "APPLICABLE_MAINTENANCE_EVIDENCE_CONFLICT" }] : [],
+     warnings: loaded.conflicts.length ? [...warnings, "CONFLICTING_EVIDENCE"] : warnings, uncertaintyEvents,
+-  });
+-  const inputFingerprint = fingerprint({
+-    motorcycle: { revision: loaded.bike.revision, currentMileage: loaded.bike.current_mileage },
+-    ownership: { epoch: ownership.id, startedAt: ownership.started_at },
+-    // `asOf` is intentionally excluded: the authoritative calculation is
+-    // immutable within the 15-minute bucket, while maintenance includes its
+-    // volatile evaluation timestamp for display.
+-    maintenance: { ...maintenance, asOf: undefined },
+-    safeEvidence: evidence.map(({ id, sourceKey, category, provenance, health, recordedAt, recordedMileage }) => ({ id, sourceKey, category, provenance, health, recordedAt, recordedMileage })),
+-    safeHistory: history.map((e: any) => e.event_type),
+-    calculationVersion: HEALTH_CALCULATION_VERSION,
+-    utcTimeBucket: new Date(snapshotBucket).toISOString(),
+-  });
+-  return {
+-    bike: loaded.bike, ownership, context: loaded.context,
+-    requestedSevereUseConditions: loaded.requestedSevereUseConditions,
+-    result, inputFingerprint,
+   };
++  return registerLiveFrame(db, {bike:loaded.bike,ownership,context:loaded.context,
++    requestedSevereUseConditions:loaded.requestedSevereUseConditions,maintenance,facts:loaded.facts,
++    input,rawHistory:loaded.history,calculationHistory:loaded.calculationHistory,
++    safeHistory:history.map((e:any)=>e.event_type),completionOrigins:loaded.completionOrigins,evidenceOrigins});
+ }
+-async function persisted(db: any, motorcycleId: string, ownershipEpoch: string, inputFingerprint: string, context: { variant: string; market: string; language: string; severeUseConditions: readonly string[] }) {
+-  const row = (await db.execute(sql`select * from health_snapshots where motorcycle_id=${motorcycleId} and ownership_epoch=${ownershipEpoch} and calculation_version=${HEALTH_CALCULATION_VERSION} and input_fingerprint=${inputFingerprint} limit 1`)).rows[0];
+-  if (!row) return null;
+-  const categories = (await db.execute(sql`select * from health_category_results where snapshot_id=${row.id} order by category_id limit 10`)).rows.map(categoryDto);
+-  return dto(row, categories, context);
+-}
+-async function calculateAndPersistUnshared(db: any, motorcycleId: string, ownerId: string, request: Request) {
+-  const loaded = await loadCalculation(db, motorcycleId, ownerId, new Date(), request);
+-  if (!loaded) return null;
+-  const context = {
+-    variant: loaded.context.variant, market: loaded.context.market, language: loaded.context.language,
+-    severeUseConditions: loaded.requestedSevereUseConditions,
+-  };
+-  const result = loaded.result;
+-  const snapshotId = randomUUID();
+-  // Keep the final access/epoch check and both snapshot paths under the same
+-  // owner lock, so transfer/deletion cannot commit between check and use.
+-  return db.transaction(async (tx: any) => {
+-    const t = await import("@workspace/db");
+-    await lockGarageOwner(tx, t, ownerId);
+-    if (!await resolveAccessibleMotorcycle(tx, t, ownerId, motorcycleId)) return null;
+-    const ownership = (await tx.execute(sql`
+-      select id from motorcycle_ownerships
+-      where motorcycle_id=${motorcycleId} and owner_id=${ownerId} and status='CURRENT'
+-      limit 1
+-    `)).rows[0];
+-    if (ownership?.id !== loaded.ownership.id) return null;
+-    const existing = await persisted(tx, motorcycleId, loaded.ownership.id, loaded.inputFingerprint, context);
+-    if (existing) return existing;
+-    const inserted = (await tx.execute(sql`
+-       insert into health_snapshots (id,motorcycle_id,ownership_epoch,ownership_started_at,calculation_version,input_fingerprint,calculated_at,overall_score,overall_status,evidence_coverage,confidence,warnings,positive_factors,negative_factors,missing_evidence,source_references)
+-       values (${snapshotId},${motorcycleId},${loaded.ownership.id},${loaded.ownership.started_at},${HEALTH_CALCULATION_VERSION},${loaded.inputFingerprint},${result.calculatedAt},${result.overallScore},${result.overallStatus},${result.evidenceCoverage},${result.confidence},${JSON.stringify(result.warnings.slice(0, 20))},${JSON.stringify(result.positiveFactors.slice(0, 10))},${JSON.stringify(result.negativeFactors.slice(0, 10))},${JSON.stringify(result.missingEvidence.slice(0, 20))},${JSON.stringify(["PHASE7_MAINTENANCE","PHASE8_HISTORY"])})
+-      on conflict (motorcycle_id,calculation_version,input_fingerprint) do nothing returning *
+-    `)).rows[0];
+-    const winner = inserted ?? (await tx.execute(sql`select * from health_snapshots where motorcycle_id=${motorcycleId} and calculation_version=${HEALTH_CALCULATION_VERSION} and input_fingerprint=${loaded.inputFingerprint} limit 1`)).rows[0];
+-    if (inserted) for (const category of result.categories) await tx.execute(sql`
+-      insert into health_category_results (id,snapshot_id,category_id,score,status,confidence,evidence_coverage,positive_factors,negative_factors,warnings,missing_evidence,evidence_count)
+-      values (${randomUUID()},${winner.id},${category.id},${category.score},${category.status},${category.confidence},${category.evidenceCoverage},${JSON.stringify(category.positiveFactors.slice(0, 10))},${JSON.stringify(category.negativeFactors.slice(0, 10))},${JSON.stringify(category.warnings.slice(0, 20))},${JSON.stringify(category.missingEvidence.slice(0, 20))},${category.evidenceCount})
+-    `);
+-    return persisted(tx, motorcycleId, loaded.ownership.id, loaded.inputFingerprint, context);
+-  });
++
++async function calculateAndPersistUnshared(_db:any,motorcycleId:string,ownerId:string,request:Request) {
++  const {pool}=await import("@workspace/db");
++  return calculateOwnedHealth(pool,motorcycleId,ownerId,request);
+ }
+ function calculationKey(ownerId: string, motorcycleId: string, request: Request) {
+   const dimension = (value: unknown) => Array.isArray(value) ? value.map(String).sort() : typeof value === "string" ? value : null;
+@@ -214,6 +164,8 @@ function calculationKey(ownerId: string, motorcycleId: string, request: Request)
+   })}`;
+ }
+ export async function calculateAndPersist(db: any, motorcycleId: string, ownerId: string, request: Request) {
++  const shared = await import("@workspace/db");
++  if (db !== shared.db) throw Object.assign(new Error("Health requires its owned coordinator, not a supplied transaction"), {code:"HEALTH_OWNED_COORDINATOR_REQUIRED"});
+   const key = calculationKey(ownerId, motorcycleId, request);
+   const prior = inFlight.get(key);
+   if (prior) return prior;
+@@ -249,9 +201,9 @@ export async function loadCurrentPersistedHealthForPassport(db: any, motorcycleI
+     where snapshot_id=${row.id}
+     order by category_id
+     limit 10
+-  `)).rows.map(categoryDto);
++  `)).rows.map(healthCategoryDto);
+   // V9 did not persist configuration context. Passport must not invent it.
+-  return dto(row, categories);
++  return healthSnapshotDto(row, categories);
+ }
+ function explicitRecalculationAllowed(ownerId: string, motorcycleId: string) {
+   const key = `${ownerId}:${motorcycleId}`;
+@@ -302,7 +254,6 @@ router.post("/motorcycles/:motorcycleId/health/recalculate", (req, res) => { voi
+ router.get("/motorcycles/:motorcycleId/health/history", async (req, res) => {
+   const ownerId = owner(req, res); if (!ownerId) return;
+   try {
+-    const { db } = await import("@workspace/db");
+     // History is a health operation too: reject partial applicability and
+     // malformed severe-use context even when no snapshots exist yet.
+     const supplied = [req.query.variant, req.query.market, req.query.language].map((value) => value != null);
+@@ -320,23 +271,15 @@ router.get("/motorcycles/:motorcycleId/health/history", async (req, res) => {
+     // Legacy query parameters remain accepted and validated as view inputs.
+     // They neither select snapshots nor describe their original calculation.
+     // V9 has no persisted configuration tuple; absence must remain absence.
+-    const motorcycleId = Array.isArray(req.params.motorcycleId) ? req.params.motorcycleId[0] : req.params.motorcycleId;
+-    const t = await import("@workspace/db");
+-    await db.transaction(async (tx: any) => {
+-      await lockGarageOwner(tx, t, ownerId);
+-      await resolveAccessibleMotorcycle(tx, t, ownerId, motorcycleId);
+-    });
+-    const bike = (await db.execute(sql`select id from motorcycles where id=${motorcycleId} and owner_id=${ownerId} and deleted_at is null limit 1`)).rows[0];
+-    if (!bike) { res.status(404).json({ error: "Not found", code: "MOTORCYCLE_NOT_FOUND" }); return; }
+-    const ownership = (await db.execute(sql`select id from motorcycle_ownerships where motorcycle_id=${bike.id} and owner_id=${ownerId} and status='CURRENT' limit 1`)).rows[0];
+-    if (!ownership) { res.json({ motorcycleId: bike.id, snapshots: [] }); return; }
+-    const rows = (await db.execute(sql`select * from health_snapshots where motorcycle_id=${bike.id} and ownership_epoch=${ownership.id} order by calculated_at desc, id desc limit ${MAX_SNAPSHOTS}`)).rows;
+-    const snapshots = [];
+-    for (const row of rows) {
+-      const categories = (await db.execute(sql`select * from health_category_results where snapshot_id=${row.id} order by category_id limit 10`)).rows.map(categoryDto);
+-      snapshots.push(dto(row, categories));
++    const motorcycleId = Array.isArray(req.params.motorcycleId)
++      ? req.params.motorcycleId[0] : req.params.motorcycleId;
++    const { pool } = await import("@workspace/db");
++    const history = await readOwnedHealthHistory(pool, motorcycleId, ownerId);
++    if (!history) {
++      res.status(404).json({ error: "Not found", code: "MOTORCYCLE_NOT_FOUND" });
++      return;
+     }
+-    res.json({ motorcycleId: bike.id, snapshots });
++    res.json(history);
+   } catch (error: any) {
+     if (error instanceof GarageLockedError) { res.status(423).json({ error: error.message, code: error.code }); return; }
+     if (error?.code === "INVALID_APPLICABILITY_CONTEXT" || error?.code === "INVALID_SEVERE_USE_CONTEXT") {
+diff --git a/artifacts/api-server/src/routes/maintenance.ts b/artifacts/api-server/src/routes/maintenance.ts
+index 0ad9425..f406897 100644
+--- a/artifacts/api-server/src/routes/maintenance.ts
++++ b/artifacts/api-server/src/routes/maintenance.ts
+@@ -78,10 +78,12 @@ export async function load(ownerId: string, motorcycleId: string, req: Request,
+     select f.id as fact_id, f.source_id, f.source_version_id, f.source_chunk_id, f.fact_type,
+            f.applicability, f.value_json, f.verification_state,
+            s.title, s.manufacturer, s.model, s.model_year, s.variant, s.market, s.language,
+-           v.version_number
++           v.version_number, v.source_id as version_source_id,
++           ch.source_version_id as chunk_source_version_id
+     from manufacturer_facts f
+     join motorcycle_sources s on s.id = f.source_id
+     join manufacturer_source_versions v on v.id = f.source_version_id
++    left join manufacturer_extracted_chunks ch on ch.id = f.source_chunk_id
+     where f.fact_type like 'maintenance_%'
+       and s.status = 'ACTIVE' and v.status = 'ACTIVE'
+       and s.manufacturer = ${context.manufacturer} and s.model = ${context.model}
+@@ -143,6 +145,7 @@ export async function load(ownerId: string, motorcycleId: string, req: Request,
+   }));
+   const ruleKeys = [...new Set(facts.map((fact) => (fact.valueJson as any)?.ruleKey).filter((ruleKey): ruleKey is string => typeof ruleKey === "string" && ruleKey.length > 0))];
+   let calculationHistory: MaintenanceCompletion[] = [];
++  const completionOrigins = new Map<string,{kind: "postgres-json-text" | "synthetic-iso";branch: "numeric-anchor" | "legacy-anchor" | "no-anchor"}>();
+   if (ruleKeys.length) {
+     const ruleValues = sql.join(ruleKeys.map((ruleKey) => sql`(${ruleKey})`), sql`, `);
+     const summaries = (await database.execute(sql`
+@@ -194,6 +197,9 @@ export async function load(ownerId: string, motorcycleId: string, req: Request,
+         maintenance_event_key: `${summary.rule_key}:occurrence:malformed`, completed_mileage: 0, completed_at: new Date(0).toISOString(),
+         performed_work: null, calculation_metadata: null,
+       };
++      completionOrigins.set(row.id, anchor
++        ? {kind: "postgres-json-text", branch: summary.numeric_anchor ? "numeric-anchor" : "legacy-anchor"}
++        : {kind: "synthetic-iso", branch: "no-anchor"});
+       calculationHistory.push({
+         id: row.id, ruleId: row.maintenance_rule_id, ruleKey: row.maintenance_rule_key, eventKey: row.maintenance_event_key,
+         completedMileage: Number(row.completed_mileage), completedAt: row.completed_at, performedWork: row.performed_work,
+@@ -201,7 +207,7 @@ export async function load(ownerId: string, motorcycleId: string, req: Request,
+       });
+     }
+   }
+-  return { bike, context, facts, conflicts: conflictRows, history, calculationHistory, requestedSevereUseConditions };
++  return { bike, context, facts, conflicts: conflictRows, history, calculationHistory, requestedSevereUseConditions, completionOrigins };
+ }
+ function maintenanceItemResponse(item: any, motorcycleId: string) {
+   return item?.lastCompletion
+diff --git a/artifacts/api-server/src/test/healthV9Oracle/mappingBoundary.test.ts b/artifacts/api-server/src/test/healthV9Oracle/mappingBoundary.test.ts
+index bb36365..ed547a2 100644
+--- a/artifacts/api-server/src/test/healthV9Oracle/mappingBoundary.test.ts
++++ b/artifacts/api-server/src/test/healthV9Oracle/mappingBoundary.test.ts
+@@ -1,10 +1,13 @@
+ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+ import type {} from "pino-http";
+-import { calculateAndPersist } from "../../routes/healthIntelligence";
++import { loadHealthSourceFrame } from "../../routes/healthIntelligence";
+ import { assertExact } from "./assertions";
+ 
+ // SUT-only boundary driver. No production output is used to construct expectations.
+-// The calculator is replaced by a capture trap, before persistence is reached.
++// Mapping-only observation: guards are explicitly mocked; this suite proves
++// neither source admission nor transaction/provenance qualification.
++vi.mock("../../lib/healthPhaseExecutor", () => ({assertProtectedCollectionDb:vi.fn(),ownedHealthPhase:vi.fn(()=>{throw Error("MAPPING_TEST_FORBIDS_COORDINATOR");})}));
++vi.mock("../../lib/healthLiveAdmission", () => ({registerLiveFrame:(_db:unknown,frame:any)=>frame,calculateDetachedHealth:vi.fn(()=>{throw Error("MAPPING_TEST_FORBIDS_CALCULATION");})}));
+ const harness = vi.hoisted(() => ({
+   input: undefined as unknown, admitted: true,
+   items: [] as Record<string, unknown>[],
+@@ -19,6 +22,7 @@ vi.mock("../../routes/maintenance", () => ({
+     bike: { current_mileage: "12000.000", revision: 7 },
+     context: { variant: "saved", market: "saved-market", language: "en", severeUseConditions: [] },
+     requestedSevereUseConditions: ["dust"], facts: [], conflicts: harness.conflicts, calculationHistory: [],
++    history:[], completionOrigins:new Map(),
+   }) : null,
+ }));
+ vi.mock("../../lib/maintenanceEngine", () => ({
+@@ -49,8 +53,9 @@ async function observe() {
+     .mockResolvedValueOnce({ rows: harness.service })
+     .mockResolvedValueOnce({ rows: harness.history });
+   const transaction = vi.fn(() => { throw Error("FORBIDDEN_PERSISTENCE"); });
+-  await expect(calculateAndPersist({ execute, transaction }, "symbol", "actor",
+-    { query: { variant: "untrusted-request" } } as never)).rejects.toThrow("QUALIFICATION_CAPTURE_COMPLETE");
++  const frame = await loadHealthSourceFrame({execute,transaction}, "symbol", "actor",
++    new Date("2026-01-01T00:00:00.000Z"), {query:{variant:"untrusted-request"}} as never);
++  harness.input=frame?.input;
+   expect(transaction).not.toHaveBeenCalled();
+   expect(execute).toHaveBeenCalledTimes(3);
+   return harness.input as { evidence: Record<string, unknown>[]; conflicts: unknown[]; warnings: string[]; uncertaintyEvents: number };
+@@ -64,7 +69,7 @@ afterEach(() => vi.useRealTimers());
+ describe("real Health adapter input boundary, captured before calculation/persistence", () => {
+   it("does not calculate when source admission fails", async () => {
+     harness.admitted = false;
+-    expect(await calculateAndPersist({}, "symbol", "actor", { query: {} } as never)).toBeNull();
++    expect(await loadHealthSourceFrame({}, "symbol", "actor",new Date("2026-01-01T00:00:00.000Z"), { query: {} } as never)).toBeNull();
+     expect(harness.input).toBeUndefined();
+   });
+   it.each([
+diff --git a/lib/db/migrations/0064_health_identity_format_additive.sql b/lib/db/migrations/0064_health_identity_format_additive.sql
+new file mode 100644
+index 0000000..522400e
+--- /dev/null
++++ b/lib/db/migrations/0064_health_identity_format_additive.sql
+@@ -0,0 +1,11 @@
++-- REVIEW ONLY. Additive LEGACY-only phase; do not activate canonical writers.
++-- Operator must bound migration lock waits using separately qualified policy.
++-- No UPDATE, backfill, fingerprint rewrite or immutable-trigger change.
++ALTER TABLE public.health_snapshots
++  ADD COLUMN identity_format text NOT NULL DEFAULT 'LEGACY';
++ALTER TABLE public.health_snapshots
++  ADD CONSTRAINT health_snapshots_identity_format_check
++    CHECK (identity_format IN ('LEGACY','health-v9-option-b-1')),
++  ADD CONSTRAINT health_snapshots_canonical_identity_check
++    CHECK (identity_format <> 'health-v9-option-b-1'
++      OR (calculation_version = '9.0.0' AND input_fingerprint ~ '^[0-9a-f]{64}$'));
+diff --git a/lib/db/migrations/0065_health_identity_format_cutover.sql b/lib/db/migrations/0065_health_identity_format_cutover.sql
+new file mode 100644
+index 0000000..e24706c
+--- /dev/null
++++ b/lib/db/migrations/0065_health_identity_format_cutover.sql
+@@ -0,0 +1,14 @@
++-- REVIEW ONLY. Separate operator-controlled cutover, NOT the additive batch.
++-- Requires evidenced exclusion/drain of ALL old binaries and a compatible
++-- rollback binary. Shared postgres credentials and a custom flag are NOT proof.
++-- Operator must provide the separately qualified lock/statement budget.
++-- No CONCURRENTLY: the approved cutover is one transactional unit.
++CREATE UNIQUE INDEX health_snapshots_legacy_input_unique
++  ON public.health_snapshots (motorcycle_id,calculation_version,input_fingerprint)
++  WHERE identity_format = 'LEGACY';
++CREATE UNIQUE INDEX health_snapshots_canonical_input_unique
++  ON public.health_snapshots
++    (motorcycle_id,ownership_epoch,calculation_version,identity_format,input_fingerprint)
++  WHERE identity_format = 'health-v9-option-b-1';
++DROP INDEX public.health_snapshots_input_unique;
++ALTER TABLE public.health_snapshots ALTER COLUMN identity_format DROP DEFAULT;
+diff --git a/lib/db/src/schema/rahal.ts b/lib/db/src/schema/rahal.ts
+index 14d02f8..2c2174e 100644
+--- a/lib/db/src/schema/rahal.ts
++++ b/lib/db/src/schema/rahal.ts
+@@ -1605,6 +1605,7 @@ export const healthSnapshotsTable = pgTable("health_snapshots", {
+   ownershipStartedAt: timestamp("ownership_started_at", { withTimezone: true }).notNull(),
+   calculationVersion: text("calculation_version").notNull(),
+   inputFingerprint: text("input_fingerprint").notNull(),
++  identityFormat: text("identity_format").notNull(),
+   calculatedAt: timestamp("calculated_at", { withTimezone: true }).notNull(),
+   overallScore: integer("overall_score"),
+   overallStatus: text("overall_status").notNull(),
+@@ -1617,7 +1618,10 @@ export const healthSnapshotsTable = pgTable("health_snapshots", {
+   sourceReferences: jsonb("source_references").$type<string[]>().notNull().default([]),
+   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+ }, (table) => [
+-  uniqueIndex("health_snapshots_input_unique").on(table.motorcycleId, table.calculationVersion, table.inputFingerprint),
++  uniqueIndex("health_snapshots_legacy_input_unique").on(table.motorcycleId, table.calculationVersion, table.inputFingerprint).where(sql`${table.identityFormat} = 'LEGACY'`),
++  uniqueIndex("health_snapshots_canonical_input_unique").on(table.motorcycleId, table.ownershipEpoch, table.calculationVersion, table.identityFormat, table.inputFingerprint).where(sql`${table.identityFormat} = 'health-v9-option-b-1'`),
++  check("health_snapshots_identity_format_check", sql`${table.identityFormat} in ('LEGACY','health-v9-option-b-1')`),
++  check("health_snapshots_canonical_identity_check", sql`${table.identityFormat} <> 'health-v9-option-b-1' or (${table.calculationVersion} = '9.0.0' and ${table.inputFingerprint} ~ '^[0-9a-f]{64}$')`),
+   index("health_snapshots_motorcycle_calculated_idx").on(table.motorcycleId, table.calculatedAt),
+   check("health_snapshots_score_check", sql`${table.overallScore} is null or (${table.overallScore} between 0 and 100)`),
+   check("health_snapshots_coverage_check", sql`${table.evidenceCoverage} between 0 and 100`),

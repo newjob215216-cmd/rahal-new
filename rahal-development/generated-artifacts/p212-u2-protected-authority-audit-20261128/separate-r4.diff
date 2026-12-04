@@ -1,0 +1,71 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/integratedInspectionLifecycle.node.test.ts b/artifacts/rahal/lib/rawEvidence/persistence/integratedInspectionLifecycle.node.test.ts
+index 55a7764..6878b59 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/integratedInspectionLifecycle.node.test.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/integratedInspectionLifecycle.node.test.ts
+@@ -147,7 +147,7 @@ test('Inspector retains lease when initial Scratch stat and registered cleanup b
+   assert.equal(h.events.includes('db-open'),false);
+   assert.equal(h.state.inspecting,true);
+ });
+-function stagingAcquisition(fault:'initial-stat'|'changed-directory',options:{
++function stagingAcquisition(fault:'initial-stat'|'changed-directory'|'non-directory'|'none',options:{
+   closed?:boolean; cleanupFailure?:unknown; remains?:boolean;
+ }={}){
+   const primary=new Error('initial Scratch stat'),events:string[]=[];
+@@ -158,7 +158,8 @@ function stagingAcquisition(fault:'initial-stat'|'changed-directory',options:{
+       events.push('stat');
+       if(deleted)throw Object.assign(new Error('absent'),{code:'ENOENT'});
+       if(++reads===1&&fault==='initial-stat')throw primary;
+-      return {mode:0o700n,dev:1n,ino:reads===1?2n:3n,isDirectory:()=>true};
++      return {mode:0o700n,dev:1n,ino:fault==='changed-directory'&&reads!==1?3n:2n,
++        isDirectory:()=>fault!=='non-directory'};
+     }});
+   return {primary,events,get used(){return used;},get cleaned(){return cleaned;},
+     run:()=>owned(()=>{events.push('closed');return options.closed!==false;},
+@@ -205,6 +206,32 @@ test('staging acquisition preserves the normal-path directory identity refusal',
+   assert.equal(h.used,1);assert.equal(h.cleaned,0);
+   assert.equal(h.events.includes('native-clean'),false);
+ });
++test('staging acquisition refuses a mode-0700 non-directory before copying',async()=>{
++  const h=stagingAcquisition('non-directory');
++  const error=await rejection(h.run);
++  assert.ok(error instanceof AggregateError);
++  assert.equal(error.message,'V2_STAGING_CLEANUP_FAILED');
++  assert.match(String(error.errors[0]),/V2_STAGING_NOT_DIRECTORY/);
++  assert.match(String(error.errors[1]),/V2_STAGING_DIRECTORY_CHANGED/);
++  assert.equal(h.used,0);assert.equal(h.cleaned,0);
++  assert.deepEqual(h.events,['create','stat','closed','stat']);
++  assert.equal(h.events.includes('native-clean'),false);
++});
++test('staging acquisition preserves handle uncertainty after refusing a non-directory',async()=>{
++  const h=stagingAcquisition('non-directory',{closed:false});
++  const error=await rejection(h.run);
++  assert.ok(error instanceof AggregateError);
++  assert.match(String(error.errors[0]),/V2_STAGING_NOT_DIRECTORY/);
++  assert.match(String(error.errors[1]),/V2_STAGING_CLOSE_UNCERTAIN/);
++  assert.equal(h.used,0);assert.equal(h.cleaned,0);
++  assert.deepEqual(h.events,['create','stat','closed']);
++});
++test('staging acquisition still uses and deletes a valid private directory once',async()=>{
++  const h=stagingAcquisition('none');
++  assert.equal(await h.run(),7);
++  assert.equal(h.used,1);assert.equal(h.cleaned,1);
++  assert.deepEqual(h.events,['create','stat','closed','stat','native-clean','stat','cleaned']);
++});
+ for(const fault of ['PRAGMA trusted_schema=OFF','runtime','PRAGMA page_count','backup','backup-finished']){
+   test('real Inspector closes once and cleans Scratch after '+fault,async()=>{
+     const primary=new Error(fault),h=inspector({[fault]:primary});
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts
+index 27490d4..b74e8a6 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts
+@@ -428,7 +428,9 @@ async function withOwnedStaging<T>(closed: () => boolean, use: (path: string) =>
+   let before: { mode: bigint; dev: bigint; ino: bigint } | undefined;
+   let result: T;
+   try {
+-    before = lstatSync(dir, { bigint: true });
++    const created = lstatSync(dir, { bigint: true });
++    before = created;
++    insist(created.isDirectory(), 'V2_STAGING_NOT_DIRECTORY');
+     insist((before.mode & 0o777n) === 0o700n, 'V2_STAGING_PERMISSIONS');
+     result = await use(join(dir, storeName));
+   } catch (error) {

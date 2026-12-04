@@ -1,0 +1,1744 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/boundedComparator.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/boundedComparator.node.ts
+index c290c31..8d5edf5 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/boundedComparator.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/boundedComparator.node.ts
+@@ -8,6 +8,17 @@ import { sameStreamingSql } from './boundedSqlTokens.node.ts';
+ type Expected=string|number|null;
+ const tableNames=Object.keys(V2_COLUMNS) as (keyof typeof V2_COLUMNS)[];
+ const allIndexes=[...V2_INDEXES,...V2_AUTOINDEXES];
++/** Declarations, not a successful physical observation or guard installation. */
++export const CATALOG_DECLARATIONS34=Object.freeze({
++  tableOrder:Object.freeze([...tableNames]),columns:V2_COLUMNS,declarations:V2_DECLARATIONS,
++  tableSql:V2_TABLE_SQL,indexSql:V2_INDEX_SQL,explicitIndexes:V2_INDEXES,
++  primaryKeyAutoindexes:V2_AUTOINDEXES,foreignKeys:V2_FOREIGN_KEYS,
++  counts:Object.freeze({tables:tableNames.length,explicitIndexes:V2_INDEXES.length,
++    primaryKeyAutoindexes:V2_AUTOINDEXES.length,foreignKeys:V2_FOREIGN_KEYS.length}),
++  acceptedLogicalImageWidths:Object.freeze([42,47,22]),schemaLimit:64,
++  acceptedPhysicalStage:'U2_PRE_ENFORCEMENT',requiredGuardCountAtThisStage:0,
++  operationallyAccepted:false,
++});
+ const objectManifest=[
+   ...tableNames.map(name=>['table',name,name,V2_TABLE_SQL[name]] as const),
+   ...V2_INDEXES.map((i,n)=>['index',i.name,i.table,V2_INDEX_SQL[n]] as const),
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/boundedObservation.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/boundedObservation.node.ts
+index 17f13fc..f1c2c10 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/boundedObservation.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/boundedObservation.node.ts
+@@ -2,6 +2,7 @@
+ import { createHash } from 'node:crypto';
+ import { readSync } from 'node:fs';
+ import { insist } from './model.ts';
++import {CATALOG_BOUNDS28} from './inspectionLimitsA33.node.ts';
+ import { V2_CATALOG_SQL_PLAN, V2_CATALOG_QUERY_SHAPES } from './sqlite.node.ts';
+ const expectedRows=(p:number)=>V2_CATALOG_SQL_PLAN[p].expectedRows??V2_CATALOG_QUERY_SHAPES.schema.knownRows;
+ export const A23_REGISTRY_TOTALS=Object.freeze({
+@@ -61,12 +62,13 @@ export class BoundedV2PhysicalObservation {
+   /** Pure synthetic fixtures only: copy once so the caller cannot mutate owner data. */
+   static fromFixture(bytes:Uint8Array,digest:string,maximum:number){
+     insist(!(bytes.buffer instanceof SharedArrayBuffer)&&Number.isSafeInteger(maximum)&&maximum>=32
+-      &&bytes.length<=maximum,'A23_BINARY_BUDGET');
++      &&bytes.length<=maximum&&bytes.length<=CATALOG_BOUNDS28.bodyBytes+32,'A23_BINARY_BUDGET');
+     return this.#finish(Buffer.from(bytes),digest,maximum);
+   }
+   /** Native IPC: receive directly into the single private exact-size Buffer. */
+   static receive(fd:number,length:number,digest:string,maximum:number){
+-    insist(Number.isSafeInteger(length)&&length>=32&&length<=maximum&&Number.isSafeInteger(maximum),'A23_BINARY_BUDGET');
++    insist(Number.isSafeInteger(length)&&length>=32&&length<=maximum&&Number.isSafeInteger(maximum)
++      &&length<=CATALOG_BOUNDS28.bodyBytes+32,'A23_BINARY_BUDGET');
+     const bytes=Buffer.allocUnsafeSlow(length),hash=createHash('sha256');
+     for(let at=0;at<length;){
+       const n=readSync(fd,bytes,at,Math.min(65536,length-at),null);insist(n>0,'A23_IPC_TRUNCATED');
+@@ -79,7 +81,7 @@ export class BoundedV2PhysicalObservation {
+    * The sink never exposes its Buffer; EOF/child provenance belongs to the supervisor. */
+   static receiver(length:number,digest:string,maximum:number){
+     insist(Number.isSafeInteger(length)&&length>=32&&Number.isSafeInteger(maximum)
+-      &&length<=maximum&&/^[a-f0-9]{64}$/.test(digest),'A24_RECEIVER_BUDGET');
++      &&length<=maximum&&length<=CATALOG_BOUNDS28.bodyBytes+32&&/^[a-f0-9]{64}$/.test(digest),'A24_RECEIVER_BUDGET');
+     const bytes=Buffer.allocUnsafeSlow(length),hash=createHash('sha256');
+     let at=0,ended=false;
+     return Object.freeze({
+@@ -95,21 +97,26 @@ export class BoundedV2PhysicalObservation {
+     });
+   }
+   static #finish(bytes:Buffer,digest:string,maximum:number){
+-    insist(bytes.length>=32&&bytes.length<=maximum&&bytes.length<=0xffffffff&&/^[a-f0-9]{64}$/.test(digest)
++    insist(bytes.length>=32&&bytes.length<=maximum&&bytes.length<=CATALOG_BOUNDS28.bodyBytes+32&&/^[a-f0-9]{64}$/.test(digest)
+       &&createHash('sha256').update(bytes).digest('hex')===digest,'A23_BINARY_DIGEST');
+     const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),offsets=new Uint32Array(87);
+     insist(bytes.subarray(0,8).equals(Buffer.from('RAHAL22\0'))&&view.getUint32(8)===1&&view.getUint32(12)===86
+-      &&view.getBigUint64(16)===BigInt(bytes.length)&&view.getBigUint64(24)===BigInt(A23_REGISTRY_TOTALS.rows),'A23_BINARY_HEADER');
++      &&view.getBigUint64(16)===BigInt(bytes.length)&&view.getBigUint64(24)===BigInt(A23_REGISTRY_TOTALS.rows)
++      &&A23_REGISTRY_TOTALS.rows<=CATALOG_BOUNDS28.rows,'A23_BINARY_HEADER');
+     let at=32,cells=0,logical=0;
+     for(let p=0;p<86;p++){
+       insist(at<=bytes.length-12,'A23_BINARY_TRUNCATED');offsets[p]=at;
+       const rows=expectedRows(p),cols=V2_CATALOG_SQL_PLAN[p].columns;
+       insist(view.getUint32(at)===p&&view.getUint16(at+4)===cols&&view.getUint16(at+6)===0
+         &&view.getUint32(at+8)===rows,'A23_BINARY_PROJECTION');at+=12;
++      let rowStart=at;
+       for(let n=0;n<rows*cols;n++){
++        if(n%cols===0)rowStart=at;
+         insist(at<=bytes.length-5,'A23_BINARY_TRUNCATED');
+         const tag=bytes[at],length=view.getUint32(at+1);at+=5;
+         insist(length<=bytes.length-at&&((tag===0&&length===0)||(tag===1&&length===8)||tag===2),'A23_BINARY_CELL');
++        insist(length<=CATALOG_BOUNDS28.cellBytes,'A34_BINARY_CELL_LIMIT');
++        insist(at+length-rowStart<=CATALOG_BOUNDS28.rowBytes,'A34_BINARY_ROW_LIMIT');
+         insist(storage(p,n%cols,tag),'A23_BINARY_STORAGE_CLASS');
+         if(tag===1){const v=view.getBigInt64(at);insist(v>=-9007199254740991n&&v<=9007199254740991n,'A23_UNSAFE_INTEGER');}
+         if(tag===2)utf8(bytes,at,length);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/catalogAcquireA28.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/catalogAcquireA28.node.ts
+index 016a0f8..26c5858 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/catalogAcquireA28.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/catalogAcquireA28.node.ts
+@@ -40,7 +40,9 @@ export function acquirePrivateRowBody28(db:PrivateRowReader28){
+   insist(Object.keys(receipt).sort().join(',')==='abi,bodyBytes,cells,projections,rows,sha256'
+     &&receipt.abi==='RAHAL28/ROW-BODY/1'&&receipt.bodyBytes===at-32&&receipt.projections===86
+     &&Number.isSafeInteger(receipt.rows)&&Number(receipt.rows)<=CATALOG_BOUNDS28.rows
+-    &&Number.isSafeInteger(receipt.cells)&&Number(receipt.cells)>0
++    &&Number(receipt.rows)>0&&Number.isSafeInteger(receipt.cells)
++    &&Number(receipt.cells)>=Number(receipt.rows)&&Number(receipt.cells)<=Number(receipt.rows)*8
++    &&frames===Number(receipt.rows)+CATALOG_BOUNDS28.projections
+     &&receipt.sha256===hash.digest('hex'),'A28_NATIVE_RECEIPT');
+   arena.write('RAHAL22\0',0,'binary');arena.writeUInt32BE(1,8);arena.writeUInt32BE(86,12);
+   arena.writeBigUInt64BE(BigInt(at),16);arena.writeBigUInt64BE(BigInt(Number(receipt.rows)),24);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c b/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
+index 2f6555d..4f19cd9 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
+@@ -84,6 +84,19 @@ static void begin(sqlite3_context *c,int argc,sqlite3_value **argv){
+     sqlite3_db_config(s->db,SQLITE_DBCONFIG_DEFENSIVE,1,&defensive)!=SQLITE_OK||!defensive){
+     fail(c,s,"A28_ENGINE_LIMIT_READBACK");return;
+   }
++  /* Same private transaction, after limit readback. Exact names, definitions,
++   * column ordering, actions and timing remain the comparator's responsibility. */
++  sqlite3_stmt *inventory=NULL;
++  const char *inventory_sql="SELECT count(*),sum(type='table'),sum(type='index'),sum(type='trigger'),sum(type='view') FROM scratch.sqlite_schema";
++  if(sqlite3_prepare_v3(s->db,inventory_sql,-1,0,&inventory,NULL)!=SQLITE_OK||!inventory){
++    if(inventory)sqlite3_finalize(inventory);
++    fail(c,s,"A34_CATALOG_INVENTORY_PREPARE");return;
++  }
++  int inventory_ok=sqlite3_step(inventory)==SQLITE_ROW&&sqlite3_column_int(inventory,0)==63&&
++    sqlite3_column_int(inventory,1)==9&&sqlite3_column_int(inventory,2)==54&&
++    sqlite3_column_int(inventory,3)==0&&sqlite3_column_int(inventory,4)==0&&sqlite3_step(inventory)==SQLITE_DONE;
++  sqlite3_finalize(inventory);
++  if(!inventory_ok){fail(c,s,"A34_EXACT_PHYSICAL_INVENTORY");return;}
+   s->changes=sqlite3_total_changes64(s->db);s->state=1;a24sha_init(&s->hash);sqlite3_result_int(c,ROWMAX);
+ }
+ static void send(sqlite3_context *c,Reader *s,unsigned length){
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionBrokerA27.node.h b/artifacts/rahal/lib/rawEvidence/persistence/inspectionBrokerA27.node.h
+index 8c66a5a..4f6b43f 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionBrokerA27.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionBrokerA27.node.h
+@@ -27,10 +27,11 @@
+ #define A27_MAGIC 0x41323731U
+ #define A27_MARKER ".a27-inspection.quarantine"
+ enum {A27_HELLO=1,A27_SOURCE,A27_SCRATCH,A27_PHASE,A27_FINAL,A27_ACK,A27_VERIFY,
+-  A30_SCRATCH_CREATE,A30_SCRATCH_FILE,A30_SCRATCH_CLEAN};
++  A30_SCRATCH_CREATE,A30_SCRATCH_FILE,A30_SCRATCH_CLEAN,A34_COPY_IO,A34_RESERVE_IO};
+ typedef struct {
+   uint32_t magic,type,index,originalFd;uint64_t rootDev,rootIno;pid_t owner;
+   char path[4096],stage[4096],phase[64];
++  uint64_t offset34,bytes34;uint32_t error34;
+ } A27Message;
+ typedef struct {
+   uint64_t dev,ino,size,mode,nlink,uid,mtime,mtimeNs,ctime,ctimeNs,mount;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+index f0073eb..0023f43 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+@@ -194,6 +194,10 @@ static void clamp(void){
+   }
+ }
+ static void quarantine_recovery(void){
++  if(registry30.magic){
++    registry30.lifecycle34=A34_QUARANTINED;
++    if(!registry_save30())dprintf(2,"{\"event\":\"A34-quarantine-journal-uncertain\",\"leaseReleased\":false}\n");
++  }
+   a27_log("owner-loss",state.owner,"marker-retained-lease-held");
+   int owner_status=0;need(waitpid(state.owner,&owner_status,0)==state.owner,"reap-owner");
+   dprintf(1,"{\"event\":\"owner-reaped\",\"pid\":%ld,\"waitStatus\":%d}\n",(long)state.owner,owner_status);
+@@ -332,9 +336,12 @@ int main(int argc,char **argv){
+       phase_event("before-reserve");
+     }else if(m.type==A30_SCRATCH_FILE){
+       need(register_file30(&m,fds,n),cleanup_reason30);
++    }else if(m.type==A34_COPY_IO||m.type==A34_RESERVE_IO){
++      need(copy_progress34(&m,fds,n),cleanup_reason30);
+     }else if(m.type==A30_SCRATCH_CLEAN){
+       need(!n,"cleanup-fds");
+       if(!cleanup30(0)){
++        registry30.lifecycle34=A34_QUARANTINED;(void)registry_save30();
+         cleanup_refused30=1;reply.type=A30_SCRATCH_CLEAN;
+         snprintf(reply.phase,sizeof(reply.phase),"%s",cleanup_reason30);
+         dprintf(2,"{\"event\":\"scratch-delete-refused\",\"reason\":\"%s\",\"owner\":%ld,\"registered\":false}\n",cleanup_reason30,(long)state.owner);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c b/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c
+index ebad225..7d78590 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c
+@@ -183,10 +183,63 @@ int name(const char *path,int flags,...){ \
+ }
+ A27_OPEN(open)
+ A27_OPEN(open64)
++/* Selection is path-based; authority is NOT. Guardian accepts only the
++ * transferred fd matching a registered object before allowing allocation. */
++static int allocation_candidate34(int fd){
++  if(!active||lost||!scratch_sent||inside)return 0;
++  char path[128],name[4096];snprintf(path,sizeof(path),"/proc/self/fd/%d",fd);
++  ssize_t n=readlink(path,name,sizeof(name)-1);if(n<=0)return 0;name[n]=0;
++  size_t prefix=strlen(scratch_path30);
++  if(strncmp(name,scratch_path30,prefix)||name[prefix]!='/')return 0;
++  for(unsigned k=0;k<3;k++)if(!strcmp(name+prefix+1,a27_names[k]))return 1;
++  return 0;
++}
++static int fallocate_guard34(const char *symbol,int fd,off64_t at,off64_t length){
++  int(*real)(int,off64_t,off64_t)=dlsym(RTLD_NEXT,symbol);
++  if(!real)return ENOSYS;
++  int tracked=allocation_candidate34(fd),prior_errno=errno,prior_inside=inside;
++  if(tracked){
++    if(at||length<0)return EINVAL;
++    A27Message m={.type=A34_RESERVE_IO,.owner=getpid(),.originalFd=(unsigned)fd,.bytes34=(uint64_t)length};
++    snprintf(m.phase,sizeof(m.phase),"allocation-entry");inside=1;int failed=exchange(&m,&fd,1);inside=prior_inside;
++    if(failed){lost=1;errno=prior_errno;return EIO;}
++  }
++  inside=1;int error=real(fd,at,length);inside=prior_inside;
++  if(tracked){
++    A27Message m={.type=A34_RESERVE_IO,.owner=getpid(),.originalFd=(unsigned)fd,.error34=(unsigned)error};
++    snprintf(m.phase,sizeof(m.phase),"allocation-exit");inside=1;int failed=exchange(&m,&fd,1);inside=prior_inside;
++    if(failed){lost=1;errno=prior_errno;return EIO;}
++  }
++  errno=prior_errno;return error;
++}
++int posix_fallocate(int fd,off_t at,off_t length){return fallocate_guard34("posix_fallocate",fd,at,length);}
++int posix_fallocate64(int fd,off64_t at,off64_t length){return fallocate_guard34("posix_fallocate64",fd,at,length);}
+ ssize_t pwrite64(int fd,const void *bytes,size_t n,off64_t at){
+   ssize_t(*real)(int,const void*,size_t,off64_t)=dlsym(RTLD_NEXT,"pwrite64");
+   if(!real){errno=ENOSYS;return -1;}
++  int tracked=0;
++  if(active&&!lost&&scratch_sent&&!inside){
++    char path[128],name[4096];snprintf(path,sizeof(path),"/proc/self/fd/%d",fd);
++    ssize_t k=readlink(path,name,sizeof(name)-1);
++    if(k>0){name[k]=0;size_t prefix=strlen(scratch_path30);
++      if(!strncmp(name,scratch_path30,prefix)&&name[prefix]=='/'&&
++        (!strcmp(name+prefix+1,a27_names[0])||!strcmp(name+prefix+1,a27_names[1])))tracked=1;
++    }
++  }
++  if(tracked){
++    if(at<0){errno=EINVAL;return -1;}
++    A27Message m={.type=A34_COPY_IO,.owner=getpid(),.originalFd=(unsigned)fd,.offset34=(uint64_t)at,.bytes34=n};
++    snprintf(m.phase,sizeof(m.phase),"copy-entry");inside=1;int failed=exchange(&m,&fd,1);inside=0;
++    if(failed){lost=1;errno=EIO;return -1;}
++  }
+   ssize_t wrote=real(fd,bytes,n,at);
++  int write_error=errno;
++  if(tracked){
++    A27Message m={.type=A34_COPY_IO,.owner=getpid(),.originalFd=(unsigned)fd,
++      .bytes34=wrote<0?0:(uint64_t)wrote,.error34=wrote<0?(unsigned)write_error:0};
++    snprintf(m.phase,sizeof(m.phase),"copy-exit");inside=1;int failed=exchange(&m,&fd,1);inside=0;
++    if(failed){lost=1;errno=EIO;return -1;}
++  }
+   if(wrote>0&&active&&!lost&&scratch_sent&&!inside){
+     char path[128],name[4096];snprintf(path,sizeof(path),"/proc/self/fd/%d",fd);ssize_t k=readlink(path,name,sizeof(name)-1);
+     if(k>0){name[k]=0;
+@@ -197,5 +250,5 @@ ssize_t pwrite64(int fd,const void *bytes,size_t n,off64_t at){
+         inside=0;
+       }
+     }
+-  }return wrote;
++  }errno=write_error;return wrote;
+ }
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionMemory.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionMemory.node.ts
+index 2cdffa6..46f13aa 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionMemory.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionMemory.node.ts
+@@ -2,7 +2,7 @@
+  * No caller-supplied "complete"/measurement can close a source-proof gap. */
+ import { insist } from './model.ts';
+ import { freezeData } from '../serialization.ts';
+-import { resourceProof33 } from './resourceProofA33.node.ts';
++import { resourceProof34 } from './resourceProofA34.node.ts';
+ 
+ export const A22_UNPROVED_TERMS = Object.freeze([
+   'Node/V8 startup, runtime structures, allocator overhead/alignment and non-heap native allocations',
+@@ -36,7 +36,7 @@ export function a22MemoryLedger(explicitBudget: number) {
+     phases: A22_MEMORY_PHASES,
+     explicitBudget,
+     maximumBytes: null,
+-    wholeEngine: resourceProof33(),
++    wholeEngine: resourceProof34(),
+     stringRepresentation: {
+       pointerBytes: 8, pointerCompression: false,
+       source: 'Pinned V8 14.6.202.34-node.40 string-inl.h SeqTwoByteString::DataSizeFor/SizeFor',
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/mappingEvidenceA33.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/mappingEvidenceA33.node.ts
+index 5c4fd15..4476529 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/mappingEvidenceA33.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/mappingEvidenceA33.node.ts
+@@ -4,16 +4,42 @@
+ import {insist} from './model.ts';
+ type Event33=Record<string,unknown>;
+ type Mapping33={entry:Event33;exit?:Event33;vma?:Event33};
++type Segment34={id:number;mmspace:number;start:bigint;end:bigint;requestedProtection:number|null};
+ const uint=(n:unknown)=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0;
+ const positive=(n:unknown)=>uint(n)&&Number(n)>0;
+ export class MappingEvidence33{
+   private pins=new Map<number,Event33>();
+   private mappings=new Map<number,Mapping33>();
+   private unresolved=new Set<string>();
++  private segments:Segment34[]=[];
++  private lifetimeEvents:Event33[]=[];
++  private lastExit34:number|null=null;
++  private range34(start:unknown,length:unknown){
++    insist(uint(start)&&positive(length),'A34_MAPPING_RANGE');
++    const a=BigInt(start as number),bytes=(BigInt(length as number)+4095n)&~4095n;
++    insist(a%4096n===0n&&a+bytes<=0xffffffffffffffffn,'A34_MAPPING_ALIGNMENT_OR_OVERFLOW');
++    return {start:a,end:a+bytes};
++  }
++  private affect34(mmspace:number,start:bigint,end:bigint,remove:boolean,protection:number|null,id:number){
++    const next:Segment34[]=[];
++    for(const segment of this.segments){
++      if(segment.mmspace!==mmspace||segment.end<=start||segment.start>=end){next.push(segment);continue;}
++      if(segment.start<start)next.push({...segment,end:start});
++      if(!remove)next.push({...segment,start:segment.start>start?segment.start:start,
++        end:segment.end<end?segment.end:end,requestedProtection:protection});
++      if(segment.end>end)next.push({...segment,start:end});
++    }
++    insist(next.length<=100000,'A34_LIVE_MAPPING_SEGMENT_BOUND');
++    this.segments=next;
++    this.lifetimeEvents.push({id,mmspace,start:start.toString(),end:end.toString(),
++      operation:remove?'successful-unmap-or-fixed-replacement':'successful-protection-request',
++      actualPermissionsRevalidated:false});
++  }
+   observe(e:Event33){
+     const id=Number(e.id);
+     if(e.event==='kernel-pin')this.pins.set(id,e);
+     if(e.event==='memory-entry'){
++      this.lastExit34=null;
+       insist(positive(e.id)&&positive(e.tid)&&positive(e.tgid)&&positive(e.scope)&&
+         positive(e.syscall)&&Array.isArray(e.args)&&e.args.length===6,'A33_MAPPING_ENTRY');
+       insist(!this.mappings.has(id),'A33_DUPLICATE_MAPPING_ENTRY');
+@@ -34,10 +60,31 @@ export class MappingEvidence33{
+         typeof e.result==='number'&&Number.isSafeInteger(e.result),'A33_MAPPING_EXIT');
+       insist(e.failed===true||Number(e.result)>=0,'A33_SUCCESSFUL_MAPPING_RESULT');
+       mapping.exit=e;
++      this.lastExit34=id;
++      if(e.failed===false){
++        const args=mapping.entry.args as number[],mm=mapping.entry.mmspace,nr=mapping.entry.syscall;
++        if(!positive(mm))this.unresolved.add(`MAPPING_MMSPACE_UNBOUND:${id}`);
++        else if(nr===11||nr===10||nr===329){
++          const range=this.range34(args[0],args[1]);
++          if(nr!==11)insist(uint(args[2]),'A34_PROTECTION_ARGUMENT');
++          this.affect34(Number(mm),range.start,range.end,nr===11,nr===11?null:args[2],id);
++          if(nr!==11)this.unresolved.add(`POST_PROTECTION_VMA_REVALIDATION:${id}`);
++        }else if(nr===9&&(BigInt(args[3])&32n)!==0n){
++          if((BigInt(args[3])&16n)!==0n){
++            const range=this.range34(e.result,args[1]);
++            this.affect34(Number(mm),range.start,range.end,true,null,id);
++          }
++          this.unresolved.add(`ANONYMOUS_MAPPING_ALLOCATION_LIFETIME_UNPROVED:${id}`);
++        }else if(nr===25){
++          // mremap DONTUNMAP, shared mappings and kernel VMA splitting require
++          // exact post-event images. Never manufacture a release from result.
++          this.unresolved.add(`MREMAP_RESULT_AND_SOURCE_LIFETIME_UNPROVED:${id}`);
++        }
++      }
+     }
+     if(e.event==='causal-vma'){
+       const mapping=this.mappings.get(id),pin=this.pins.get(id);
+-      insist(mapping&&pin&&mapping.exit?.failed===false&&!mapping.vma&&mapping.entry.syscall===9,
++      insist(mapping&&pin&&mapping.exit?.failed===false&&!mapping.vma&&mapping.entry.syscall===9&&this.lastExit34===id,
+         'A33_VMA_WITHOUT_SUCCESSFUL_MAPPING');
+       const args=mapping.entry.args as number[];
+       insist(uint(e.address)&&positive(e.start)&&positive(e.end)&&uint(e.offset)&&
+@@ -53,6 +100,15 @@ export class MappingEvidence33{
+       // PROT_NONE means no rwx; Linux may add READ to WRITE on this architecture,
+       // so an exact permissions relationship remains an explicit open proof.
+       mapping.vma=e;
++      const mm=mapping.entry.mmspace;
++      if((BigInt(args[3])&0x40100n)!==0n){
++        this.unresolved.add(`GROWSDOWN_OR_HUGEPAGE_LIFETIME_UNPROVED:${id}`);
++      }else if(positive(mm)){
++        const mapped=this.range34(e.address,args[1]);
++        if((BigInt(args[3])&16n)!==0n)this.affect34(Number(mm),mapped.start,mapped.end,true,null,id);
++        this.segments.push({id,mmspace:Number(mm),...mapped,requestedProtection:args[2]});
++        insist(this.segments.length<=100000,'A34_LIVE_MAPPING_SEGMENT_BOUND');
++      }else this.unresolved.add(`MAPPING_MMSPACE_UNBOUND:${id}`);
+       if(pin.dev!==e.dev||pin.inode!==e.inode)
+         this.unresolved.add(`DESCRIPTOR_VMA_IDENTITY_TRANSLATION_UNPROVED:${id}:${String(pin.dev)}:${String(pin.inode)}:${e.dev}:${String(e.inode)}`);
+       this.unresolved.add(`VMA_PROTECTION_COW_AND_LIFETIME_UNPROVED:${id}`);
+@@ -66,6 +122,9 @@ export class MappingEvidence33{
+         this.unresolved.add(`SUCCESSFUL_FILE_MAPPING_WITHOUT_VMA:${id}`);
+     }
+     return {relationships:[...this.mappings].map(([id,m])=>({id,entry:m.entry,exit:m.exit??null,vma:m.vma??null,
+-      descriptor:this.pins.get(id)??null})),unresolved:[...this.unresolved],runtimeClosureComplete:false as const};
++      descriptor:this.pins.get(id)??null})),unresolved:[...this.unresolved],
++      mappingLifetimes:{trackedDomain:'file-backed mappings with causal snapshots, not all anonymous allocations',
++        live:this.segments.map(s=>({...s,start:s.start.toString(),end:s.end.toString()})),
++        events:this.lifetimeEvents,complete:false},runtimeClosureComplete:false as const};
+   }
+ }
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts
+index 9236907..af0cc09 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts
+@@ -142,6 +142,7 @@ export function collectCurrentRuntime28(path:string){
+     'SCM_RIGHTS_PAYLOAD_SUPPLEMENTAL_NOT_KERNEL_TRANSFER_PROOF','EXACT_CLONE3_ARGUMENT_AND_FD_LINEAGE_RECONSTRUCTION');
+   return Object.freeze({traceSHA256:hash.digest('hex'),currentPins:[...pins.values()],mappedIds:[...mapped],loads,unresolved,
+     mappingRelationships:mappingProof.relationships,
++    mappingLifetimes:mappingProof.mappingLifetimes,
+     scopedPinCount,
+     approvedNodeTgids:[...nodeTgids],
+     actualNodeThreads:[...threadPairs].filter(pair=>nodeTgids.has(Number(pair.split(':')[0]))).length,
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeTraceA28.node.c b/artifacts/rahal/lib/rawEvidence/persistence/runtimeTraceA28.node.c
+index 1b2360a..40ea3e9 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeTraceA28.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeTraceA28.node.c
+@@ -369,8 +369,9 @@ static void isolated_memory(Task *t){
+   freeze(t);uint64_t id=sequence+1;int held=-1;
+   if(t->nr==SYS_mmap&&!(t->args[3]&MAP_ANONYMOUS))held=pin(t,(int)t->args[4],id);
+   snapshot(t,"before",id);
+-  emit("{\"event\":\"memory-entry\",\"id\":%llu,\"scope\":%llu,\"tid\":%ld,\"tgid\":%ld,\"syscall\":%llu,\"args\":[%llu,%llu,%llu,%llu,%llu,%llu]}\n",
+-    (unsigned long long)id,(unsigned long long)t->last_scope30,(long)t->tid,(long)t->tgid,(unsigned long long)t->nr,(unsigned long long)t->args[0],(unsigned long long)t->args[1],
++  emit("{\"event\":\"memory-entry\",\"id\":%llu,\"scope\":%llu,\"tid\":%ld,\"tgid\":%ld,\"mmspace\":%llu,\"fdtable\":%llu,\"epoch\":%llu,\"syscall\":%llu,\"args\":[%llu,%llu,%llu,%llu,%llu,%llu]}\n",
++    (unsigned long long)id,(unsigned long long)t->last_scope30,(long)t->tid,(long)t->tgid,
++    (unsigned long long)t->mmspace,(unsigned long long)t->fdtable,(unsigned long long)t->epoch,(unsigned long long)t->nr,(unsigned long long)t->args[0],(unsigned long long)t->args[1],
+     (unsigned long long)t->args[2],(unsigned long long)t->args[3],(unsigned long long)t->args[4],(unsigned long long)t->args[5]);
+   resume(t,0);
+   for(;;){
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/scratchRegistryA30.node.h b/artifacts/rahal/lib/rawEvidence/persistence/scratchRegistryA30.node.h
+index f9ddd35..aceada4 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/scratchRegistryA30.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/scratchRegistryA30.node.h
+@@ -7,6 +7,7 @@
+ #define A30_REGISTRY ".a30-scratch-registry"
+ #define A30_REGISTRY_TMP ".a30-scratch-registry.pending"
+ #define A30_OBJECTS 4
++#include "scratchProgressA34.node.h"
+ #ifndef A30_TEST_POINT
+ #define A30_TEST_POINT(name) phase_event(name)
+ #endif
+@@ -18,6 +19,7 @@ typedef struct {
+   char name[32],operation[24],role[32],finalDigest[65];
+   pid_t creator;uint64_t creatorStart;
+   unsigned openedFd,state; /* 1=live, 2=durable unlink intent, 3=unlinked */
++  A34Progress progress34;
+ } A30Object;
+ typedef struct {
+   uint32_t magic,version,count,removed;
+@@ -28,6 +30,7 @@ typedef struct {
+   char rootOperation[24],rootRole[32];
+   char name[96];
+   A30Object objects[A30_OBJECTS];
++  unsigned lifecycle34;uint64_t transition34;
+ } A30Registry;
+ static A30Registry registry30;
+ static int object_fds30[A30_OBJECTS]={-1,-1,-1,-1};
+@@ -89,9 +92,9 @@ static int register_root30(const A27Message *m,const int *fds,unsigned n){
+     fstatat(fds[0],m->path,&named,AT_SYMLINK_NOFOLLOW)||
+     named.st_dev!=dir.dev||named.st_ino!=dir.ino||dir.dev!=parent.dev||dir.mount!=parent.mount)
+     return refuse30("A30_ROOT_CREATION_IDENTITY");
+-  registry30=(A30Registry){.magic=0x41333052,.version=1,.sourceDev=state.rootDev,
++  registry30=(A30Registry){.magic=0x41333052,.version=2,.sourceDev=state.rootDev,
+     .sourceIno=state.rootIno,.owner=state.owner,.ownerStart=state.ownerStart,.parent=parent,.root=dir,
+-    .rootOpenedFd=m->originalFd,.parentOpenedFd=m->index};
++    .rootOpenedFd=m->originalFd,.parentOpenedFd=m->index,.lifecycle34=A34_REGISTERED};
+   snprintf(registry30.rootOperation,sizeof(registry30.rootOperation),"mkdirat+openat");
+   snprintf(registry30.rootRole,sizeof(registry30.rootRole),"private-Scratch-root");
+   snprintf(registry30.name,sizeof(registry30.name),"%s",m->path);
+@@ -118,6 +121,7 @@ static int register_file30(const A27Message *m,const int *fds,unsigned n){
+   unsigned at=registry30.count++;
+   A30Object *o=&registry30.objects[at];
+   *o=(A30Object){.identity=id,.creator=state.owner,.creatorStart=state.ownerStart,.openedFd=m->originalFd,.state=1};
++  o->progress34.phase=A34_REGISTERED;
+   snprintf(o->name,sizeof(o->name),"%s",a27_names[role<3?role:0]);
+   if(role==3)snprintf(o->name,sizeof(o->name),"catalog.sqlite-journal");
+   snprintf(o->operation,sizeof(o->operation),"open(O_CREAT|O_EXCL)");
+@@ -127,6 +131,42 @@ static int register_file30(const A27Message *m,const int *fds,unsigned n){
+     o->name,(unsigned long long)id.ino,o->openedFd,(long)o->creator);
+   return registry_save30();
+ }
++/* Every copy intent is fsynced before the Owner is allowed to write. Only a
++ * transferred descriptor matching a registered object can update this state.
++ * A lost completion retains an in-flight intent for quarantine/recovery. */
++static int copy_progress34(const A27Message *m,const int *fds,unsigned n){
++  if(n!=1||m->owner!=state.owner||registry30.removed||registry30.lifecycle34>=A34_CLOSE_UNCERTAIN||registry30.transition34==UINT64_MAX)
++    return refuse30("A34_COPY_MESSAGE");
++  A30Object *o=NULL;
++  for(unsigned k=0;k<registry30.count;k++)if(registry30.objects[k].openedFd==m->originalFd&&
++    same30(fds[0],&registry30.objects[k].identity,0))o=&registry30.objects[k];
++  if(!o)return refuse30("A34_UNREGISTERED_COPY_DESCRIPTOR");
++  int role=role30(o->name);
++  if(role<0||role>2||(role==2&&m->type!=A34_RESERVE_IO))return refuse30("A34_COPY_ROLE");
++  if(m->type==A34_RESERVE_IO){
++    if(registry30.transition34||m->offset34)return refuse30("A34_ALLOCATION_AFTER_COPY_OR_OFFSET");
++    uint64_t maximum=role==2?4194304:state.sources[role].size;
++    if(!strcmp(m->phase,"allocation-entry")){
++      if((role==2&&(m->bytes34<32768||m->bytes34%32768))||
++        (role<2&&m->bytes34!=maximum)||!allocation_entry34(&o->progress34,m->bytes34,maximum))
++        return refuse30("A34_ALLOCATION_RANGE");
++    }else if(!strcmp(m->phase,"allocation-exit")){
++      if(!allocation_exit34(&o->progress34,m->error34))return refuse30("A34_ALLOCATION_COMPLETION");
++    }else return refuse30("A34_ALLOCATION_STAGE");
++  }else if(!strcmp(m->phase,"copy-entry")){
++    if(!progress_entry34(&o->progress34,m->offset34,m->bytes34,state.sources[role].size))
++      return refuse30("A34_COPY_RANGE_OR_SEQUENCE");
++  }else if(!strcmp(m->phase,"copy-exit")){
++    if(!progress_exit34(&o->progress34,m->bytes34,m->error34))return refuse30("A34_COPY_COMPLETION");
++  }else return refuse30("A34_COPY_STAGE");
++  struct stat st;if(fstat(fds[0],&st)||st.st_blocks<0||st.st_size<0)return refuse30("A34_COPY_ALLOCATION");
++  o->progress34.observedLogicalBytes=(uint64_t)st.st_size;
++  o->progress34.allocatedBlocks=(uint64_t)st.st_blocks;
++  registry30.lifecycle34=o->progress34.phase;
++  if(m->type==A34_COPY_IO)registry30.transition34++;
++  close(fds[0]);
++  return registry_save30();
++}
+ static int copied_lifecycle30(void){
+   unsigned mask=0;
+   for(unsigned k=0;k<registry30.count;k++){
+@@ -138,13 +178,17 @@ static int copied_lifecycle30(void){
+       if(fstat(object_fds30[k],&st)||st.st_size!=(off_t)state.sources[role].size||
+         a27_digest(object_fds30[k],o->finalDigest)||strcmp(o->finalDigest,state.sources[role].sha))
+         return refuse30("A30_COPY_LIFECYCLE_DIGEST");
++      if(o->progress34.inFlight||o->progress34.allocationInFlight||o->progress34.lastErrno||o->progress34.allocationErrno||
++        o->progress34.fallocationSuccessfulBytes!=state.sources[role].size||
++        o->progress34.writtenEnd!=state.sources[role].size)return refuse30("A34_COPY_COVERAGE_UNPROVED");
++      o->progress34.phase=A34_COPY_VERIFIED;
+     }else{
+       struct stat st;if(fstat(object_fds30[k],&st)||st.st_size<32768||st.st_size>4194304||st.st_size%32768)
+         return refuse30("A30_SHM_LIFECYCLE_EXTENT");
+     }
+   }
+   if(!(mask&1)||((mask&2)!=0)!=(state.sources[1].ino!=0))return refuse30("A30_COPY_LIFECYCLE_INVENTORY");
+-  return registry_save30();
++  registry30.lifecycle34=A34_COPY_VERIFIED;return registry_save30();
+ }
+ static int root_intact30(void){
+   int parent=absolute_dir30(state.stage);struct stat named;
+@@ -209,9 +253,11 @@ static int cleanup30(int recovering){
+   if(!intact())return refuse30("A30_SOURCE_NOT_INTACT");
+   if(!work_empty(0)||!auxiliary_empty(0)||!owner_children_empty())
+     return refuse30("A30_WORK_NOT_REAPED");
++  if(registry30.removed!=1){registry30.lifecycle34=A34_CLOSE_UNCERTAIN;if(!registry_save30())return 0;}
+   if(!owner_fds_closed30(recovering))return 0;
+   if(registry30.removed==1)return 1;
+   if(!root_intact30()||!enumerate30(0))return 0;
++  registry30.lifecycle34=A34_CLEANING;if(!registry_save30())return 0;
+   A30_TEST_POINT("cleanup-enumerated");
+   /* Validate every live descriptor and lifecycle before deleting any object. */
+   for(unsigned k=0;k<registry30.count;k++){
+@@ -249,7 +295,7 @@ static int cleanup30(int recovering){
+   if(unlinkat(stage,registry30.name,AT_REMOVEDIR)||fsync(stage))return refuse30("A30_ROOT_REMOVE");
+   struct stat gone;if(!fstatat(stage,registry30.name,&gone,AT_SYMLINK_NOFOLLOW)||errno!=ENOENT)
+     return refuse30("A30_ROOT_NOT_GONE");
+-  registry30.removed=1;if(!registry_save30())return 0;
++  registry30.removed=1;registry30.lifecycle34=A34_RELEASED;if(!registry_save30())return 0;
+   for(unsigned k=0;k<registry30.count;k++){if(object_fds30[k]>=0)close(object_fds30[k]);object_fds30[k]=-1;}
+   dprintf(1,"{\"event\":\"scratch-cleaned-native\",\"registeredObjects\":%u,\"recursive\":false,\"directoryFsynced\":true,\"parentFsynced\":true}\n",registry30.count);
+   return 1;
+@@ -260,12 +306,13 @@ static int registry_restore30(void){
+   int good=!fstat(fd,&st)&&S_ISREG(st.st_mode)&&st.st_size==sizeof(registry30)&&st.st_nlink==1&&
+     st.st_uid==geteuid()&&(st.st_mode&0777)==0600&&read(fd,&registry30,sizeof(registry30))==sizeof(registry30);
+   close(fd);
+-  if(!good||registry30.magic!=0x41333052||registry30.version!=1||registry30.count>A30_OBJECTS||
++  if(!good||registry30.magic!=0x41333052||registry30.version!=2||registry30.count>A30_OBJECTS||
+     registry30.sourceDev!=state.rootDev||registry30.sourceIno!=state.rootIno||
+     registry30.owner!=state.owner||registry30.ownerStart!=state.ownerStart||
+     !memchr(registry30.name,0,sizeof(registry30.name))||strchr(registry30.name,'/')||
+     strncmp(registry30.name,"rahal-v2-stage-",15))return refuse30("A30_REGISTRY_INVALID");
+-  if(registry30.removed>2)return refuse30("A30_REGISTRY_ROOT_STATE");
++  if(registry30.removed>2||registry30.lifecycle34<A34_REGISTERED||registry30.lifecycle34>A34_RELEASED)
++    return refuse30("A30_REGISTRY_ROOT_STATE");
+   if(registry30.removed==1)return 1;
+   scratch=openat(stage,registry30.name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+   if(scratch<0&&errno==ENOENT&&registry30.removed==2){
+@@ -275,6 +322,17 @@ static int registry_restore30(void){
+   }
+   if(scratch<0||!root_intact30())return refuse30("A30_RECOVERY_ROOT");
+   for(unsigned k=0;k<registry30.count;k++){
++    const A34Progress *progress=&registry30.objects[k].progress34;
++    int role=role30(registry30.objects[k].name);
++    if(role<0||role>2||progress->phase<A34_REGISTERED||progress->phase>A34_RELEASED||
++      progress->inFlight>1||progress->allocationInFlight>1||
++      ((progress->inFlight||progress->allocationInFlight)&&progress->phase!=A34_COPY_INTENT)||
++      (progress->inFlight&&progress->allocationInFlight)||progress->allocationErrno>4095)
++      return refuse30("A34_RECOVERY_PROGRESS_STATE");
++    if(role<2&&(progress->writtenEnd>state.sources[role].size||
++      progress->pendingOffset>state.sources[role].size||
++      progress->pendingBytes>state.sources[role].size-progress->pendingOffset))
++      return refuse30("A34_RECOVERY_PROGRESS_RANGE");
+     A30Object *o=&registry30.objects[k];
+     if(!memchr(o->name,0,sizeof(o->name))||role30(o->name)<0||o->state<1||o->state>3||
+       !memchr(o->finalDigest,0,sizeof(o->finalDigest)))return refuse30("A30_REGISTRY_OBJECT_INVALID");
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts
+new file mode 100644
+index 0000000..b46406c
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts
+@@ -0,0 +1,73 @@
++/** Source-derived improvements only. This cannot grant preventive admission. */
++import {freezeData} from '../serialization.ts';
++import {CATALOG_BOUNDS28} from './inspectionLimitsA33.node.ts';
++import {resourceProof33,maximumLive33} from './resourceProofA33.node.ts';
++export const READER_LIFETIMES34=freezeData([
++  {term:'native Reader row arena',source:'catalogReaderA28.node.c#Reader.row',maximumInstances:null,perInvocationMaximumInstances:1,
++    maximumPayload:CATALOG_BOUNDS28.rowBytes,overhead:null,start:'begin',end:'destroy',
++    overlap:'SQLite transient result and JS native-to-Buffer conversion may coexist',release:'sqlite3 destructor after final reference',enforcement:'ROWMAX, send, fail'},
++  {term:'SQLite result transient copy',source:'catalogReaderA28.node.c#send',maximumInstances:null,
++    maximumPayload:CATALOG_BOUNDS28.rowBytes,overhead:null,start:'sqlite3_result_blob SQLITE_TRANSIENT',end:'SQLite releases result',
++    overlap:'Native row arena and next JS Buffer must coexist conservatively',release:'same-engine statement release',enforcement:'ROWMAX; SQLite allocator total unproved'},
++  {term:'JS wire arena',source:'catalogAcquireA28.node.ts#acquirePrivateRowBody28',maximumInstances:null,perInvocationMaximumInstances:1,
++    maximumPayload:CATALOG_BOUNDS28.bodyBytes+32,overhead:null,start:'Buffer.allocUnsafeSlow',end:'observation/wire ownership released',
++    overlap:'Receiver owns a second copy while source arena remains retained',release:'all JS retainers released; timing unproved',enforcement:'chunk length before arena.set'},
++  {term:'receiver copy',source:'boundedObservation.node.ts#BoundedV2PhysicalObservation.receiver',maximumInstances:null,perInvocationMaximumInstances:1,
++    maximumPayload:CATALOG_BOUNDS28.bodyBytes+32,overhead:null,start:'receiver allocation',end:'all observation retainers released',
++    overlap:'Source arena, native row/result and comparator coexist',release:'private observation destruction unproved',enforcement:'receiver expected length and digest'},
++]);
++export const DISK_LIFETIMES34=freezeData([
++  {term:'MAIN',source:'scratchRegistryA30.node.h#copy_progress34/copied_lifecycle30',
++    bound:'copy offset+request <= pinned source size before pwrite; whole-lifecycle growth unproved',
++    start:'exclusive create registered before any copy byte',end:'Guardian physical registered unlink + parent fsync',payload:null,overhead:null},
++  {term:'WAL',source:'storeOwnership.node.ts#inspectV2A24OwnershipFixture; scratchRegistryA30.node.h#copied_lifecycle30',
++    bound:'source presence must match copied inventory; source-sized copy, digest and writtenEnd required',
++    start:'registered exclusive create if source present',end:'same registered unlink proof, not Worker exit alone',payload:null,overhead:null},
++  {term:'SHM',source:'scratchRegistryA30.node.h#copied_lifecycle30',
++    bound:'reconstruction, never source copy; existing 32768..4194304 aligned logical-size checks are not physical capacity',
++    start:'registered reconstructed sidecar',end:'Guardian physical registered unlink after all users closed',payload:null,overhead:null},
++  {term:'SQLiteTemp',source:'catalogReaderA28.node.c#begin/next',
++    bound:'parser/pager/temp allocation semantics and preventive maximum not established',
++    start:'engine bootstrap conservatively',end:'engine final physical destruction not yet proved',payload:null,overhead:null},
++  {term:'WorkerFiles',source:'inspectionGuardianA27.node.c#quarantine_recovery',
++    bound:'unregistered artifacts never receive cleanup authority',
++    start:'Worker bootstrap conservatively',end:'all children reaped AND exact registered-object cleanup; other artifacts remain unknown',payload:null,overhead:null},
++  {term:'Scratch',source:'scratchRegistryA30.node.h#register_root30/cleanup30',
++    bound:'one registered root per registry; concurrent registry/actor count and directory allocation unknown',
++    start:'exclusive root creation transferred by SCM_RIGHTS',end:'durable root unlink intent + rmdir + parent fsync',payload:null,overhead:null},
++  {term:'Registry',source:'scratchRegistryA30.node.h#registry_save30',
++    bound:'sizeof(A30Registry) per image, pending+current can coexist; filesystem blocks/quota/CoW unknown',
++    start:'first durable root registration',end:'registered scratch removed before registry and lease-marker release',payload:null,overhead:null},
++  {term:'CleanupJournal',source:'scratchRegistryA30.node.h#cleanup30/registry_save30',
++    bound:'aliases physical Registry record; do not subtract shared charge without identity/lifetime proof',
++    start:'before first registered unlink intent',end:'post-unlink fsync and durable removed state',payload:null,overhead:null},
++  {term:'RecoveryMetadata',source:'inspectionGuardianA27.node.c#quarantine_recovery/release_proved',
++    bound:'Owner loss records QUARANTINED where writable; failed journal preserves uncertainty/lease',
++    start:'lease marker/source authority bootstrap',end:'explicit recovery plus physical cleanup before final lease release',payload:null,overhead:null},
++  {term:'OtherBoundedArtifacts',source:'runtimeTraceA28.node.c#emit',
++    bound:'LOGMAX=268435456 trace payload only; helper artifacts/counts and filesystem metadata still unknown',
++    start:'tracer/helper bootstrap',end:'all retainers, descendants and physical artifacts reconciled',payload:null,overhead:null},
++]);
++export function resourceProof34(){
++  const base=resourceProof33();
++  const memoryTerms=base.memory.terms.map(t=>t.id==='NodeV8'?{...t,
++    capacityOrigin:'Canonical Node executable/support identities and SQLite/N-API compatibility accepted; preventive V8/process heap maximum still unproved'}:t);
++  return freezeData({...base,memory:{...base.memory,terms:memoryTerms,...maximumLive33(memoryTerms)},
++    reader:READER_LIFETIMES34,diskLifetimes:DISK_LIFETIMES34,
++    derivations:{maximumFrames:CATALOG_BOUNDS28.rows+CATALOG_BOUNDS28.projections,
++      maximumCells:CATALOG_BOUNDS28.rows*8,
++      simultaneousWirePayloadBytes:2*(CATALOG_BOUNDS28.bodyBytes+32),
++      meaning:'Per-invocation payload-only source maxima; simultaneous global invocation count remains unknown'},
++    nativeLifecycle:{source:'scratchRegistryA30.node.h#copy_progress34/cleanup30',
++      registrySlots:4,copyDigestCompletion:'writtenEnd == pinned source size AND exact digest',
++      journal:'fsync intent before pwrite; fsync completion before Owner acknowledgement',
++      extentOwnership:'registered inode and pinned Guardian descriptor retained until physical unlink/root removal',
++      partialCopy:'durable COPY_INTENT/COPY_PARTIAL/COPY_FAILED; unknown completion is not released',
++      enospc:'recorded write errno when message channel/journal remain writable; failed journal leaves quarantine',
++      uncertainClose:'CLOSE_UNCERTAIN until actual Owner fd scan and worker/child reap checks',
++      abi:'private registry version 2; version 1 records refused, never reinterpreted'},
++    filesystem:{source:'mapping-forensic-a34 + Guardian fstat/statx records',
++      quotaGuarantee:null,copyOnWriteReservationGuarantee:null,metadataMaximum:null,
++      capacityStatus:'NOT_RESERVED',release:'sole Guardian, registered objects, durable unlink intent and parent fsync'},
++    preventiveReservationComplete:false,accountingComplete:false,maximumEngineBytes:null});
++}
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/scratchProgressA34.node.h b/artifacts/rahal/lib/rawEvidence/persistence/scratchProgressA34.node.h
+new file mode 100644
+index 0000000..a3103df
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/scratchProgressA34.node.h
+@@ -0,0 +1,37 @@
++/* Durable per-object state; shared by the real Owner interposer and Guardian.
++ * Allocation evidence is NOT filesystem capacity admission. */
++#ifndef RAHAL_PROGRESS_A34
++#define RAHAL_PROGRESS_A34
++enum {A34_REGISTERED=1,A34_COPY_INTENT,A34_COPY_PARTIAL,A34_COPY_FAILED,
++  A34_COPY_VERIFIED,A34_CLOSE_UNCERTAIN,A34_CLEANING,A34_QUARANTINED,A34_RELEASED};
++typedef struct {
++  uint64_t writtenEnd,pendingOffset,pendingBytes,observedLogicalBytes,allocatedBlocks;
++  uint64_t allocationRequestedBytes,fallocationSuccessfulBytes;
++  unsigned phase,inFlight,lastErrno;
++  unsigned allocationInFlight,allocationErrno;
++} A34Progress;
++static inline int allocation_entry34(A34Progress *p,uint64_t bytes,uint64_t maximum){
++  if(p->inFlight||p->allocationInFlight||p->writtenEnd||bytes>maximum||
++    (p->phase!=A34_REGISTERED&&p->phase!=A34_COPY_FAILED))return 0;
++  p->allocationRequestedBytes=bytes;p->allocationInFlight=1;p->phase=A34_COPY_INTENT;return 1;
++}
++static inline int allocation_exit34(A34Progress *p,unsigned error){
++  if(!p->allocationInFlight||error>4095)return 0;
++  p->allocationInFlight=0;p->allocationErrno=error;
++  p->fallocationSuccessfulBytes=error?0:p->allocationRequestedBytes;
++  p->phase=error?A34_COPY_FAILED:A34_REGISTERED;return 1;
++}
++static inline int progress_entry34(A34Progress *p,uint64_t offset,uint64_t bytes,uint64_t maximum){
++  if(p->inFlight||p->allocationInFlight||p->allocationErrno||
++    (maximum&&p->fallocationSuccessfulBytes!=maximum)||
++    (p->phase!=A34_REGISTERED&&p->phase!=A34_COPY_PARTIAL&&p->phase!=A34_COPY_FAILED)||
++    offset!=p->writtenEnd||offset>maximum||bytes>maximum-offset)return 0;
++  p->pendingOffset=offset;p->pendingBytes=bytes;p->inFlight=1;p->phase=A34_COPY_INTENT;return 1;
++}
++static inline int progress_exit34(A34Progress *p,uint64_t bytes,unsigned error){
++  if(!p->inFlight||bytes>p->pendingBytes||(error&&bytes))return 0;
++  p->lastErrno=error;p->inFlight=0;
++  if(error){p->phase=A34_COPY_FAILED;return 1;}
++  p->writtenEnd=p->pendingOffset+bytes;p->phase=A34_COPY_PARTIAL;return 1;
++}
++#endif
+diff --git a/scripts/p212/README-a34.md b/scripts/p212/README-a34.md
+new file mode 100644
+index 0000000..15b141b
+--- /dev/null
++++ b/scripts/p212/README-a34.md
+@@ -0,0 +1,74 @@
++# A34 — isolated U2 source wave
++
++No API/application entry point invokes these build/diagnostic tools. No
++production runtime, database, migration, deployment or admission is selected.
++U1 remains CLOSED; U2 OPEN; U3/U4 NOT ACTIVATED. Application admission CLOSED,
++native materialization REFUSED, capacity NOT_RESERVED, accounting incomplete.
++
++## Actual source changes
++
++* The real Owner's retained `pwrite64` interposer asks the Guardian to persist a
++  registered-descriptor copy intent **before** writing. It reports the actual
++  partial result or errno afterward. Guardian checks identity, ordered ranges
++  and source-sized coverage; complete-copy digest checks remain mandatory.
++  Path text selects diagnostic messages only; it never authorizes cleanup.
++  `posix_fallocate`/`posix_fallocate64` are also journaled before/after the real
++  call; failed allocation records errno/uncertainty, and copy cannot precede
++  successful source-sized allocation. This is not a quota/CoW guarantee.
++* Private SCM message and scratch-registry ABI were extended. Registry version
++  is now **2**. Old version-1 records are refused, not upgraded or reinterpreted.
++  Durable copy, close uncertainty, cleaning, quarantine and release states
++  retain existing source-continuity, worker reap and physical-unlink checks.
++* This does not prove coverage of every write syscall, SHM mutation, checkpoint
++  or actor-failure path. Unobserved writes cannot manufacture copy coverage.
++  Full real Owner/Guardian lifecycle acceptance is deferred.
++* Native memory-entry events now carry actual tracer mmspace/fdtable/epoch.
++  Receipt validation tracks file-backed interval splits, unmap, fixed
++  replacement and requested protection changes per mmspace. Failed calls do
++  not release intervals. mremap, COW, anonymous allocations and missing
++  post-protection validation remain explicitly unproved.
++* The physical reader checks 63 schema objects: nine tables, 54 indexes
++  (46 explicit + eight PK autoindexes), zero U2 triggers/views. Existing exact
++  definitions, generated columns, CHECKs, FK actions/timing and comparator are
++  retained. This count check is not a successful file-backed observation.
++* Native-frame receipt checks bind frames to rows + 86 projections and cap
++  cells by the source-derived maximum width eight.
++* The binary receiver now enforces 32,768-byte cells, 65,536-byte rows and
++  262,144-byte complete wire before decoding/receiver allocation. Its old
++  missing cell bound was found by the new limit-plus-one case.
++* R3/R5 matrices expose real local lifetimes/overlap and all ten disk terms.
++  Native layout helpers measure compiler-derived **static payload only**.
++  Global instance counts, allocator overhead, quotas/CoW and whole-engine
++  maxima remain null. The unconditional memory-admission refusal remains.
++
++## Tools and source binding
++
++* `mapping-forensic-a34.py/.c`: one same-FD read-only mmap control, path and FD
++  statx/mount IDs, loader maps, one map_files readlink, dual-tool runtime hashes.
++  Modern-kernel unexplained mismatches remain UNKNOWN; no pathname/hash waiver.
++* `runtime-snapshot-a34.mjs` and `executed-images-a34.py`: actual isolated Node
++  image/ELF/PT_LOAD/build-ID/smaps ledger, supplementary and explicitly
++  posthoc. No claim that Owner/Guardian/Worker were traced or COW closed.
++* `prepare-sqlite-sdk-a34.py`: extracts matching SQLite 3.54.0 headers from
++  source archive `263f639e…27fa2e`, selected by the preserved authenticated
++  Node release manifest. No installation, package/configuration change or
++  system-SQLite substitution.
++* `build-check-a34.mjs`: targeted compiler/link/type/parse and directly
++  affected source checks; filtered child environment, command-scoped support
++  path, approved runtime hashes before/after. Nonzero/incomplete checks fail.
++* `native-layout-a34.c`, `progress-build-a34.c`, `source-check-a34.ts`:
++  narrow new-source checks only. No existing acceptance test was modified.
++* `export-matrices-a34.ts`: expected catalog/guards, resource lifetimes, native
++  layout receipt and /tmp parent metadata, never a database connection.
++* `external-build-a34.py`/`capabilities-a34.c`: source-manifest-bound Ubuntu
++  24.04 x64 VM runner. VM/capability/runtime mismatch stops before build or
++  qualification. No privilege or security-policy changes. Only compile this
++  capability probe in Replit; do not execute another unchanged ptrace probe.
++  External runtime/SDK/dependency provisioning remains separate. Full native
++  tracing capability and integrated qualification are not asserted by the
++  subset preflight or successful build.
++
++All generated outputs belong under ignored `generated-artifacts/p212-a34`.
++The exported source package includes full changed files, a unified patch and
++the complete expanded source identity for review. Prior A28/A29/A30/A33
++receipts and the historical specification fixture must remain unchanged.
+diff --git a/scripts/p212/build-check-a34.mjs b/scripts/p212/build-check-a34.mjs
+new file mode 100644
+index 0000000..4538923
+--- /dev/null
++++ b/scripts/p212/build-check-a34.mjs
+@@ -0,0 +1,72 @@
++// Compile/parse/source-assertion checks only. No complete qualification suite.
++import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
++import {spawnSync} from 'node:child_process';
++import {createHash} from 'node:crypto';
++import {sourceIdentity} from './source-identity.mjs';
++const out=process.argv[2]??'generated-artifacts/p212-a34/build-final';
++if(!/^generated-artifacts\/p212-a34\/build-[a-z0-9-]+$/.test(out))throw Error('ISOLATED_BUILD_OUTPUT_REQUIRED');
++mkdirSync(out,{recursive:false});
++const env={PATH:process.env.PATH,HOME:process.env.HOME,TMPDIR:'/tmp'};
++const records=[];
++function run(label,args,scopedEnv=env){
++  const p=spawnSync(args[0],args.slice(1),{env:scopedEnv,encoding:'utf8',timeout:60000});
++  writeFileSync(`${out}/${label}.stdout`,p.stdout??'');writeFileSync(`${out}/${label}.stderr`,p.stderr??String(p.error??''));
++  records.push({label,command:args,exitCode:p.status,error:p.error?.message??null});
++  return p.status===0;
++}
++const native='artifacts/rahal/lib/rawEvidence/persistence/';
++const includes='generated-artifacts/p212-a33/runtime-recovery-public-verifier/headers/node-v26.13.0/include/node';
++const flags=['-std=c11','-O2','-Wall','-Wextra','-Werror=implicit-function-declaration'];
++run('guardian',['cc',...flags,native+'inspectionGuardianA27.node.c','-o',out+'/guardian','-ldl']);
++run('tracer',['cc',...flags,native+'runtimeTraceA28.node.c','-o',out+'/tracer']);
++for(const [name,extra] of [['guardian',[]],['tracer',['-DA34_TRACE']]]){
++  if(run(name+'-layout-build',['cc',...flags,...extra,'scripts/p212/native-layout-a34.c','-o',out+'/'+name+'-layout','-ldl']))
++    run(name+'-layout',[out+'/'+name+'-layout']);
++}
++run('lease',['cc',...flags,'-fPIC','-shared','-I'+includes,native+'inspectionLeaseA27.node.c','-o',out+'/lease.node','-ldl','-pthread']);
++if(run('copy-progress-build',['cc',...flags,'scripts/p212/progress-build-a34.c','-o',out+'/progress']))
++  run('copy-progress-state-check',[out+'/progress']);
++run('python-parse',['python','-c',"import ast,pathlib; files=list(pathlib.Path('scripts/p212').glob('*a34.py')); [ast.parse(p.read_text()) for p in files]; print('Parsed',len(files),'A34 Python sources')"]);
++run('node-parse',['node','--check','scripts/p212/runtime-snapshot-a34.mjs']);
++// Native SQLite extension build uses ONLY an already retained matching header.
++// Do not create fake SQLite defines or install a different SQLite SDK.
++const sdk='generated-artifacts/p212-a34/sqlite-sdk';
++let sqliteHeaderAvailable=false;
++try{
++  const sdkReceipt=JSON.parse(readFileSync(sdk+'/receipt.json','utf8'));
++  sqliteHeaderAvailable=sdkReceipt.archiveSHA256==='263f639ecfa7a17b49438d76cdbf9aff73179e3c7cb789da69b900718427fa2e'
++    &&['sqlite3.h','sqlite3ext.h'].every(name=>createHash('sha256').update(readFileSync(sdk+'/'+name)).digest('hex')===sdkReceipt.headers[name]);
++}catch{}
++if(sqliteHeaderAvailable)run('catalog-reader',['cc',...flags,'-fPIC','-shared','-I'+sdk,native+'catalogReaderA28.node.c','-o',out+'/catalog-reader.so']);
++else records.push({label:'catalog-reader',exitCode:null,blocked:'Matching SQLite 3.54.0 SQLITE_LIMIT_SCHEMA header not retained at approved headers location'});
++run('external-capabilities-build',['cc',...flags,'scripts/p212/capabilities-a34.c','-o',out+'/external-capabilities-NOT-RUN']);
++run('changed-u2-types',['pnpm','exec','tsc','--strict','--noEmit','--allowImportingTsExtensions','--moduleResolution','bundler',
++  '--module','esnext','--target','es2022','--skipLibCheck','--esModuleInterop','--typeRoots','artifacts/rahal/node_modules/@types',
++  '--types','node','--lib','es2022',...['mappingEvidenceA33','runtimeClosureA28','resourceProofA34','inspectionMemory',
++    'catalogAcquireA28','boundedComparator','boundedObservation'].map(name=>native+name+'.node.ts'),
++  'scripts/p212/source-check-a34.ts','scripts/p212/export-matrices-a34.ts']);
++const approvedNode='generated-artifacts/p212-a33/runtime-recovery-public-verifier/runtime/node-v26.13.0-linux-x64/bin/node';
++const approvedSupport='/nix/store/55byk2fn6548ni8ibgd2dyzpmk4z180w-gcc-12.2.0-lib/lib/libatomic.so.1';
++function runtimeHashes(stage){
++  return [[approvedNode,'0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b'],
++    [approvedSupport,'39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621']].every(([path,expected])=>{
++    const hash=createHash('sha256').update(readFileSync(path)).digest('hex');
++    const ok=run(stage+'-'+(path===approvedNode?'node':'support')+'-sha256sum',['sha256sum',path]);
++    const actual=readFileSync(`${out}/${stage}-${path===approvedNode?'node':'support'}-sha256sum.stdout`,'utf8').split(/\s+/)[0];
++    const matched=ok&&actual===expected&&hash===expected;
++    records.push({label:stage+'-identity-'+(path===approvedNode?'node':'support'),sha256:hash,sha256sum:actual,exitCode:matched?0:1});
++    return matched;
++  });
++}
++if(runtimeHashes('before-source-check')){
++  run('focused-ts-source-check',[approvedNode,'--experimental-strip-types','scripts/p212/source-check-a34.ts'],
++    {...env,LD_LIBRARY_PATH:approvedSupport.slice(0,approvedSupport.lastIndexOf('/'))});
++  runtimeHashes('after-source-check');
++}
++const identity=sourceIdentity();
++const receipt={sourceIdentity:identity.sha256,sourceEntries:Object.keys(identity.files).length,records,
++  integratedQualification:'DEFERRED',applicationAdmission:'CLOSED',nativeMaterialization:'REFUSED',
++  capacityStatus:'NOT_RESERVED',accounting:{complete:false},U1:'CLOSED',U2:'OPEN',U3:'NOT_ACTIVATED',U4:'NOT_ACTIVATED'};
++writeFileSync(`${out}/receipt.json`,JSON.stringify(receipt,null,2)+'\n');
++console.log(JSON.stringify(receipt,null,2));
++process.exitCode=records.some(r=>r.exitCode!==0)?1:0;
+diff --git a/scripts/p212/capabilities-a34.c b/scripts/p212/capabilities-a34.c
+new file mode 100644
+index 0000000..4459349
+--- /dev/null
++++ b/scripts/p212/capabilities-a34.c
+@@ -0,0 +1,33 @@
++/* External VM preflight only. Disposable child, no SQLite or application.
++ * EPERM is final evidence, never a reason to change privileges/policy. */
++#define _GNU_SOURCE
++#include <sys/ptrace.h>
++#include <sys/wait.h>
++#include <sys/syscall.h>
++#include <signal.h>
++#include <unistd.h>
++#include <fcntl.h>
++#include <errno.h>
++#include <stdio.h>
++int main(void){
++  int p[2];if(pipe(p))return 2;
++  pid_t child=fork();if(child<0)return 2;
++  if(!child){
++    close(p[0]);int fd=open("/dev/null",O_RDONLY|O_CLOEXEC);
++    if(fd<0||write(p[1],&fd,sizeof(fd))!=sizeof(fd))_exit(2);
++    close(p[1]);raise(SIGSTOP);_exit(0);
++  }
++  close(p[1]);int fd=-1,status=0;
++  if(read(p[0],&fd,sizeof(fd))!=sizeof(fd)){kill(child,SIGKILL);waitpid(child,NULL,0);return 2;}close(p[0]);
++  if(waitpid(child,&status,WUNTRACED)!=child||!WIFSTOPPED(status)){kill(child,SIGKILL);waitpid(child,NULL,0);return 2;}
++  errno=0;long seized=ptrace(PTRACE_SEIZE,child,0,PTRACE_O_TRACECLONE|PTRACE_O_TRACEFORK|PTRACE_O_TRACEEXEC|PTRACE_O_EXITKILL);
++  int seize_errno=errno;errno=0;
++  int pidfd=(int)syscall(SYS_pidfd_open,child,0);int open_errno=errno;errno=0;
++  int duplicate=pidfd<0?-1:(int)syscall(SYS_pidfd_getfd,pidfd,fd,0);int get_errno=errno;
++  int good=seized==0&&pidfd>=0&&duplicate>=0;
++  if(duplicate>=0)close(duplicate);if(pidfd>=0)close(pidfd);
++  kill(child,SIGKILL);waitpid(child,NULL,__WALL);
++  printf("{\"ptraceSeize\":%ld,\"ptraceErrno\":%d,\"pidfdOpen\":%d,\"pidfdOpenErrno\":%d,\"pidfdGetfd\":%d,\"pidfdGetfdErrno\":%d,\"requiredCapabilitySubsetAvailable\":%s,\"noPolicyChanges\":true}\n",
++    seized,seize_errno,pidfd,open_errno,duplicate,get_errno,good?"true":"false");
++  return good?0:1;
++}
+diff --git a/scripts/p212/executed-images-a34.py b/scripts/p212/executed-images-a34.py
+new file mode 100644
+index 0000000..a55f7bd
+--- /dev/null
++++ b/scripts/p212/executed-images-a34.py
+@@ -0,0 +1,105 @@
++"""Normalize actual diagnostic smaps into an honest, source-bound image ledger.
++This is supplementary observation, NEVER pre-exec/causal closure evidence.
++"""
++import hashlib
++import json
++import os
++import pathlib
++import re
++import struct
++
++ROOT = pathlib.Path(__file__).resolve().parents[2]
++OUT = ROOT / "generated-artifacts/p212-a34/mapping"
++raw = json.loads((OUT / "node-executed-images.stdout").read_text())
++pattern = re.compile(r"^([0-9a-f]+)-([0-9a-f]+) ([rwxps-]{4}) ([0-9a-f]+) ([0-9a-f]+):([0-9a-f]+) (\d+)(?: +(.*))?$")
++
++
++def smaps(text):
++    result, current = [], None
++    for line in text.splitlines():
++        m = pattern.match(line)
++        if m:
++            current = {"start": int(m[1], 16), "end": int(m[2], 16), "permissions": m[3], "offset": int(m[4], 16),
++                       "devMajor": int(m[5], 16), "devMinor": int(m[6], 16), "inode": int(m[7]),
++                       "displayedPath": m[8] or "", "privateCleanBytes": None, "privateDirtyBytes": None}
++            result.append(current)
++        elif current is not None and line.startswith(("Private_Clean:", "Private_Dirty:")):
++            field = "privateCleanBytes" if line.startswith("Private_Clean:") else "privateDirtyBytes"
++            current[field] = int(line.split()[1]) * 1024
++    return result
++
++
++def elf(fd):
++    header = os.pread(fd, 64, 0)
++    if len(header) != 64 or header[:6] != b"\x7fELF\x02\x01":
++        raise ValueError("not ELF64 little-endian")
++    h = struct.unpack("<16sHHIQQQIHHHHHH", header)
++    if h[9] != 56 or h[10] > 1024:
++        raise ValueError("program header bounds")
++    loads, build, interpreter = [], None, None
++    for i in range(h[10]):
++        data = os.pread(fd, 56, h[5] + i * 56)
++        if len(data) != 56:
++            raise ValueError("short ELF program header")
++        p = struct.unpack("<IIQQQQQQ", data)
++        if p[0] == 1:
++            loads.append(dict(zip(["flags", "offset", "virtualAddress", "physicalAddress", "fileBytes", "memoryBytes", "alignment"], p[1:])))
++        elif p[0] == 3 and p[5] <= 4096:
++            interpreter = os.pread(fd, p[5], p[2]).rstrip(b"\0").decode()
++        elif p[0] == 4 and p[5] <= 65536:
++            notes, at = os.pread(fd, p[5], p[2]), 0
++            while at + 12 <= len(notes):
++                ns, ds, kind = struct.unpack_from("<III", notes, at); at += 12
++                name = notes[at:at+ns]; at += (ns+3) & ~3
++                desc = notes[at:at+ds]; at += (ds+3) & ~3
++                if len(name) != ns or len(desc) != ds:
++                    raise ValueError("short ELF note")
++                if kind == 3 and name.rstrip(b"\0") == b"GNU":
++                    build = desc.hex()
++    return {"machine": h[2], "type": h[1], "interpreter": interpreter, "gnuBuildId": build, "ptLoad": loads}
++
++
++before, after = smaps(raw["beforeSmaps"]), smaps(raw["afterSmaps"])
++images = []
++for path in sorted({m["displayedPath"] for m in after if m["displayedPath"].startswith("/")}):
++    maps = [m for m in after if m["displayedPath"] == path]
++    image = {"displayedPath": path, "actualMappings": maps, "trusted": False, "trustBasis": "NONE_AUTOMATICALLY_GRANTED",
++             "lifetimeStart": None, "lifetimeEnd": None, "relocationMaximum": None,
++             "loaderEvent": "present-after-actual-addon-load-return" if not any(m["displayedPath"] == path for m in before) else "present-at-first-posthoc-observation"}
++    fd = -1
++    try:
++        resolved = os.path.realpath(path); fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
++        initial = os.fstat(fd)
++        hasher = hashlib.sha256()
++        while True:
++            block = os.read(fd, 1048576)
++            if not block:
++                break
++            hasher.update(block)
++        identity = {"devMajor": os.major(initial.st_dev), "devMinor": os.minor(initial.st_dev), "inode": initial.st_ino}
++        image.update({"resolvedPath": resolved, "pinnedStat": identity, "fileSHA256": hasher.hexdigest(), "elf": elf(fd),
++                      "mapBackingMatchesPinnedStat": all(all(m[k] == v for k, v in identity.items()) for m in maps)})
++        biases = []
++        for mapping in maps:
++            candidates = sorted({mapping["start"] - (p["virtualAddress"] & ~4095) for p in image["elf"]["ptLoad"]
++                                 if mapping["offset"] == (p["offset"] & ~4095)})
++            biases.append({"mappingStart": mapping["start"], "arithmeticCandidates": candidates})
++        image["loadBiasArithmetic"] = biases
++        image["loadBiasProved"] = False  # page alignment is not backing-object/loader-event proof
++        final = os.fstat(fd)
++        image["fileStableDuringObservation"] = (initial.st_dev, initial.st_ino, initial.st_size, initial.st_mtime_ns, initial.st_ctime_ns) == (final.st_dev, final.st_ino, final.st_size, final.st_mtime_ns, final.st_ctime_ns)
++    except (OSError, ValueError) as error:
++        image["unresolved"] = type(error).__name__ + ": " + str(error)
++    finally:
++        if fd >= 0:
++            os.close(fd)
++    images.append(image)
++result = {"sourceSHA256": hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest(),
++          "runtime": raw["runtime"], "actor": raw["actor"], "events": raw["events"], "images": images,
++          "anonymousAndSpecialMappings": [m for m in after if not m["displayedPath"].startswith("/")],
++          "sourceModules": raw["sourceModules"], "unobservedRequiredActors": ["Early Guardian", "lease broker", "retained Owner", "Worker", "qualification helper"],
++          "preExecTrace": False, "actualSyscallLifetimesComplete": False, "runtimeClosureComplete": False,
++          "r4Closure": "UNPROVED", "applicationAdmission": "CLOSED"}
++(OUT / "executed-images.json").write_text(json.dumps(result, indent=2) + "\n")
++print(json.dumps({"actualImages": len(images), "mapStatMismatches": sum(i.get("mapBackingMatchesPinnedStat") is False for i in images),
++                  "runtimeClosureComplete": False}))
+diff --git a/scripts/p212/export-matrices-a34.ts b/scripts/p212/export-matrices-a34.ts
+new file mode 100644
+index 0000000..03aab05
+--- /dev/null
++++ b/scripts/p212/export-matrices-a34.ts
+@@ -0,0 +1,25 @@
++/** Source matrices and filesystem metadata only. No SQLite connection/fixture. */
++import {readFileSync,statfsSync} from 'node:fs';
++import {resourceProof34} from '../../artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts';
++import {CATALOG_DECLARATIONS34} from '../../artifacts/rahal/lib/rawEvidence/persistence/boundedComparator.node.ts';
++import {V2_DESIGN_GUARD_SPECIFICATION} from '../../artifacts/rahal/lib/rawEvidence/persistence/guardSpecification.node.ts';
++const parent='/tmp',decode=(s:string)=>s.replace(/\\([0-7]{3})/g,(_,octal:string)=>String.fromCharCode(parseInt(octal,8)));
++const mounts=readFileSync('/proc/self/mountinfo','utf8').trim().split('\n').map(line=>{
++  const [left,right]=line.split(' - '),a=left.split(' '),b=right.split(' ');
++  return {id:a[0],device:a[2],mountpoint:decode(a[4]),options:a[5],filesystem:b[0],superOptions:b[2]};
++}).filter(m=>parent===m.mountpoint||parent.startsWith(m.mountpoint.replace(/\/$/,'')+'/'));
++const resources=resourceProof34();
++console.log(JSON.stringify({resources,catalog:{declarations:CATALOG_DECLARATIONS34,
++  physicalObservedCounts:{tables:null,explicitIndexes:null,primaryKeyAutoindexes:null,foreignKeys:null,triggers:null},
++  physicalFixtureOpened:false,guardDesign:V2_DESIGN_GUARD_SPECIFICATION,
++  guardDesignOperationallyInstallable:false,physicalGuardInventoryComplete:false,
++  expectedU2GuardCount:0,sourceComparedToSyntheticFixtureOnly:true},
++  nativeStaticPayloads:{guardian:JSON.parse(readFileSync('generated-artifacts/p212-a34/build-final/guardian-layout.stdout','utf8')),
++    tracer:JSON.parse(readFileSync('generated-artifacts/p212-a34/build-final/tracer-layout.stdout','utf8'))},
++  filesystem:{scope:'metadata of /tmp parent only; no scratch/DB opened',mounts,
++    statfs:statfsSync(parent,{bigint:true}),quotaAdmission:null,cowReservation:null,
++    fileBlockAllocationUnits:'Guardian st_blocks records use Linux 512-byte units, not reservation guarantees',
++    directoryMetadataMaximum:null,filesystemQualified:false},
++  U1:'CLOSED',U2:'OPEN',U3:'NOT_ACTIVATED',U4:'NOT_ACTIVATED',
++  applicationAdmission:'CLOSED',nativeMaterialization:'REFUSED',capacityStatus:'NOT_RESERVED',
++  accounting:{complete:false}},(_,value)=>typeof value==='bigint'?value.toString():value,2));
+diff --git a/scripts/p212/external-build-a34.py b/scripts/p212/external-build-a34.py
+new file mode 100644
+index 0000000..57241de
+--- /dev/null
++++ b/scripts/p212/external-build-a34.py
+@@ -0,0 +1,79 @@
++"""Source-bound Ubuntu 24.04 VM build/preflight runner, not a gate closer.
++Requires the final A34 source-manifest.json in the exported kit. Fails BEFORE
++build/qualification on hash, OS, architecture, ptrace or pidfd_getfd failure.
++Run only on the separately prepared external VM, never as a Replit workaround.
++"""
++import hashlib
++import json
++import os
++import pathlib
++import platform
++import subprocess
++import sys
++
++ROOT = pathlib.Path(__file__).resolve().parents[2]
++OUT = ROOT / "generated-artifacts/p212-a34-external"
++OUT.mkdir(parents=True, exist_ok=False)
++env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "/tmp"), "TMPDIR": "/tmp"}
++receipt = {"qualification": "NOT_STARTED", "U2": "OPEN", "applicationAdmission": "CLOSED",
++           "nativeMaterialization": "REFUSED", "capacityStatus": "NOT_RESERVED", "accounting": {"complete": False}}
++try:
++    manifest = json.loads((ROOT / "generated-artifacts/p212-a34/final-readonly/source-manifest.json").read_text())
++    for name, expected in manifest["files"].items():
++        if hashlib.sha256((ROOT / name).read_bytes()).hexdigest() != expected:
++            raise RuntimeError("SOURCE_IDENTITY_MISMATCH:" + name)
++    identity_input = "".join(name + "\0" + digest + "\n" for name, digest in sorted(manifest["files"].items()))
++    if hashlib.sha256(identity_input.encode()).hexdigest() != manifest["sha256"]:
++        raise RuntimeError("SOURCE_MANIFEST_DIGEST_MISMATCH")
++    receipt["sourceIdentity"] = manifest["sha256"]
++    os_release = dict(line.split("=", 1) for line in pathlib.Path("/etc/os-release").read_text().splitlines() if "=" in line)
++    receipt["osRelease"] = os_release
++    receipt["kernel"] = platform.release()
++    if os_release.get("ID", "").strip('"') != "ubuntu" or os_release.get("VERSION_ID", "").strip('"') != "24.04" or platform.machine() != "x86_64":
++        raise RuntimeError("EXTERNAL_UBUNTU_2404_X64_REQUIRED")
++    virt = subprocess.run(["systemd-detect-virt", "--vm"], capture_output=True, text=True, env=env, timeout=5)
++    receipt["vmEvidence"] = {"result": virt.returncode, "type": virt.stdout.strip()}
++    if virt.returncode:
++        raise RuntimeError("REAL_VM_IDENTITY_UNPROVED")
++    source = ROOT / "scripts/p212/capabilities-a34.c"
++    subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", source, "-o", OUT / "capabilities"], env=env, check=True, timeout=60)
++    checked = subprocess.run([OUT / "capabilities"], env=env, capture_output=True, text=True, timeout=10)
++    receipt["capabilities"] = json.loads(checked.stdout)
++    if checked.returncode:
++        raise RuntimeError("REQUIRED_NATIVE_CAPABILITY_UNAVAILABLE")
++    receipt["preflight"] = "SUBSET_AVAILABLE_NOT_FULL_TRACING_QUALIFICATION"
++    node = ROOT / "generated-artifacts/p212-a33/runtime-recovery-public-verifier/runtime/node-v26.13.0-linux-x64/bin/node"
++    support = pathlib.Path("/nix/store/55byk2fn6548ni8ibgd2dyzpmk4z180w-gcc-12.2.0-lib/lib/libatomic.so.1")
++    receipt["approvedRuntimeBefore"] = {}
++    for label, path, expected in [
++        ("node", node, "0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b"),
++        ("support", support, "39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621")
++    ]:
++        actual = hashlib.sha256(path.read_bytes()).hexdigest()
++        other = subprocess.run(["sha256sum", str(path)], env=env, check=True, capture_output=True, text=True).stdout.split()[0]
++        if actual != expected or other != expected:
++            raise RuntimeError("APPROVED_RUNTIME_IDENTITY_MISMATCH:" + label)
++        receipt["approvedRuntimeBefore"][label] = {"path": str(path), "resolved": str(path.resolve()), "sha256": actual, "sha256sum": other}
++    build = subprocess.run([node, ROOT / "scripts/p212/build-check-a34.mjs"], cwd=ROOT,
++                           env={**env, "LD_LIBRARY_PATH": str(support.parent)}, capture_output=True, text=True, timeout=300)
++    (OUT / "build.stdout").write_text(build.stdout); (OUT / "build.stderr").write_text(build.stderr)
++    built = json.loads((ROOT / "generated-artifacts/p212-a34/build-final/receipt.json").read_text())
++    receipt["build"] = built
++    if build.returncode or any(r.get("exitCode") != 0 for r in built["records"]):
++        raise RuntimeError("EXTERNAL_BUILD_FAILED_OR_INCOMPLETE")
++    receipt["approvedRuntimeAfter"] = {}
++    for label, path in [("node", node), ("support", support)]:
++        actual = hashlib.sha256(path.read_bytes()).hexdigest()
++        other = subprocess.run(["sha256sum", str(path)], env=env, check=True, capture_output=True, text=True).stdout.split()[0]
++        if actual != other or actual != receipt["approvedRuntimeBefore"][label]["sha256"]:
++            raise RuntimeError("APPROVED_RUNTIME_CHANGED_DURING_BUILD")
++        receipt["approvedRuntimeAfter"][label] = {"sha256": actual, "sha256sum": other}
++    receipt["nextBoundary"] = "Integrated qualification remains deferred; subset preflight is not proof of all tracing requirements"
++    # No production startup, no qualification command and no current Replit
++    # compiler/runtime substitution. A34 defers integrated qualification.
++except Exception as error:
++    receipt["refusal"] = type(error).__name__ + ": " + str(error)
++finally:
++    (OUT / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
++    print(json.dumps(receipt, indent=2))
++sys.exit(1 if "refusal" in receipt else 0)
+diff --git a/scripts/p212/mapping-forensic-a34.c b/scripts/p212/mapping-forensic-a34.c
+new file mode 100644
+index 0000000..61b1d61
+--- /dev/null
++++ b/scripts/p212/mapping-forensic-a34.c
+@@ -0,0 +1,84 @@
++/* Read-only same-file mmap/loader experiment; no ptrace, privilege, DB or addon.
++ * The canonical FD stays open through dlopen, mmap, maps/statx and teardown. */
++#define _GNU_SOURCE
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <sys/statfs.h>
++#include <sys/sysmacros.h>
++#include <sys/syscall.h>
++#include <linux/stat.h>
++#include <dlfcn.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <errno.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++static void text(const char *s){
++  putchar('"');for(;*s;s++){unsigned char c=(unsigned char)*s;
++    if(c=='"'||c=='\\')printf("\\%c",c);
++    else if(c<32)printf("\\u%04x",c);else putchar(c);
++  }putchar('"');
++}
++static void sx(const char *stage,int fd,const char *path){
++  struct statx x={0};errno=0;
++  int rc=(int)syscall(SYS_statx,fd,path,AT_EMPTY_PATH,STATX_BASIC_STATS|STATX_MNT_ID,&x),error=errno;
++  printf("{\"event\":\"statx\",\"stage\":");text(stage);
++  printf(",\"result\":%d,\"errno\":%d,\"mask\":%u,\"devMajor\":%u,\"devMinor\":%u,\"inode\":%llu,\"mountId\":%llu,\"mode\":%u,\"links\":%u,\"size\":%llu",
++    rc,error,x.stx_mask,x.stx_dev_major,x.stx_dev_minor,(unsigned long long)x.stx_ino,
++    (unsigned long long)x.stx_mnt_id,x.stx_mode,x.stx_nlink,(unsigned long long)x.stx_size);
++  struct statx unique={0};errno=0;
++  int urc=(int)syscall(SYS_statx,fd,path,AT_EMPTY_PATH,STATX_BASIC_STATS|0x4000U,&unique);
++  printf(",\"uniqueMountRequestResult\":%d,\"uniqueMountErrno\":%d,\"uniqueMountMask\":%u,\"uniqueMountId\":%llu}\n",
++    urc,errno,unique.stx_mask,(unsigned long long)unique.stx_mnt_id);
++}
++static void maps(const char *stage,const char *canonical,void *control,int *attempted){
++  FILE *f=fopen("/proc/self/maps","r");if(!f)exit(3);
++  char line[8192],permissions[8],path[4096];unsigned long lo,hi,off,ino;unsigned ma,mi;
++  while(fgets(line,sizeof(line),f)){
++    path[0]=0;
++    if(sscanf(line,"%lx-%lx %7s %lx %x:%x %lu %4095[^\n]",&lo,&hi,permissions,&off,&ma,&mi,&ino,path)!=8)continue;
++    char *name=path;while(*name==' ')name++;
++    if(strcmp(name,canonical))continue;
++    printf("{\"event\":\"mapping\",\"stage\":");text(stage);
++    printf(",\"start\":\"%lx\",\"end\":\"%lx\",\"offset\":\"%lx\",\"permissions\":",lo,hi,off);text(permissions);
++    printf(",\"devMajor\":%u,\"devMinor\":%u,\"inode\":%lu,\"controlAddressContained\":%s,\"path\":",
++      ma,mi,ino,control&&(uintptr_t)control>=lo&&(uintptr_t)control<hi?"true":"false");text(name);puts("}");
++    if(!*attempted){
++      *attempted=1;char link[128],target[4096];snprintf(link,sizeof(link),"/proc/self/map_files/%lx-%lx",lo,hi);
++      errno=0;ssize_t n=readlink(link,target,sizeof(target)-1);int error=errno;if(n>=0)target[n]=0;else target[0]=0;
++      printf("{\"event\":\"map-files-one-readlink\",\"result\":%ld,\"errno\":%d,\"path\":",(long)n,error);
++      text(link);printf(",\"target\":");text(target);puts("}");
++    }
++  }fclose(f);
++}
++int main(int argc,char **argv){
++  if(argc!=2)return 2;
++  char canonical[4096];if(!realpath(argv[1],canonical))return 2;
++  int fd=open(argv[1],O_RDONLY|O_CLOEXEC);struct stat before,after;struct statfs fs;
++  if(fd<0||fstat(fd,&before)||!S_ISREG(before.st_mode)||fstatfs(fd,&fs))return 2;
++  printf("{\"event\":\"pinned-fstat\",\"fd\":%d,\"devMajor\":%u,\"devMinor\":%u,\"inode\":%llu,\"size\":%lld,\"mode\":%u,\"links\":%lu,\"fsMagic\":\"%lx\",\"path\":",
++    fd,major(before.st_dev),minor(before.st_dev),(unsigned long long)before.st_ino,(long long)before.st_size,
++    before.st_mode,(unsigned long)before.st_nlink,(unsigned long)fs.f_type);text(canonical);puts("}");
++  sx("canonical-path",AT_FDCWD,canonical);sx("pinned-fd-before",fd,"");
++  char info[96],bytes[8192];snprintf(info,sizeof(info),"/proc/self/fdinfo/%d",fd);
++  int meta=open(info,O_RDONLY|O_CLOEXEC);ssize_t n=meta>=0?read(meta,bytes,sizeof(bytes)-1):-1;
++  if(meta>=0)close(meta);
++  if(n>=0){bytes[n]=0;printf("{\"event\":\"fdinfo\",\"text\":");text(bytes);puts("}");}
++  void *library=dlopen(canonical,RTLD_NOW|RTLD_LOCAL);
++  if(!library){printf("{\"event\":\"dlopen-failed\",\"error\":");text(dlerror());puts("}");close(fd);return 3;}
++  int attempted=0;maps("loader",canonical,NULL,&attempted);
++  void *control=mmap(NULL,(size_t)before.st_size,PROT_READ,MAP_PRIVATE,fd,0);
++  if(control==MAP_FAILED){perror("mmap");dlclose(library);close(fd);return 4;}
++  printf("{\"event\":\"control-mmap\",\"address\":\"%lx\",\"bytes\":%lld,\"fd\":%d,\"flags\":\"MAP_PRIVATE\",\"protection\":\"PROT_READ\",\"writes\":false}\n",
++    (unsigned long)(uintptr_t)control,(long long)before.st_size,fd);
++  maps("control-live",canonical,control,&attempted);sx("pinned-fd-control-live",fd,"");
++  if(munmap(control,(size_t)before.st_size)||fstat(fd,&after))return 4;
++  int same=before.st_dev==after.st_dev&&before.st_ino==after.st_ino&&before.st_size==after.st_size&&
++    before.st_mtim.tv_sec==after.st_mtim.tv_sec&&before.st_mtim.tv_nsec==after.st_mtim.tv_nsec&&
++    before.st_ctim.tv_sec==after.st_ctim.tv_sec&&before.st_ctim.tv_nsec==after.st_ctim.tv_nsec;
++  sx("pinned-fd-after-unmap",fd,"");
++  printf("{\"event\":\"completed\",\"samePinnedObject\":%s,\"mapFilesAttempts\":%d}\n",same?"true":"false",attempted);
++  dlclose(library);close(fd);return same?0:5;
++}
+diff --git a/scripts/p212/mapping-forensic-a34.py b/scripts/p212/mapping-forensic-a34.py
+new file mode 100644
+index 0000000..e8d2028
+--- /dev/null
++++ b/scripts/p212/mapping-forensic-a34.py
+@@ -0,0 +1,110 @@
++"""Kernel-aware forensic receipt, with pinned descriptor and read-only control.
++No security policy changes, external databases, runtime substitution or ptrace.
++"""
++import hashlib
++import json
++import os
++import pathlib
++import platform
++import re
++import subprocess
++
++ROOT = pathlib.Path(__file__).resolve().parents[2]
++OUT = ROOT / "generated-artifacts/p212-a34/mapping"
++NODE = ROOT / "generated-artifacts/p212-a33/runtime-recovery-public-verifier/runtime/node-v26.13.0-linux-x64/bin/node"
++LIB = pathlib.Path("/nix/store/55byk2fn6548ni8ibgd2dyzpmk4z180w-gcc-12.2.0-lib/lib/libatomic.so.1")
++ENV = {"PATH": os.environ["PATH"]}
++EXPECTED = {"node": "0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b",
++            "support": "39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621"}
++sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
++OUT.mkdir(parents=True, exist_ok=False)
++receipt = {"environment": "REPLIT", "baseline181": json.loads((ROOT / "generated-artifacts/p212-a34/baseline.json").read_text())["sourceIdentity"],
++           "sourceHashes": {p: sha(ROOT / p) for p in ["scripts/p212/mapping-forensic-a34.c", "scripts/p212/mapping-forensic-a34.py", "scripts/p212/runtime-snapshot-a34.mjs"]},
++           "commands": [], "classification": "UNKNOWN", "backingIdentityGate": "REFUSED"}
++
++
++def command(args, label, env=None):
++    r = subprocess.run(list(map(str, args)), env=ENV if env is None else env, capture_output=True, text=True, timeout=60)
++    (OUT / (label + ".stdout")).write_text(r.stdout)
++    (OUT / (label + ".stderr")).write_text(r.stderr)
++    receipt["commands"].append({"command": list(map(str, args)), "exitCode": r.returncode, "label": label})
++    return r
++
++
++def identities(stage):
++    result = {}
++    for name, path in [("node", NODE), ("support", LIB)]:
++        r = command(["sha256sum", "--", path], stage + "-" + name)
++        a, b = sha(path), r.stdout.split()[0] if not r.returncode else None
++        if a != EXPECTED[name] or b != EXPECTED[name]:
++            raise RuntimeError("APPROVED_FILE_HASH_MISMATCH")
++        result[name] = {"path": str(path), "resolved": str(path.resolve()), "python": a, "sha256sum": b}
++    return result
++
++
++def read(path):
++    try:
++        return pathlib.Path(path).read_text()
++    except OSError as error:
++        return {"unavailableErrno": error.errno}
++
++
++def unescape(path):
++    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), path)
++
++
++try:
++    receipt["before"] = identities("before")
++    receipt["kernel"] = {"unameA": command(["uname", "-a"], "uname-a").stdout,
++                         "release": platform.release(), "procVersion": read("/proc/version"), "arch": platform.machine()}
++    receipt["security"] = {"userNamespace": os.readlink("/proc/self/ns/user"),
++                           "status": {s.split(":")[0]: s.split(":", 1)[1].strip()
++                                      for s in pathlib.Path("/proc/self/status").read_text().splitlines()
++                                      if s.split(":")[0] in ["Uid", "Gid", "CapEff", "Seccomp", "Seccomp_filters", "TracerPid"]},
++                           "yama": read("/proc/sys/kernel/yama/ptrace_scope"), "lsm": read("/sys/kernel/security/lsm")}
++    mounts = []
++    for line in pathlib.Path("/proc/self/mountinfo").read_text().splitlines():
++        left, right = line.split(" - ", 1); a, b = left.split(), right.split()
++        mounts.append({"mountId": int(a[0]), "parentId": int(a[1]), "device": a[2], "root": unescape(a[3]),
++                       "mountpoint": unescape(a[4]), "options": a[5], "optional": a[6:],
++                       "filesystem": b[0], "source": unescape(b[1]), "superOptions": b[2], "raw": line})
++    resolved = str(LIB.resolve())
++    matching = [m for m in mounts if resolved == m["mountpoint"] or resolved.startswith(m["mountpoint"].rstrip("/") + "/")]
++    receipt["matchingMounts"] = sorted(matching, key=lambda m: len(m["mountpoint"]), reverse=True)
++    binary = OUT / "forensic"
++    built = command(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", ROOT / "scripts/p212/mapping-forensic-a34.c", "-ldl", "-o", binary], "build")
++    if built.returncode:
++        raise RuntimeError("FORENSIC_BUILD_FAILED")
++    receipt["binarySHA256"] = sha(binary)
++    probe = command([binary, LIB], "forensic")
++    events = [json.loads(line) for line in probe.stdout.splitlines()]
++    receipt["events"] = events
++    if probe.returncode:
++        raise RuntimeError("FORENSIC_PROBE_FAILED")
++    pinned = next(e for e in events if e["event"] == "statx" and e["stage"] == "pinned-fd-before")
++    control = [e for e in events if e["event"] == "mapping" and e["stage"] == "control-live" and e["controlAddressContained"]]
++    loader = [e for e in events if e["event"] == "mapping" and e["stage"] == "loader"]
++    receipt["comparison"] = {"pinned": pinned, "loader": loader, "control": control,
++        "samePinnedDescriptorThroughout": events[-1].get("samePinnedObject") is True,
++        "sameLoaderControlMapDevice": bool(control and loader and all((e["devMajor"], e["devMinor"], e["inode"]) == (control[0]["devMajor"], control[0]["devMinor"], control[0]["inode"]) for e in loader)),
++        "controlDivergesFromStatx": bool(control and any((e["devMajor"], e["devMinor"], e["inode"]) != (pinned["devMajor"], pinned["devMinor"], pinned["inode"]) for e in control))}
++    receipt["statxMountRows"] = [m for m in mounts if m["mountId"] == pinned["mountId"]]
++    version = re.match(r"(\d+)\.(\d+)", platform.release())
++    older = bool(version and tuple(map(int, version.groups())) < (6, 8))
++    stackable = bool(receipt["matchingMounts"] and receipt["matchingMounts"][0]["filesystem"] in ["overlay", "aufs"])
++    if older and stackable and receipt["comparison"]["controlDivergesFromStatx"] and receipt["comparison"]["sameLoaderControlMapDevice"] and receipt["comparison"]["samePinnedDescriptorThroughout"]:
++        receipt["classification"] = "PROC_MAPS_BACKING_FILE_IDENTITY_PRESENTATION_LIMITATION"
++    receipt["classificationFacts"] = {"kernelOlderThan68": older, "observedStackableFilesystem": stackable,
++        "fixPresenceInCustomKernel": "NOT_INDEPENDENTLY_PROVED", "rule": "Never waive backing gate from classification"}
++    # New diagnostic source gathers executed images and smaps/COW fields.
++    addon = ROOT / "generated-artifacts/p212-a33/native/address.node"
++    old = json.loads((addon.parent / "receipt.json").read_text())
++    if sha(addon) != old["binarySHA256"]:
++        raise RuntimeError("NAPI_RECEIPT_MISMATCH")
++    command([NODE, ROOT / "scripts/p212/runtime-snapshot-a34.mjs", addon], "node-executed-images",
++            {**ENV, "LD_LIBRARY_PATH": str(LIB.parent)})
++finally:
++    receipt["after"] = identities("after")
++    (OUT / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
++    print(json.dumps({"classification": receipt["classification"], "backingGate": receipt["backingIdentityGate"],
++                      "receipt": str((OUT / "receipt.json").relative_to(ROOT))}))
+diff --git a/scripts/p212/native-layout-a34.c b/scripts/p212/native-layout-a34.c
+new file mode 100644
+index 0000000..c0db92b
+--- /dev/null
++++ b/scripts/p212/native-layout-a34.c
+@@ -0,0 +1,19 @@
++/* Compiler-derived sizeof only. Never invoke either retained actor's main.
++ * This proves static C payload, not libc/stack/heap/process maxima. */
++#define main retained_main34
++#ifdef A34_TRACE
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/runtimeTraceA28.node.c"
++#else
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c"
++#endif
++#undef main
++int main(void){
++#ifdef A34_TRACE
++  printf("{\"actor\":\"tracer\",\"taskBytes\":%zu,\"maximumTasks\":%d,\"taskTablePayload\":%zu,\"snapshotCapacity\":%d,\"eventLimit\":%d,\"logPayloadMaximum\":%d,\"wholeActorMaximum\":null}\n",
++    sizeof(Task),TASKS,sizeof(Task)*TASKS,SNAPSHOT,EVENTS,LOGMAX);
++#else
++  printf("{\"actor\":\"Guardian\",\"registryBytes\":%zu,\"objectBytes\":%zu,\"progressBytes\":%zu,\"markerBytes\":%zu,\"messageBytes\":%zu,\"sourceBytes\":%zu,\"objectSlots\":%d,\"wholeActorMaximum\":null}\n",
++    sizeof(A30Registry),sizeof(A30Object),sizeof(A34Progress),sizeof(A27Marker),sizeof(A27Message),sizeof(A27Source),A30_OBJECTS);
++#endif
++  return 0;
++}
+diff --git a/scripts/p212/package-checkpoint-a34.py b/scripts/p212/package-checkpoint-a34.py
+new file mode 100644
+index 0000000..1d4f76f
+--- /dev/null
++++ b/scripts/p212/package-checkpoint-a34.py
+@@ -0,0 +1,164 @@
++"""Package full A34 source and evidence without changing Git/application state.
++Run only after the stable-source build and matrix export; never qualifies U2.
++"""
++import csv
++import ast
++import hashlib
++import html
++import io
++import json
++import os
++import pathlib
++import re
++import subprocess
++import zipfile
++
++ROOT = pathlib.Path(__file__).resolve().parents[2]
++os.chdir(ROOT)
++BASE = ROOT / "generated-artifacts/p212-a34"
++OUT = BASE / "final-readonly"
++OUT.mkdir(exist_ok=False)
++ENV = {"PATH": os.environ["PATH"], "GIT_OPTIONAL_LOCKS": "0"}
++sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
++
++
++def command(args, required=True):
++    p = subprocess.run(args, cwd=ROOT, env=ENV, capture_output=True, text=True, timeout=60)
++    if required and p.returncode:
++        raise RuntimeError("READ_ONLY_COMMAND_FAILED:" + repr(args) + ":" + p.stderr)
++    return p
++
++
++baseline = json.loads((BASE / "baseline.json").read_text())
++identity = json.loads(command(["node", "--input-type=module", "-e",
++    "import{sourceIdentity}from'./scripts/p212/source-identity.mjs';console.log(JSON.stringify(sourceIdentity()))"]).stdout)
++build = json.loads((BASE / "build-final/receipt.json").read_text())
++compiled_manifest = json.loads((BASE / "build-final/source-manifest.json").read_text())
++if compiled_manifest["sha256"] != build["sourceIdentity"]:
++    raise RuntimeError("COMPILED_SOURCE_MANIFEST_BINDING")
++source_delta = [p for p in set(compiled_manifest["files"]) | set(identity["files"])
++                if compiled_manifest["files"].get(p) != identity["files"].get(p)]
++allowed_packaging_delta = {"scripts/p212/package-checkpoint-a34.py", "scripts/p212/external-build-a34.py"}
++if any(p not in allowed_packaging_delta for p in source_delta) or any(r.get("exitCode") != 0 for r in build["records"]):
++    raise RuntimeError("STABLE_SOURCE_BUILD_NOT_VERIFIED")
++for p in source_delta:
++    ast.parse((ROOT / p).read_text())
++health = [{**r, "actualA34": sha(ROOT / r["path"])} for r in baseline["health"]]
++if any(r["actualA34"] != r["expected"] for r in health):
++    raise RuntimeError("PROTECTED_HEALTH_DIVERGED")
++head = command(["git", "rev-parse", "HEAD"]).stdout.strip()
++if head != baseline["head"]:
++    raise RuntimeError("HEAD_CHANGED_DURING_BUILD")
++tracked = command(["git", "diff", "--name-only", "-z"]).stdout.split("\0")
++untracked = command(["git", "ls-files", "--others", "--exclude-standard", "-z"]).stdout.split("\0")
++changed = sorted(set(filter(None, tracked + untracked)))
++if any(not (p.startswith("scripts/p212/") or p.startswith("artifacts/rahal/lib/rawEvidence/persistence/") or
++           p == ".agents/memory/native-mapping-identity.md") for p in changed):
++    raise RuntimeError("CHANGE_OUTSIDE_AUTHORIZED_ENGINEERING_SOURCE_AND_MEMORY")
++diff = command(["git", "diff", "--binary"]).stdout
++for name in sorted(filter(None, untracked)):
++    p = command(["git", "diff", "--no-index", "--binary", "--", "/dev/null", name], required=False)
++    if p.returncode not in [0, 1]:
++        raise RuntimeError("UNTRACKED_DIFF_FAILED")
++    diff += p.stdout
++(OUT / "complete-source.diff").write_text(diff)
++(OUT / "source-manifest.json").write_text(json.dumps(identity, indent=2) + "\n")
++(OUT / "health-preservation.json").write_text(json.dumps(health, indent=2) + "\n")
++matrix = json.loads((BASE / "matrices.json").read_text())
++mapping = json.loads((BASE / "mapping/receipt.json").read_text())
++runtime = {"authority": "Retained Owner-approved A33 canonical runtime and support correction; unchanged",
++    "nodeSHA256": "0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b",
++    "supportSHA256": "39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621",
++    "sqliteVersion": "3.54.0",
++    "sqliteSourceID": "2026-10-09 15:46:58 be8d059e9a49089ab2dce5ed26dd87aaf598fdc5fbe0b107c0dd758464bcd5e3",
++    "newDiagnosticHashes": {"before": mapping["before"], "after": mapping["after"]},
++    "newFocusedSourceCheckHashes": [r for r in build["records"] if "-identity-" in r["label"]],
++    "previousCompatibilityReceipt": "generated-artifacts/p212-a33/canonical-support-compatibility/recovery.json",
++    "previousCompatibilitySHA256": sha(ROOT / "generated-artifacts/p212-a33/canonical-support-compatibility/recovery.json"),
++    "compatibilityRepeated": False, "applicationAdmission": "CLOSED", "U2": "OPEN"}
++(OUT / "runtime-identity-append.json").write_text(json.dumps(runtime, indent=2) + "\n")
++historical = []
++old_zip = ROOT / "generated-artifacts/p212-a33/canonical-support-final/canonical-runtime-evidence.zip"
++if old_zip.exists():
++    with zipfile.ZipFile(old_zip) as z:
++        for name in z.namelist():
++            if not name.startswith("generated-artifacts/p212-a33/") or name.endswith("/"):
++                continue
++            path = ROOT / name
++            if path.is_file():
++                expected = hashlib.sha256(z.read(name)).hexdigest()
++                actual = sha(path)
++                historical.append({"path": name, "expectedArchiveEntry": expected, "actual": actual, "match": actual == expected})
++if any(not r["match"] for r in historical):
++    raise RuntimeError("RETAINED_A33_EVIDENCE_DIVERGED")
++fixture = ROOT / "attached_assets/0_RAHAL_P2_12_V2_Preceding_Specification_Source_Bundle_17936513_1795270752452.md"
++a33 = ROOT / "attached_assets/RAHAL_P2.12_A33_U2_RECOVERY_AND_IMPLEMENTATION_1795270752452.md"
++fixture_sha = sha(fixture)
++fixture_record = {"path": str(fixture.relative_to(ROOT)), "sha256": fixture_sha,
++                  "digestAppearsInA33Directive": fixture_sha in a33.read_text()}
++if not fixture_record["digestAppearsInA33Directive"]:
++    raise RuntimeError("RECOVERED_SPECIFICATION_PIN_NOT_PROVED")
++diff_check = command(["git", "diff", "--check"])
++files = [{"path": p, "sha256": sha(ROOT / p), "bytes": (ROOT / p).stat().st_size,
++          "status": "untracked" if p in untracked else "modified"} for p in changed]
++with (OUT / "changed-files-sha256.csv").open("w") as f:
++    w = csv.DictWriter(f, fieldnames=["path", "sha256", "bytes", "status"]); w.writeheader(); w.writerows(files)
++gaps = [
++    "Modern-kernel maps/statx discrepancy remains UNKNOWN; exact backing relationship not reconciled.",
++    "Executed-image ledger covers actual isolated Node diagnostic only; full Owner/Guardian/broker/Worker/helper pre-exec syscall/FD/mapping closure unproved.",
++    "All allocator, V8, SQLite parser/pager/temp and global actor-instance preventive maxima/reservations remain unproved.",
++    "Filesystem quota/CoW/directory metadata and complete ten-term physical disk reservation unproved.",
++    "Retained Owner/Guardian ABI-2 lifecycle integrated qualification deferred: MAIN/WAL/reconstructed SHM and missing-sidecar variants; all actor losses; copy/allocation failures; registration/unlink/rmdir/recovery boundaries; statement/database/checkpoint closure.",
++    "Only instrumented fallocate/pwrite paths have new durable events. Other write/mapping paths cannot supply required copy coverage and are not declared qualified.",
++    "Exact file-backed catalog observations, physical guard inventory and V1/incompatible-source end-to-end qualification not executed; observed physical counts remain null.",
++    "External Ubuntu VM runner/probe compiled or parsed only; no external VM execution or full tracing-capability qualification performed.",
++    "Previous 49/22/4 acceptance suites not rerun; full integrated acceptance intentionally deferred until later authorization and prerequisite resolution.",
++]
++checkpoint = {"branch": command(["git", "branch", "--show-current"]).stdout.strip(),
++    "head": head, "suppliedA34Head": "4afc5d155d7ef31a778b8229f0e37162ff39d848",
++    "ancestry": command(["git", "log", "-3", "--format=%H %P %s"]).stdout,
++    "starting181Identity": baseline["sourceIdentity"]["sha256"], "startingEntries": len(baseline["sourceIdentity"]["files"]),
++    "sourceIdentity": identity["sha256"], "sourceEntries": len(identity["files"]),
++    "sourceDeltaAfterBuild": source_delta,
++    "postBuildToolParse": {"exitCode": 0, "scope": "Only packaging/unused external-runner tools changed; parsed; all native/TS implementation and test sources match compiled manifest"},
++    "readOnlyGit": {"GIT_OPTIONAL_LOCKS": "0", "indexLockPresent": (ROOT / ".git/index.lock").exists(),
++                    "initialOptionalIndexRefresh": "BLOCKED_BY_REPLIT; no override used",
++                    "stagedChanges": command(["git", "diff", "--cached", "--name-only"]).stdout},
++    "workingTreeBefore": baseline["workingTree"], "workingTreeAfter": command(["git", "status", "--porcelain=v1"]).stdout,
++    "gitDiffNameStatus": command(["git", "diff", "--name-status"]).stdout,
++    "gitDiffStatTrackedOnly": command(["git", "diff", "--stat"]).stdout,
++    "untrackedFiles": sorted(filter(None, untracked)), "changedFiles": files, "diffCheck": diff_check.returncode,
++    "healthProtectedCount": len(health), "healthProtectedMatch": True, "archivedHistoricalEvidence": historical,
++    "recoveredFixture": fixture_record, "buildReceipt": build, "mappingClassification": mapping["classification"],
++    "mappingPermissionResult": [e for e in mapping["events"] if e["event"] == "map-files-one-readlink"],
++    "catalogExpectedCounts": matrix["catalog"]["declarations"]["counts"],
++    "catalogPhysicalObservedCounts": matrix["catalog"]["physicalObservedCounts"],
++    "remainingGaps": gaps, "completionLabels": [{"area": "changed native and TypeScript implementation units",
++        "status": "BUILD VERIFIED", "scope": "narrow compile/link/type/parse/source checks only; not U2 acceptance"}],
++    "U1": "CLOSED", "U2": "OPEN", "U3": "NOT_ACTIVATED", "U4": "NOT_ACTIVATED",
++    "applicationAdmission": "CLOSED", "nativeMaterialization": "REFUSED", "capacityStatus": "NOT_RESERVED", "accounting": {"complete": False},
++    "prohibitedOperationsPerformed": [], "apiRestarted": False, "applicationDatabaseOpened": False,
++    "existingAcceptanceTestsModified": False, "fullIntegratedQualification": "DEFERRED"}
++(OUT / "checkpoint.json").write_text(json.dumps(checkpoint, indent=2) + "\n")
++title = "RAHAL P2.12 A34 — source implementation checkpoint"
++body = "<h1>" + title + "</h1><p><strong>U2 OPEN. No acceptance gate closed.</strong> New source compiled; integrated qualification deferred.</p>"
++body += "<h2>Evidence and remaining gaps</h2><pre>" + html.escape(json.dumps(checkpoint, indent=2)) + "</pre>"
++body += "<h2>R3 / R5 / catalog / filesystem matrices</h2><details><summary>Full source-derived matrices</summary><pre>" + html.escape(json.dumps(matrix, indent=2)) + "</pre></details>"
++body += "<h2>Complete unified diff, including every untracked source</h2><details><summary>Open full diff</summary><pre>" + html.escape(diff) + "</pre></details>"
++body += "<h2>Full changed source files</h2>"
++for record in files:
++    body += "<details><summary>" + html.escape(record["path"]) + "</summary><pre>" + html.escape((ROOT / record["path"]).read_text()) + "</pre></details>"
++(OUT / "engineering-report.html").write_text("<!doctype html><html><meta charset='utf-8'><title>" + title +
++    "</title><style>body{max-width:1200px;margin:32px auto;padding:0 24px;font:15px system-ui;color:#17202a}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f5f7;padding:16px;font:12px monospace}summary{padding:12px;cursor:pointer}h2{margin-top:32px}</style>" + body + "</html>")
++archive_path = OUT / "a34-complete-source-and-evidence.zip"
++with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as z:
++    for name in sorted(set(identity["files"]) | set(changed)):
++        z.write(ROOT / name, name)
++    for path in sorted(BASE.rglob("*")):
++        if not path.is_file() or path == archive_path or path.suffix in [".xz", ".so", ".node"] or path.name in [
++            "forensic", "guardian", "tracer", "lease.node", "progress", "guardian-layout", "tracer-layout", "external-capabilities-NOT-RUN"]:
++            continue
++        z.write(path, str(path.relative_to(ROOT)))
++print(json.dumps({"report": str((OUT / "engineering-report.html").relative_to(ROOT)),
++    "sourcePackage": str(archive_path.relative_to(ROOT)), "sourceIdentity": identity["sha256"],
++    "sourceEntries": len(identity["files"]), "changedFiles": len(files), "healthMatch": len(health), "U2": "OPEN"}))
+diff --git a/scripts/p212/prepare-sqlite-sdk-a34.py b/scripts/p212/prepare-sqlite-sdk-a34.py
+new file mode 100644
+index 0000000..ed4174c
+--- /dev/null
++++ b/scripts/p212/prepare-sqlite-sdk-a34.py
+@@ -0,0 +1,56 @@
++"""Acquire missing compile headers from the previously authenticated Node source
++archive, not from an arbitrary system SQLite. No installation/configuration.
++"""
++import hashlib
++import json
++import pathlib
++import subprocess
++import tarfile
++import urllib.request
++
++ROOT = pathlib.Path(__file__).resolve().parents[2]
++OLD = ROOT / "generated-artifacts/p212-a33/runtime-recovery-public-verifier"
++OUT = ROOT / "generated-artifacts/p212-a34/sqlite-sdk"
++OUT.mkdir(parents=True, exist_ok=False)
++MANIFEST_SHA = "9b0d4aa4d20a4f1afaf2cdcf99175ad90d1856d24c7d31dc46f72369b73e2d35"
++SOURCE_SHA = "263f639ecfa7a17b49438d76cdbf9aff73179e3c7cb789da69b900718427fa2e"
++manifest = (OLD / "SHASUMS256.txt").read_bytes()
++prior = json.loads((OLD / "recovery.json").read_text())
++if hashlib.sha256(manifest).hexdigest() != MANIFEST_SHA or not prior["signedManifestVerified"]:
++    raise RuntimeError("PRIOR_AUTHENTICATED_MANIFEST_NOT_PRESERVED")
++if (SOURCE_SHA + "  node-v26.13.0.tar.xz").encode() not in manifest.splitlines():
++    raise RuntimeError("SOURCE_ARCHIVE_NOT_IN_AUTHENTICATED_MANIFEST")
++url = "https://nodejs.org/download/release/v26.13.0/node-v26.13.0.tar.xz"
++archive = OUT / "node-v26.13.0.tar.xz"
++h, total = hashlib.sha256(), 0
++with urllib.request.urlopen(url, timeout=60) as response, archive.open("xb") as target:
++    while True:
++        chunk = response.read(1048576)
++        if not chunk:
++            break
++        total += len(chunk)
++        if total > 262144000:
++            raise RuntimeError("SOURCE_ARCHIVE_BYTE_LIMIT")
++        h.update(chunk); target.write(chunk)
++other = subprocess.run(["sha256sum", str(archive)], capture_output=True, text=True, check=True).stdout.split()[0]
++if h.hexdigest() != SOURCE_SHA or other != SOURCE_SHA:
++    raise RuntimeError("SOURCE_ARCHIVE_DIGEST_MISMATCH")
++headers = {}
++with tarfile.open(archive, "r:xz") as tar:
++    for name in ["sqlite3.h", "sqlite3ext.h"]:
++        member = tar.getmember("node-v26.13.0/deps/sqlite/" + name)
++        if not member.isfile() or member.size > 2097152:
++            raise RuntimeError("SQLITE_HEADER_TYPE_OR_SIZE")
++        stream = tar.extractfile(member)
++        if stream is None:
++            raise RuntimeError("SQLITE_HEADER_NOT_REGULAR")
++        data = stream.read()
++        (OUT / name).write_bytes(data); headers[name] = hashlib.sha256(data).hexdigest()
++header = (OUT / "sqlite3.h").read_text()
++if '#define SQLITE_VERSION        "3.54.0"' not in header or "SQLITE_LIMIT_SCHEMA" not in header or "2026-10-09 15:46:58 be8d059e9a49089ab2dce5ed26dd87aaf598fdc5fbe0b107c0dd758464bcd5e3" not in header:
++    raise RuntimeError("MATCHING_SQLITE_354_SOURCE_ID_OR_LIMIT_NOT_FOUND")
++receipt = {"url": url, "archiveSHA256": SOURCE_SHA, "sha256sum": other,
++           "authenticatedManifestSHA256": MANIFEST_SHA, "headers": headers,
++           "purpose": "A34 native reader compile only", "installed": False}
++(OUT / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
++print(json.dumps(receipt))
+diff --git a/scripts/p212/progress-build-a34.c b/scripts/p212/progress-build-a34.c
+new file mode 100644
+index 0000000..d7579e8
+--- /dev/null
++++ b/scripts/p212/progress-build-a34.c
+@@ -0,0 +1,31 @@
++/* Narrow state-machine check, not Owner/Guardian integrated acceptance. */
++#include <stdint.h>
++#include <errno.h>
++#include <assert.h>
++#include <stdio.h>
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/scratchProgressA34.node.h"
++int main(void){
++  A34Progress p={.phase=A34_REGISTERED};
++  assert(!progress_entry34(&p,0,8,8));
++  assert(!allocation_entry34(&p,9,8));
++  assert(allocation_entry34(&p,8,8));
++  assert(!progress_entry34(&p,0,8,8));
++  assert(allocation_exit34(&p,ENOSPC)&&p.fallocationSuccessfulBytes==0);
++  assert(allocation_entry34(&p,8,8));
++  assert(allocation_exit34(&p,0)&&p.fallocationSuccessfulBytes==8);
++  assert(!progress_entry34(&p,1,4,8));
++  assert(!progress_entry34(&p,0,9,8));
++  assert(progress_entry34(&p,0,8,8));
++  assert(!progress_entry34(&p,0,8,8));
++  assert(!progress_exit34(&p,9,0));
++  assert(progress_exit34(&p,3,0)&&p.writtenEnd==3);
++  assert(!progress_entry34(&p,0,5,8));
++  assert(progress_entry34(&p,3,5,8));
++  assert(progress_exit34(&p,0,ENOSPC)&&p.phase==A34_COPY_FAILED&&p.writtenEnd==3);
++  assert(progress_entry34(&p,3,5,8));
++  assert(progress_exit34(&p,5,0)&&p.writtenEnd==8&&p.lastErrno==0);
++  p.phase=A34_COPY_VERIFIED;
++  assert(!progress_entry34(&p,8,0,8));
++  printf("{\"stateAssertions\":19,\"progressBytes\":%zu,\"integratedAcceptance\":false}\n",sizeof(p));
++  return 0;
++}
+diff --git a/scripts/p212/runtime-snapshot-a34.mjs b/scripts/p212/runtime-snapshot-a34.mjs
+new file mode 100644
+index 0000000..46e5e51
+--- /dev/null
++++ b/scripts/p212/runtime-snapshot-a34.mjs
+@@ -0,0 +1,13 @@
++// Actual executed image snapshot; explicitly NOT a pre-exec tracing replacement.
++import {readFileSync,realpathSync} from 'node:fs';
++import {createRequire} from 'node:module';
++const events=[{event:'observer-start',actor:'isolated-Node-diagnostic',time:process.hrtime.bigint().toString()}];
++const before=readFileSync('/proc/self/smaps','utf8');
++const addon=realpathSync(process.argv[2]);
++createRequire(import.meta.url)(addon);
++events.push({event:'actual-addon-load-returned',path:addon,time:process.hrtime.bigint().toString()});
++console.log(JSON.stringify({runtime:{version:process.version,execPath:process.execPath,arch:process.arch},
++  actor:'isolated-Node-diagnostic-NOT-Owner',events,beforeSmaps:before,afterSmaps:readFileSync('/proc/self/smaps','utf8'),
++  loadedObjects:process.report.getReport().sharedObjects,
++  sourceModules:[import.meta.url],runtimeClosureComplete:false,causalSyscallEvidence:false,
++  privateCowClosure:false,applicationAdmission:'CLOSED'}));
+diff --git a/scripts/p212/source-check-a34.ts b/scripts/p212/source-check-a34.ts
+new file mode 100644
+index 0000000..030664a
+--- /dev/null
++++ b/scripts/p212/source-check-a34.ts
+@@ -0,0 +1,104 @@
++/* Focused source/transition checks only; no SQLite, actor lifecycle or suite. */
++import assert from 'node:assert/strict';
++import {createHash} from 'node:crypto';
++import {MappingEvidence33} from '../../artifacts/rahal/lib/rawEvidence/persistence/mappingEvidenceA33.node.ts';
++import {CATALOG_DECLARATIONS34,compareBoundedV2,encodeA23SyntheticBaseline} from '../../artifacts/rahal/lib/rawEvidence/persistence/boundedComparator.node.ts';
++import {BoundedV2PhysicalObservation} from '../../artifacts/rahal/lib/rawEvidence/persistence/boundedObservation.node.ts';
++import {resourceProof34} from '../../artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts';
++const check=(condition:unknown)=>assert(condition);
++let checks=0;
++function mapping(o:MappingEvidence33,id:number,mmspace:number,address=4096,bytes=12288,flags=2){
++  o.observe({event:'kernel-pin',id,scope:id,tid:1,tgid:1,fd:8,dev:'00:84',inode:1});
++  o.observe({event:'memory-entry',id,scope:id,tid:1,tgid:1,mmspace,syscall:9,args:[address,bytes,1,flags,8,0]});
++  o.observe({event:'memory-exit',id,tid:1,result:address,failed:false});
++  o.observe({event:'causal-vma',id,address,start:address,end:address+bytes,offset:0,permissions:'r--p',dev:'00:81',inode:1});
++}
++function syscall(o:MappingEvidence33,id:number,mmspace:number,nr:number,address:number,bytes:number,protection=0,failed=false){
++  o.observe({event:'memory-entry',id,scope:id,tid:1,tgid:1,mmspace,syscall:nr,args:[address,bytes,protection,0,0,0]});
++  o.observe({event:'memory-exit',id,tid:1,result:failed?-1:0,failed});
++}
++{
++  const o=new MappingEvidence33();mapping(o,1,1);mapping(o,2,2);
++  syscall(o,3,1,11,8192,4096);
++  const r=o.finish();
++  assert.deepEqual(r.mappingLifetimes.live.filter(s=>s.mmspace===1).map(s=>[s.start,s.end]),[['4096','8192'],['12288','16384']]);
++  assert.equal(r.mappingLifetimes.live.filter(s=>s.mmspace===2).length,1);
++  check(r.unresolved.some(s=>s.startsWith('DESCRIPTOR_VMA_IDENTITY_TRANSLATION_UNPROVED')));
++  check(!r.runtimeClosureComplete);checks++;
++}
++{
++  const o=new MappingEvidence33();mapping(o,1,1);syscall(o,2,1,10,8192,4096,0);
++  const r=o.finish();assert.equal(r.mappingLifetimes.live.length,3);
++  check(r.unresolved.includes('POST_PROTECTION_VMA_REVALIDATION:2'));checks++;
++}
++{
++  const o=new MappingEvidence33();mapping(o,1,1);syscall(o,2,1,11,4096,12288,0,true);
++  assert.equal(o.finish().mappingLifetimes.live.length,1);checks++;
++}
++{
++  const o=new MappingEvidence33();mapping(o,1,1);syscall(o,2,1,25,4096,12288);
++  check(o.finish().unresolved.includes('MREMAP_RESULT_AND_SOURCE_LIFETIME_UNPROVED:2'));checks++;
++}
++{
++  const o=new MappingEvidence33();mapping(o,1,1);mapping(o,2,1,8192,4096,18);
++  const r=o.finish();assert.equal(r.mappingLifetimes.live.filter(s=>s.id===1).length,2);
++  assert.equal(r.mappingLifetimes.live.filter(s=>s.id===2).length,1);checks++;
++}
++{
++  const o=new MappingEvidence33();mapping(o,1,1);syscall(o,2,1,11,4096,12288);
++  assert.throws(()=>o.observe({event:'causal-vma',id:1,address:4096,start:4096,end:16384,offset:0,permissions:'r--p',dev:'00:81',inode:1}));
++  assert.equal(o.finish().mappingLifetimes.live.length,0);checks++;
++}
++{
++  const o=new MappingEvidence33();mapping(o,1,1);
++  o.observe({event:'memory-entry',id:2,scope:2,tid:1,tgid:1,mmspace:1,syscall:9,args:[4096,12288,1,50,0,0]});
++  o.observe({event:'memory-exit',id:2,tid:1,result:4096,failed:false});
++  const r=o.finish();assert.equal(r.mappingLifetimes.live.length,0);
++  check(r.unresolved.includes('ANONYMOUS_MAPPING_ALLOCATION_LIFETIME_UNPROVED:2'));checks++;
++}
++{
++  assert.deepEqual(CATALOG_DECLARATIONS34.counts,{tables:9,explicitIndexes:46,primaryKeyAutoindexes:8,foreignKeys:39});
++  assert.deepEqual(CATALOG_DECLARATIONS34.acceptedLogicalImageWidths,[42,47,22]);
++  assert.equal(CATALOG_DECLARATIONS34.schemaLimit,64);
++  check(!CATALOG_DECLARATIONS34.operationallyAccepted);
++  check(CATALOG_DECLARATIONS34.foreignKeys.every(k=>k.onUpdate==='NO ACTION'&&k.onDelete==='NO ACTION'&&typeof k.timing==='string'));
++  const fixture=encodeA23SyntheticBaseline();
++  const receiver=BoundedV2PhysicalObservation.receiver(fixture.bytes.length,fixture.digest,262144);
++  receiver.write(fixture.bytes);const observed=receiver.end();
++  const compared=compareBoundedV2(observed,'U2_PRE_ENFORCEMENT');
++  assert.equal(compared.status,'BASELINE_MATCH');check(!compared.operationallyAccepted);checks++;
++}
++{
++  const fixture=encodeA23SyntheticBaseline(),bytes=Buffer.from(fixture.bytes);
++  bytes.writeUInt32BE(2,40); // first projection allows exactly one physical row
++  const digest=createHash('sha256').update(bytes).digest('hex');
++  assert.throws(()=>BoundedV2PhysicalObservation.fromFixture(bytes,digest,262144));
++  assert.throws(()=>BoundedV2PhysicalObservation.receiver(262145,fixture.digest,262144));
++  // First schema inventory cell begins after first projection and its integer.
++  const at=69,old=fixture.bytes.readUInt32BE(at+1);
++  assert.equal(fixture.bytes[at],2);
++  const larger=Buffer.concat([fixture.bytes.subarray(0,at+5),Buffer.alloc(32769,120),fixture.bytes.subarray(at+5+old)]);
++  larger.writeUInt32BE(32769,at+1);larger.writeBigUInt64BE(BigInt(larger.length),16);
++  const largerDigest=createHash('sha256').update(larger).digest('hex');
++  assert.throws(()=>BoundedV2PhysicalObservation.fromFixture(larger,largerDigest,262144),/A34_BINARY_CELL_LIMIT/);
++  let cursor=at;const rowCells:Buffer[]=[];
++  for(let c=0;c<4;c++){
++    const length=fixture.bytes.readUInt32BE(cursor+1);
++    const payload=c<2?Buffer.alloc(32768,120):fixture.bytes.subarray(cursor+5,cursor+5+length);
++    const header=Buffer.alloc(5);header[0]=fixture.bytes[cursor];header.writeUInt32BE(payload.length,1);
++    rowCells.push(header,payload);cursor+=5+length;
++  }
++  const oversizedRow=Buffer.concat([fixture.bytes.subarray(0,at),...rowCells,fixture.bytes.subarray(cursor)]);
++  oversizedRow.writeBigUInt64BE(BigInt(oversizedRow.length),16);
++  const rowDigest=createHash('sha256').update(oversizedRow).digest('hex');
++  assert.throws(()=>BoundedV2PhysicalObservation.fromFixture(oversizedRow,rowDigest,262144),/A34_BINARY_ROW_LIMIT/);checks++;
++}
++{
++  const r=resourceProof34();assert.equal(r.disk.terms.length,10);
++  check(!r.accountingComplete&&!r.preventiveReservationComplete);
++  assert.equal(r.memory.maximumBytes,null);assert.equal(r.disk.maximumBytes,null);
++  assert.equal(r.derivations.simultaneousWirePayloadBytes,524288);
++  assert.equal(r.derivations.maximumFrames,8278);checks++;
++}
++console.log(JSON.stringify({focusedCases:checks,classification:'BUILD_SOURCE_CHECKS_ONLY',
++  fullIntegratedQualification:'DEFERRED',applicationAdmission:'CLOSED',U2:'OPEN'}));

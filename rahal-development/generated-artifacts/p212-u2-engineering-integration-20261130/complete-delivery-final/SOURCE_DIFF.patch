@@ -1,0 +1,1152 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.ts
+index 9e1c3f25266897de27e3e6f179a5f922165bbc83..82616447aba6a0dd67fc89acc130becd85e6b8ea 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.ts
+@@ -9,9 +9,9 @@ export const CATALOG_ALLOCATION_BINDINGS = Object.freeze({
+   'nativeResourceContract.node.h':'79cea7fb167e8af3dbaddc175a5cb535bafc04643f789276c9853c4d71aae015',
+   'guardianTerminalContract.node.h':'2cb0fb95f31f90d9b8a0f74b848d494c3a9d9e74b8d4bef54c4cda6d91dbbca0',
+   // Actual connected native/owned dependencies; retained semantic sites unchanged.
+-  'resourceCatalogProofA34.node.ts':'f096ad5ed9e468dc99128a6af2701e827ce5614f2de12d2d3dd363fd42a7de53',
++  'resourceCatalogProofA34.node.ts':'e0d91291e840620c108fc65fa43628483d247ae4c648c7a7cb98c86e387095b7',
+   'trustedCoreSupplier.node.h':'14d6e48511a2aef65eb7211c83f1fa4b91141208fd97ed41a879cde53d4a9687',
+-  'nativeResourceBoundary.node.h':'a8feb5113094cd380bf075c10afd927f9cca19099bd797cd9ae2511678834e2c',
++  'nativeResourceBoundary.node.h':'a35407e59434936fd582460616e593ed17afdacc7eea8a79365e47847928a27e',
+   'guardianTerminalBoundary.node.h':'a55ee255339282ec2607064d25faecc1ed0bd514eb255a30cb83c2939430c15c',
+   'ownedReadStatement.node.ts':'b861684651eb659c5c01648a3fe5bba31ac3da0103a9f9fbb09f76d53c6262f9',
+   'ownedStatementLifecycle.node.ts':'4af23c63a8aefd48dac7337317ccd9fbc0eeadc747e52bee7ea73a4b044a6ab5',
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c b/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c
+index a76d6860b1b34817f7d43a22787a83e6d89f072f..ea0eb96b4954111a80389118660a5e9faa7d644c 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c
+@@ -111,8 +111,15 @@ static void supplier_quarantine29(Host29 *h){
+  if(!h)return;
+  h->referenceUncertain=1;h->phase=UNKNOWN29;
+  if(h->supplierBusy||!h->module||!h->module->supplierBound)return;
++  /* Authenticated original custody survives a callback's retargeting. For an
++   * incompletely acquired capability, retain exactly the supplier's reported
++   * partial state instead; it is uncertainty, never newly issued authority. */
++  const R29Capability *original=h->operationLive?
++   (h->operationContract.custody?&h->operationContract:&h->operation):
++   (h->custodyContract.custody?&h->custodyContract:&h->custody);
++  R29Capability retained=*original;
+  h->supplierBusy=1;
+- h->module->supplierContract.quarantine(h->operationLive?&h->operation:&h->custody);
++  h->module->supplierContract.quarantine(&retained);
+  h->supplierBusy=0;
+ }
+ /* A failed N-API deletion is not proof that the reference was released.
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/nativeResourceBoundary.node.h b/artifacts/rahal/lib/rawEvidence/persistence/nativeResourceBoundary.node.h
+index 7eacd852d89d3be61dc9fa557a6bd71243f85a35..16c5e376467df78e84c35ea307c54de866198e7e 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/nativeResourceBoundary.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/nativeResourceBoundary.node.h
+@@ -63,7 +63,11 @@ static inline void r439_quarantine(void){
+  resource_unknown439=1;
+  if(resource_busy439)return;
+  if(resource_bound439&&resource_contract439.quarantine){
+-  resource_busy439=1;resource_contract439.quarantine(&resource439);resource_busy439=0;
++   /* Callback identity alone is insufficient: the mutable supplier view may
++    * now name another hold. Pass original custody and never expose the pinned
++    * private copy itself to a callback that has already violated its contract. */
++   R439ResourceBinding original=resource_contract439;
++   resource_busy439=1;resource_contract439.quarantine(&original);resource_busy439=0;
+  }
+ }
+ static inline int r439_effect(unsigned kind,uint64_t payload,const char *source,const char *symbol){
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts
+index 2dfa8ac1cb5799faa0bab5bb7d17cc6abd65b2bd..b571d2e5e6f82d73e2c63dc3ae2c604d34a0746c 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts
+@@ -38,9 +38,9 @@ export const CURRENT_NATIVE_PAYLOAD_SOURCES34=Object.freeze({
+   'guardianTerminalContract.node.h':'2cb0fb95f31f90d9b8a0f74b848d494c3a9d9e74b8d4bef54c4cda6d91dbbca0',
+   'catalogReaderA28.node.c':'579f3fb984d9d274c303e0ec95b290f5cc86c7717114d58a7fae7fcd264727a1',
+   'sourcePolicyA40.node.h':'122c2a6e255a797b16ccf821931e84b5f31323cf7af5f2e2bc2a4e47e81f8a00',
+-  'connectionHostA29.node.c':'1a99da57f230b362654cb082552000abb2e5b3a9079d97571a39407499ba962c',
++  'connectionHostA29.node.c':'e2b07175d7e6616393ed9d437ca6fc8753495b8efdef2da2d89ec908ce20fc2a',
+   'productionBackupA426.node.h':'b24eaa4cebe53ddea1117098d9d70ac0db223701d98d6256b3df481cc2e89916',
+-  'nativeResourceBoundary.node.h':'a8feb5113094cd380bf075c10afd927f9cca19099bd797cd9ae2511678834e2c',
++  'nativeResourceBoundary.node.h':'a35407e59434936fd582460616e593ed17afdacc7eea8a79365e47847928a27e',
+   'trustedCoreSupplier.node.h':'14d6e48511a2aef65eb7211c83f1fa4b91141208fd97ed41a879cde53d4a9687',
+   'guardianTerminalBoundary.node.h':'a55ee255339282ec2607064d25faecc1ed0bd514eb255a30cb83c2939430c15c',
+   'localStorageA40.node.h':'5efa38420338d845470d190e679b300ff4049c5805a493633a722ed3aea7cf7a',
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts
+index b22d6a663b4d515296fcddd67cebc44eaf6608e7..86253bc92d7358429d2b56a24d5e68ff625c257a 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts
+@@ -22,7 +22,7 @@ export const RUNTIME_ALLOCATION_BINDINGS=Object.freeze({
+   'jsonParser.ts':'61a85ff0387eccbc056fcc1ae1c11f9271b509a0b62beb8689ebefc8fc8e9375',
+   'runtimeTraceA28.node.c':'734abc6a63858d18623c36e4539e922ef8898b2e6badf26dacdf5622e2ab26ec',
+   'inspectionMemory.node.ts':'087b3592568bc94bcfc41f3fc1dea83a6255735ac22a2a188b82d0ad6606cba3',
+-  'connectionHostA29.node.c':'1a99da57f230b362654cb082552000abb2e5b3a9079d97571a39407499ba962c',
++  'connectionHostA29.node.c':'e2b07175d7e6616393ed9d437ca6fc8753495b8efdef2da2d89ec908ce20fc2a',
+   'guardianServiceA415.node.h':'18692274da7b874a09d0e5b898e61eee518165283c99f716f9142c314e19e1d1',
+   'guardianHoldersA428.node.h':'c4804128b8162372b86e257ab71680b585282f41a64c08a61a73fb5fdd1f735a',
+   'catalogReaderA28.node.c':'579f3fb984d9d274c303e0ec95b290f5cc86c7717114d58a7fae7fcd264727a1',
+@@ -41,9 +41,9 @@ export const RUNTIME_ALLOCATION_BINDINGS=Object.freeze({
+   'resourceAdmissionA39.node.h':'55f3741bfbacf5402990d04fdae69957b3c217ac63377089d19b10c4505a7804',
+   'providerJournalA432.node.h':'586db090bfd172abd8c74c61abfdaa7f9f7de67a1d64f69eaa50049332a96e56',
+   // Additive current native-adapter dependencies, NOT new semantic sites.
+-  'resourceCatalogProofA34.node.ts':'f096ad5ed9e468dc99128a6af2701e827ce5614f2de12d2d3dd363fd42a7de53',
++  'resourceCatalogProofA34.node.ts':'e0d91291e840620c108fc65fa43628483d247ae4c648c7a7cb98c86e387095b7',
+   'trustedCoreSupplier.node.h':'14d6e48511a2aef65eb7211c83f1fa4b91141208fd97ed41a879cde53d4a9687',
+-  'nativeResourceBoundary.node.h':'a8feb5113094cd380bf075c10afd927f9cca19099bd797cd9ae2511678834e2c',
++  'nativeResourceBoundary.node.h':'a35407e59434936fd582460616e593ed17afdacc7eea8a79365e47847928a27e',
+   'guardianTerminalBoundary.node.h':'a55ee255339282ec2607064d25faecc1ed0bd514eb255a30cb83c2939430c15c',
+   'sourcePolicyA40.node.h':'122c2a6e255a797b16ccf821931e84b5f31323cf7af5f2e2bc2a4e47e81f8a00',
+   'lifecycleControllerWave4.node.h':'0024ad9c48402aa3ba0a45779d7ea261707dbdf970d186d418133b6e71727804',
+diff --git a/scripts/p212/guardian-holder-retainers.test.c b/scripts/p212/guardian-holder-retainers.test.c
+index c585e7da0f9fba1971843b3dad37ca4387c372fe..f9bdd09e5e5afdf155c0e1adcb5c981621607d12 100644
+--- a/scripts/p212/guardian-holder-retainers.test.c
++++ b/scripts/p212/guardian-holder-retainers.test.c
+@@ -16,10 +16,14 @@ int R428_FIXTURE_MAIN(void){
+  bootstrap403.epoch=metadata_pool422.receipt.epoch=1;
+  bootstrap403.namespaceId=metadata_pool422.receipt.namespaceId=2;
+  bootstrap403.generation=metadata_pool422.receipt.generation=3;
++ /* Pure table predicate input, NOT provisioned journal/production authority.
++  * Current production correctly refuses an unready reference journal. */
++ v=scan();CHECK(v.unknown&R428_IDENTITY);
++ bootstrap403.references.ready=1;
+  v=scan();CHECK(r428_local_retired(&v));
+  /* This necessary LOCAL predicate does not install the missing independent
+   * terminal verifier or mint global release, even with an empty table. */
+- CHECK(!terminal_authority424&&!metadata_pool422.terminal);
++ CHECK(terminal_authority424==r439_terminal&&metadata_pool422.terminal==r439_metadata_terminal);
+  R415Service *s=&r417_services[0];
+  s->identity=(R417SessionIdentity){.id=4,.start=5,.live=1,.socket=9,.pidfd=10};
+  v=scan();CHECK(v.open&R428_SESSION);CHECK(v.unknown&R428_SESSION);
+@@ -45,7 +49,10 @@ int R428_FIXTURE_MAIN(void){
+   .epoch=1,.namespaceId=2,.namespaceGeneration=3}};
+  v=scan();CHECK(v.open&R428_MAPPING);
+  r420_shared_objects[0].fd=-1;r420_shared_objects[0].record.descriptorClosed=1;
+- v=scan();CHECK(r428_local_retired(&v));
++ /* Descriptor closure alone cannot settle an unbound, fabricated reservation:
++  * the actual parent/ledger/metadata graph is deliberately absent here. */
++ v=scan();CHECK(!r428_local_retired(&v)&&(v.unknown&R428_MAPPING));
++ memset(&r420_shared_objects[0],0,sizeof(r420_shared_objects[0]));
+  r420_launches[1].used=1;
+  r420_launches[1].custody=(R418Launch){.pidfd=-1,.statusRead=-1,.statusWrite=-1,
+   .state=R418_LAUNCH_UNCERTAIN};
+@@ -67,7 +74,7 @@ int R428_FIXTURE_MAIN(void){
+  scratch_pool413.slots[0].fd=-1;
+  v=scan();CHECK(r428_local_retired(&v));
+  source[0]=5;v=scan();CHECK(v.open&R428_SOURCE);source[0]=-1;
+- CHECK(!terminal_authority424&&!metadata_pool422.terminal);
++ CHECK(terminal_authority424==r439_terminal&&metadata_pool422.terminal==r439_metadata_terminal);
+  printf("{\"checks\":%u,\"failed\":%u,\"scope\":\"NATIVE_RETAINER_TABLE_PREDICATES\","
+   "\"actorsLaunched\":0,\"globalReleaseProved\":false}\n",checks,failed);
+  return failed?1:0;
+diff --git a/scripts/p212/local-category-root.test.c b/scripts/p212/local-category-root.test.c
+index 19dc4fec853caa8551eaf10e592c10815d492a81..81841c7f5c3f6f2c746a6a0c0f3bdd8f51f73399 100644
+--- a/scripts/p212/local-category-root.test.c
++++ b/scripts/p212/local-category-root.test.c
+@@ -36,7 +36,7 @@ int main(int argc,char **argv){
+  other443=open(alternate443,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(rootFd>=0&&other443>=0);
+  unsigned cases=0;
+  for(unsigned category=0;category<2;category++)for(mode443=0;mode443<4;mode443++){
+-  R39Policy policy={0};R39Ledger issuer;
++  R39Policy policy={0};R39Ledger issuer={0};
+   for(unsigned d=0;d<2;d++){policy.aggregate[d]=(R39Maximum){1048576,64,R39_FINITE};
+    for(unsigned c=0;c<10;c++)policy.category[d][c]=(R39Maximum){65536,8,R39_FINITE};}
+   r39_init(&issuer,&policy);
+diff --git a/scripts/p212/local-core-boundary.test.c b/scripts/p212/local-core-boundary.test.c
+index bc66d102ac06d4519ae96b85dd5cc43d4e5415ca..4b2d71ed6f3ea0afbabca81262788aaa6f745c6c 100644
+--- a/scripts/p212/local-core-boundary.test.c
++++ b/scripts/p212/local-core-boundary.test.c
+@@ -4,6 +4,7 @@
+ #include <assert.h>
+ static unsigned calls442,quarantines442,recursive442,operations442;
+ static unsigned refusedEffect442,mutateEffect442,retireMode442,arguments442=8;
++static uint64_t quarantinedReservation442;
+ static int authenticate442(const R29Capability *c){
+  (void)c;calls442++;
+  if(recursive442){recursive442=0;assert(!supplier_auth29(&host_arena29[0],c));}
+@@ -23,7 +24,9 @@ static int retired442(const R29Capability *c){
+  if(retireMode442)((R29Capability *)c)->identity.reservation++;
+  return 0;
+ }
+-static void quarantine442(const R29Capability *c){(void)c;quarantines442++;}
++static void quarantine442(const R29Capability *c){
++ quarantinedReservation442=c->identity.reservation;quarantines442++;
++}
+ static const R29Supplier component442={R29_SUPPLIER_ABI,1,0,connection442,authenticate442,
+  operation442,effect442,retired442,retired442,quarantine442};
+ static unsigned jsCapability442;
+@@ -118,6 +121,7 @@ int main(void){
+  h->phase=IDLE29;h->referenceUncertain=0;mutateEffect442=1;
+  assert(!effect29(h,R29_READ_STEP,0)&&h->referenceUncertain&&
+   h->custodyContract.identity.reservation!=h->custody.identity.reservation);
++ assert(quarantinedReservation442==c.identity.reservation);
+  mutateEffect442=0;h->custody=h->custodyContract=c;
+  R29Supplier movable=component442;Module29 altered={0};
+  assert(supplier_bind29(&altered,&movable));h->module=&altered;
+@@ -141,6 +145,7 @@ int main(void){
+  assert(!consume(h->env,NULL)&&h->operationLive&&h->referenceUncertain);
+  assert(h->operationContract.identity.reservation==c.identity.reservation&&
+   h->operation.identity.reservation!=h->operationContract.identity.reservation);
++ assert(quarantinedReservation442==c.identity.reservation);
+  arguments442=0;assert(!authorize(h->env,NULL)&&!strcmp(refusal442,"AUTHORIZATION_RESOURCE_REFUSED"));
+  puts("{\"suite\":\"native-core-boundary\",\"passed\":true,\"nativeIssuerInstalled\":false,\"sqliteOpened\":false,\"physicalAdmission\":false}");
+  return 0;
+diff --git a/scripts/p212/mapping-ownership-joins.test.mjs b/scripts/p212/mapping-ownership-joins.test.mjs
+index 95debe8f1cf5c395194b10fc84cc73f6591c2149..60764747f0c340036def63d44c28025ecdf43a76 100644
+--- a/scripts/p212/mapping-ownership-joins.test.mjs
++++ b/scripts/p212/mapping-ownership-joins.test.mjs
+@@ -2,13 +2,14 @@
+ import assert from 'node:assert/strict';
+ import {createHash} from 'node:crypto';
+ import {test} from 'node:test';
+-import {readFileSync,writeFileSync,mkdtempSync,rmSync} from 'node:fs';
++import {readFileSync,writeFileSync,mkdirSync,mkdtempSync,rmSync} from 'node:fs';
+ import {join,resolve} from 'node:path';
+ import {MappingEvidence33,DescriptorEvidence35} from '../../artifacts/rahal/lib/rawEvidence/persistence/mappingEvidenceA33.node.ts';
+ import {RuntimeObserverBudget as Budget} from '../../artifacts/rahal/lib/rawEvidence/persistence/runtimeObserverBudget.node.ts';
+ import {runtimeAllocationProof,RUNTIME_ALLOCATION_BINDINGS} from '../../artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts';
+ import {resourceProof34} from '../../artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts';
+-const out=resolve('generated-artifacts/p212-u2-ownership-joins-20261129');
++const out=resolve(process.env.RAHAL_P212_EVIDENCE_DIR||'generated-artifacts/p212-u2-ownership-joins-20261129');
++assert.ok(out.startsWith(resolve('generated-artifacts')+'/'));mkdirSync(out,{recursive:true});
+ function controls(work){
+  const root=new Budget(),mapping=new MappingEvidence33(undefined,root),descriptors=new DescriptorEvidence35(undefined,root);
+  const base={tid:41,tgid:41,scope:1,epoch:0,mmspace:2,fdtable:3};let op=0;
+diff --git a/scripts/p212/producer-resource-scopes.test.mjs b/scripts/p212/producer-resource-scopes.test.mjs
+index d1fc8ee04849482738219cecf9a6e8014fdd2413..a18a9409c9c7353c875967084c4af3e60ae6cc26 100644
+--- a/scripts/p212/producer-resource-scopes.test.mjs
++++ b/scripts/p212/producer-resource-scopes.test.mjs
+@@ -1,7 +1,7 @@
+ /** New connected consumer cases; development policy is NEVER production authority. */
+ import assert from 'node:assert/strict';
+ import {test} from 'node:test';
+-import {mkdtempSync,writeFileSync,readFileSync,existsSync,rmSync} from 'node:fs';
++import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,rmSync} from 'node:fs';
+ import {resolve,join} from 'node:path';
+ import {RuntimeObserverBudget as Budget} from '../../artifacts/rahal/lib/rawEvidence/persistence/runtimeObserverBudget.node.ts';
+ import {readRuntimeReceipt,writeRuntimeReceipt,encodeRuntimeReceipt} from '../../artifacts/rahal/lib/rawEvidence/persistence/runtimeReceiptIO.node.ts';
+@@ -9,7 +9,8 @@ import {collectCurrentRuntime28} from '../../artifacts/rahal/lib/rawEvidence/per
+ import {DescriptorEvidence35} from '../../artifacts/rahal/lib/rawEvidence/persistence/mappingEvidenceA33.node.ts';
+ import {emitRuntimeReceipt29} from '../../artifacts/rahal/lib/rawEvidence/persistence/runtimeReceiptA29.node.ts';
+ import {receiptTestPolicy as policy} from './receipt-test-policy.mjs';
+-const out=resolve('generated-artifacts/p212-u2-producer-effects-20261129/');
++const out=resolve(process.env.RAHAL_P212_EVIDENCE_DIR||'generated-artifacts/p212-u2-producer-effects-20261129/');
++assert.ok(out.startsWith(resolve('generated-artifacts')+'/'));mkdirSync(out,{recursive:true});
+ function fixture(work){const dir=mkdtempSync(join(out,'io-'));try{return work(dir);}finally{rmSync(dir,{recursive:true});}}
+ test('new shared binary workspace charges before callback, caches invalidate, no refund on failure',()=>{
+  const root=new Budget({events:8,bytes:64,eventBytes:32}),a=Budget.scope(root),b=Budget.scope(root);
+diff --git a/scripts/p212/recovered-holder-obligations.test.c b/scripts/p212/recovered-holder-obligations.test.c
+index c0cf2849c5b483d2b8f191966ee90dd0603b9149..59d56bea674b65b740c1672d4c2169ea2fe422ae 100644
+--- a/scripts/p212/recovered-holder-obligations.test.c
++++ b/scripts/p212/recovered-holder-obligations.test.c
+@@ -48,7 +48,7 @@ int main(void){
+  R428Holders actual=r428_local_holders(11,22,33);
+  REQUIRE(actual.unknown&R428_IDENTITY);
+  REQUIRE(actual.open&R428_REFERENCE);
+- REQUIRE(!r428_local_retired(&actual)&&!terminal_authority424);
++ REQUIRE(!r428_local_retired(&actual)&&terminal_authority424==r439_terminal);
+  printf("{\"checks\":%u,\"failed\":0,\"scope\":\"COLD_RETAINED_OBLIGATIONS_ONLY\","
+   "\"actorLaunches\":0,\"globalReleaseProved\":false}\n",current_checks);
+  return 0;
+diff --git a/scripts/p212/resource-callback-custody.test.c b/scripts/p212/resource-callback-custody.test.c
+index 7572116539a6bf49b21e53beef30aa3493be61fe..8dbb0f1eab3696ff99d6dcefe61cde43ca275a10 100644
+--- a/scripts/p212/resource-callback-custody.test.c
++++ b/scripts/p212/resource-callback-custody.test.c
+@@ -22,7 +22,13 @@ static int effect(const void *c,unsigned k,uint64_t b,unsigned unknown,const cha
+ static int retire(const void *c,unsigned k){
+  (void)c;(void)k;if(mode==5)resource439.original.sourceToken++;return SQLITE_OK;
+ }
+-static void quarantine(const void *c){(void)c;quarantines++;}
++static void quarantine(const void *c){
++ const R439ResourceBinding *original=c;
++ /* The actual native callback must receive original ownership, not just the
++  * right function pointer with a supplier-retargeted reservation argument. */
++ assert(original->reservation==8&&original->original.sourceToken==13);
++ quarantines++;
++}
+ static void reset(void){
+  mode=authCalls=effectCalls=quarantines=badCalls=0;
+  resource_attempted439=resource_bound439=1;resource_busy439=resource_unknown439=0;
+diff --git a/scripts/p212/storage-catalog-recovery.node.test.ts b/scripts/p212/storage-catalog-recovery.node.test.ts
+index d20418758c20e05b9ba32e64710981db5d188d5b..9f05bd56069cbd069da184c8b3b2aacf72e47678 100644
+--- a/scripts/p212/storage-catalog-recovery.node.test.ts
++++ b/scripts/p212/storage-catalog-recovery.node.test.ts
+@@ -4,7 +4,9 @@
+ import assert from 'node:assert/strict';
+ import {test} from 'node:test';
+ import {DatabaseSync} from 'node:sqlite';
+-import {mkdtempSync,mkdirSync,readdirSync,rmSync,statSync,existsSync} from 'node:fs';
++import {mkdtempSync,mkdirSync,readdirSync,rmSync,statSync,existsSync,readFileSync} from 'node:fs';
++import {createHash} from 'node:crypto';
++import {A22_NATIVE_PINS} from '../../artifacts/rahal/lib/rawEvidence/persistence/inspectionPins.node.ts';
+ import {join,resolve} from 'node:path';
+ import {fork} from 'node:child_process';
+ import {V2_RETAINED_SCHEMA_SQL,V2_METADATA,V2_CATALOG_SQL_PLAN,V2_CATALOG_QUERY_SHAPES,
+@@ -13,7 +15,10 @@ import {INVOCATION_FIELDS,JOURNAL_FIELDS} from '../../artifacts/rahal/lib/rawEvi
+ import {compareV2CatalogStage} from '../../artifacts/rahal/lib/rawEvidence/persistence/catalogStage.node.ts';
+ import {withInspectionCleanup} from '../../artifacts/rahal/lib/rawEvidence/persistence/inspectionCleanup.node.ts';
+ type Cell=string|number|null;
+-const base=resolve('generated-artifacts/p212-u2-resource-holders-20261129/file-fixtures');
++const base=process.env.RAHAL_P212_EVIDENCE_DIR?
++ join(resolve(process.env.RAHAL_P212_EVIDENCE_DIR),'r5-owned-file-fixtures'):
++ resolve('generated-artifacts/p212-u2-resource-holders-20261129/file-fixtures');
++assert.ok(base.startsWith(resolve('generated-artifacts')+'/'));
+ mkdirSync(base,{recursive:true});
+ function catalog(db:DatabaseSync){
+  const projections=V2_CATALOG_SQL_PLAN.map(q=>db.prepare(q.sql).all());
+@@ -125,8 +130,16 @@ test('new physical owner-death case: reap a development WAL actor before recover
+  setup.exec(`PRAGMA application_id=${V2_METADATA.application_id};PRAGMA user_version=2;PRAGMA trusted_schema=OFF`);
+  setup.prepare('INSERT INTO meta VALUES(1,2,?,?,1,1,?)').run(V2_METADATA.schema_identity,'death-fixture','{}');
+  close(setup);setup=undefined;
++ const childEnvironment:NodeJS.ProcessEnv={NODE_NO_WARNINGS:'1'};
++ if(process.env.RAHAL_P212_EVIDENCE_DIR)
++  childEnvironment.RAHAL_P212_EVIDENCE_DIR=process.env.RAHAL_P212_EVIDENCE_DIR;
++ if(process.env.LD_PRELOAD){
++  assert.equal(process.env.LD_PRELOAD,A22_NATIVE_PINS.supportPath,'ONLY_APPROVED_SUPPORT_FOR_DEVELOPMENT_CHILD');
++  assert.equal(createHash('sha256').update(readFileSync(process.env.LD_PRELOAD)).digest('hex'),A22_NATIVE_PINS.support);
++  childEnvironment.LD_PRELOAD=process.env.LD_PRELOAD;
++ }
+  const child=fork(resolve('scripts/p212/storage-crash-worker.mjs'),[path],{
+-  execPath:process.execPath,execArgv:[],env:{NODE_NO_WARNINGS:'1'},stdio:['ignore','pipe','pipe','ipc']});
++  execPath:process.execPath,execArgv:[],env:childEnvironment,stdio:['ignore','pipe','pipe','ipc']});
+  let reaped=false,diagnostics='';
+  child.stdout?.on('data',chunk=>{diagnostics+=chunk.toString();if(diagnostics.length>65536)child.kill('SIGKILL');});
+  child.stderr?.on('data',chunk=>{diagnostics+=chunk.toString();if(diagnostics.length>65536)child.kill('SIGKILL');});
+diff --git a/scripts/p212/storage-crash-worker.mjs b/scripts/p212/storage-crash-worker.mjs
+index 9ed209a29dad5fcc58a9713bb102c1f25c5e73a7..ef0c9b71b606efcfb24c4f9af53e576cc29008f4 100644
+--- a/scripts/p212/storage-crash-worker.mjs
++++ b/scripts/p212/storage-crash-worker.mjs
+@@ -3,7 +3,10 @@
+ import {DatabaseSync} from 'node:sqlite';
+ import {lstatSync,realpathSync,statSync} from 'node:fs';
+ import {resolve,dirname,sep} from 'node:path';
+-const file=process.argv[2],base=resolve('generated-artifacts/p212-u2-resource-holders-20261129/file-fixtures');
++const file=process.argv[2],base=process.env.RAHAL_P212_EVIDENCE_DIR?
++ resolve(process.env.RAHAL_P212_EVIDENCE_DIR,'r5-owned-file-fixtures'):
++ resolve('generated-artifacts/p212-u2-resource-holders-20261129/file-fixtures');
++if(!base.startsWith(resolve('generated-artifacts')+sep))throw Error('IGNORED_FIXTURE_BOUNDARY_REQUIRED');
+ if(!file||!file.startsWith(base+sep+'death-')||realpathSync(dirname(file))!==dirname(file))
+  throw Error('PRIVATE_DEVELOPMENT_PATH_REQUIRED');
+ const st=lstatSync(file);
+diff --git a/scripts/p212/supported-lifecycle.test.mjs b/scripts/p212/supported-lifecycle.test.mjs
+index c272b7c37ffee1d1821d1a6780b784e0889539fa..31cb3144a1cad1baef074ccc1dc678e733acc7e4 100644
+--- a/scripts/p212/supported-lifecycle.test.mjs
++++ b/scripts/p212/supported-lifecycle.test.mjs
+@@ -7,7 +7,10 @@ import path from 'node:path';
+ import {createHash} from 'node:crypto';
+ import {DatabaseSync} from 'node:sqlite';
+ import {V2_RETAINED_SCHEMA_SQL} from '../../artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.ts';
+-const out=path.resolve('generated-artifacts/p212-u2-supported-lifecycle-20261130');
++const out=path.resolve(process.env.RAHAL_P212_EVIDENCE_DIR||'generated-artifacts/p212-u2-supported-lifecycle-20261130');
++const generated=path.resolve('generated-artifacts');
++assert.ok(out.startsWith(generated+path.sep),'Owned evidence must stay below generated-artifacts');
++fs.mkdirSync(out,{recursive:true});
+ function owned(name,work){
+  const dir=fs.mkdtempSync(path.join(out,name+'-')),file=path.join(dir,'retained.sqlite');
+  const db=new DatabaseSync(file,{allowExtension:true});let success=false;
+diff --git a/.github/workflows/rahal-p212-validation.yml b/.github/workflows/rahal-p212-validation.yml
+new file mode 100644
+index 0000000000000000000000000000000000000000..07f4d0b803a2a3c1ce5d4afad1103831893e5ad4
+--- /dev/null
++++ b/.github/workflows/rahal-p212-validation.yml
+@@ -0,0 +1,83 @@
++name: RAHAL P2.12 Non-Production Validation
++on:
++  push:
++    branches: ['ci/p212-u2-validation-*']
++  workflow_dispatch:
++permissions:
++  contents: read
++concurrency:
++  group: p212-validation-${{ github.ref }}
++  cancel-in-progress: false
++jobs:
++  validation:
++    name: P2.12 ${{ matrix.group }}
++    if: startsWith(github.ref, 'refs/heads/ci/p212-u2-validation-')
++    runs-on: ubuntu-24.04
++    timeout-minutes: 25
++    strategy:
++      fail-fast: false
++      matrix:
++        group: [source, guardian, reader, host-abi, types, node, sqlite, r39, storage, ownership, mapping, provider, r5, sanitizers, threads, static]
++    steps:
++      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
++        with:
++          persist-credentials: false
++          fetch-depth: 0
++      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
++        with:
++          version: 10.26.1
++          run_install: false
++      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
++        with:
++          node-version: 26.13.0
++      - name: Install locked development dependencies without lifecycle scripts
++        run: pnpm install --frozen-lockfile --ignore-scripts
++      - name: Acquire and verify existing pinned public Node and SQLite inputs
++        run: python3 -B -m scripts.p212.verification.bootstrap --out generated-artifacts/p212-sdk
++      - name: Execute source-bound component checks without production credentials
++        run: >-
++          python3 -B -m scripts.p212.verification.run '${{ matrix.group }}'
++          --out 'generated-artifacts/p212-validation/${{ matrix.group }}'
++      - name: Retain raw engineering evidence, never application binaries
++        if: always()
++        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
++        with:
++          name: p212-${{ matrix.group }}-${{ github.run_id }}-${{ github.run_attempt }}
++          path: |
++            generated-artifacts/p212-validation/${{ matrix.group }}/**/*.json
++            generated-artifacts/p212-validation/${{ matrix.group }}/**/*.stdout
++            generated-artifacts/p212-validation/${{ matrix.group }}/**/*.stderr
++            generated-artifacts/p212-validation/${{ matrix.group }}/**/*.d
++            generated-artifacts/p212-validation/${{ matrix.group }}/**/*.su
++          if-no-files-found: error
++          retention-days: 7
++          include-hidden-files: false
++  aggregate:
++    name: P2.12 complete engineering evidence
++    if: always() && startsWith(github.ref, 'refs/heads/ci/p212-u2-validation-')
++    needs: validation
++    runs-on: ubuntu-24.04
++    timeout-minutes: 5
++    permissions:
++      contents: read
++      actions: read
++    steps:
++      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
++        with:
++          persist-credentials: false
++      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
++        with:
++          pattern: p212-*-${{ github.run_id }}-${{ github.run_attempt }}
++          path: generated-artifacts/p212-hosted-evidence
++      - name: Refuse missing, blocked, duplicated or failed groups
++        run: >-
++          python3 -B -m scripts.p212.verification.run aggregate
++          --inputs generated-artifacts/p212-hosted-evidence
++          --out generated-artifacts/p212-hosted-evidence/aggregate.json
++      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
++        if: always()
++        with:
++          name: p212-aggregate-${{ github.run_id }}-${{ github.run_attempt }}
++          path: generated-artifacts/p212-hosted-evidence/aggregate.json
++          if-no-files-found: error
++          retention-days: 7
+diff --git a/docs/engineering/P212_VERIFICATION.md b/docs/engineering/P212_VERIFICATION.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..09c84b22d336d924900113aba320dbfd6500f05b
+--- /dev/null
++++ b/docs/engineering/P212_VERIFICATION.md
+@@ -0,0 +1,76 @@
++# P2.12 source-bound development verification
++
++Authority: the Owner master engineering execution order supplied on 2026-11-30.
++This system grants **no** reservation, production session, Guard approval,
++qualification, U2 closure, deployment or subsequent-unit activation.
++
++## Canonical entrypoints
++
++```
++python3 -B -m scripts.p212.verification.bootstrap --out generated-artifacts/p212-sdk
++python3 -B -m scripts.p212.verification.run r39 --out generated-artifacts/p212-validation/local-r39
++```
++
++For retained local inputs, supply `--node`, `--sdk`, `--napi`; executable and
++SQLite headers must match the existing project pins before any test runs.
++No runtime pin was upgraded. Node 26.13.0's exact executable is distinct from
++its support/runtime closure. A matching executable alone is not A22 qualification.
++The system records the actual compiler; it does not label an arbitrary runner
++compiler as a frozen qualification compiler.
++
++Groups: `source`, `guardian`, `reader`, `host-abi`, `types`, `node`, `sqlite`,
++`r39`, `storage`, `ownership`, `mapping`, `provider`, `r5`, `sanitizers`,
++`threads`, `static`. Each references actual maintained production/test callers.
++Native Guardian/Host/Reader candidates are compiled, **never launched as actors**.
++The SQLite fixture opens only its owned disposable file-backed databases.
++Provider fixtures are finite test contracts, never live requests or capacity.
++
++`aggregate --inputs DIRECTORY --out generated-artifacts/NEW.json` requires one
++nonfailed receipt for **all sixteen groups**. Missing, duplicate, blocked,
++unsupported and failed checks are not PASS. Even complete engineering checks
++leave U2 OPEN pending the formal LOCKSTEP prerequisites and acceptance procedure.
++
++## Binding and reuse
++
++Every execution records exact arguments, sanitized child environment, Node and
++compiler identities, source hashes, raw stdout/stderr, exit code and disposition.
++C dependencies are discovered by the actual compiler before compilation.
++TypeScript records the actual compiler program's source/declaration files.
++Dynamic source-model consumers conservatively bind their complete persistence
++source set. Dependency discovery is always fresh.
++
++`--cache generated-artifacts/NEW-CACHE` permits reuse only when command,
++environment, tool and source fingerprints agree and every cached payload's
++SHA-256 verifies. Empty/null/invalid/mismatched digests, modified receipts,
++unexpected cache paths, symlinks, failed runs and missing outputs refuse reuse.
++Reused raw evidence is copied into the new generation with original provenance.
++Mutable databases are **never cached**. Existing receipts/output directories
++are not overwritten.
++
++The native hash-fact generator reads the existing 45 `TERM40` identities,
++sorts them deterministically and retains inventory-reviewed=0. Hashes do not
++approve finite maxima. Existing semantic 130 resource-site IDs and 28 resource
++terms are not regenerated by this generator.
++
++## Hosted boundary
++
++`.github/workflows/rahal-p212-validation.yml` runs only on
++`ci/p212-u2-validation-*`, never protected Main or the normal development branch.
++Its sixteen matrix jobs and final aggregator use read-only permissions, immutable
++action revisions, no production secrets/services and no deployment/release step.
++Only JSON, raw logs and compiler dependency/stack reports are uploaded: no
++application binaries, databases or release artifacts.
++
++Publication is separate: verify outgoing source and all repository workflow
++triggers before an ordinary push to the explicitly authorized validation branch.
++Do not bypass Replit Git guards. A credential, write-guard or missing hosted
++runtime boundary must be reported with actual evidence, not a fabricated run ID.
++
++## Boundaries deliberately not claimed complete
++
++ASan/UBSan/TSan run only actual component paths. An unavailable sanitizer runtime
++is a failed/blocked check, not coverage. Thread tests exercise immutable contracts
++and independent ledgers, not a thread-safe shared mutable Guardian.
++Source/native interface tests do not manufacture the absent governed Core,
++same-engine resource, terminal witness, provider contract or root settlement
++authority. Physical mapping/COW and final acceptance remain separate.
+diff --git a/scripts/p212/native-contract-concurrency.test.c b/scripts/p212/native-contract-concurrency.test.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..dfe1aa4126b3d6d4ac9ece4d5d084d8d433f1115
+--- /dev/null
++++ b/scripts/p212/native-contract-concurrency.test.c
+@@ -0,0 +1,24 @@
++/* Actual immutable contract validator, independent thread-local R39 ledgers.
++ * No shared mutable Guardian, actor launch, provider or production authority. */
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/trustedCoreSupplier.node.h"
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/resourceAdmissionA39.node.h"
++#include <pthread.h>
++#include <assert.h>
++#include <stdio.h>
++static void *check(void *arg){
++ (void)arg;
++ for(unsigned i=0;i<1000;i++){
++  R39Ledger ledger;R39Policy policy={0};
++  r39_init(&ledger,&policy);
++  assert(!r29_supplier_valid(NULL));
++  assert(ledger.charged[R39_MEMORY]==0&&ledger.charged[R39_STORAGE]==0);
++ }
++ return NULL;
++}
++int main(void){
++ pthread_t threads[4];
++ for(unsigned i=0;i<4;i++)assert(!pthread_create(&threads[i],NULL,check,NULL));
++ for(unsigned i=0;i<4;i++)assert(!pthread_join(threads[i],NULL));
++ puts("{\"threads\":4,\"independentLedgerValidators\":true,\"sharedGuardianConcurrencyQualified\":false,\"authorityIssued\":false}");
++ return 0;
++}
+diff --git a/scripts/p212/verification/__init__.py b/scripts/p212/verification/__init__.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..621c1d1cb4f171adf22803b8b56a7f2df70b8d11
+--- /dev/null
++++ b/scripts/p212/verification/__init__.py
+@@ -0,0 +1 @@
++"""Non-production source-bound verification; never grants P2.12 admission."""
+diff --git a/scripts/p212/verification/bootstrap.py b/scripts/p212/verification/bootstrap.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..5521b1bf443f202ea1302e066e526b61808f997a
+--- /dev/null
++++ b/scripts/p212/verification/bootstrap.py
+@@ -0,0 +1,77 @@
++"""Acquire existing pinned public build inputs. Does not execute a runtime.
++Hashes originate in the retained project pins/authenticated manifest, not the
++downloaded candidate. No installation, system configuration or private endpoint.
++"""
++import argparse,hashlib,json,re,tarfile,urllib.request
++from pathlib import Path
++from .engine import ROOT,P,sha,save
++
++def pins():
++    text=(P/"inspectionPins.node.ts").read_text()
++    values={k:re.search(k+r":'([a-f0-9]{64})'",text).group(1) for k in
++            ("executable","sourceArchive","sqliteHeader","sqliteExtensionHeader")}
++    old=(ROOT/"scripts/p212/prepare-sqlite-sdk-a34.py").read_text()
++    values["manifest"]=re.search(r'MANIFEST_SHA = "([a-f0-9]{64})"',old).group(1)
++    return values
++
++def download(url,path,expected,limit):
++    if path.exists():
++        if expected and sha(path)==expected:return
++        raise ValueError("REFUSE_EXISTING_UNVERIFIED_DOWNLOAD:"+str(path))
++    count=0
++    with urllib.request.urlopen(url,timeout=60) as response,path.open("xb") as target:
++        while chunk:=response.read(1048576):
++            count+=len(chunk)
++            if count>limit:raise ValueError("DOWNLOAD_BOUND")
++            target.write(chunk)
++    if sha(path)!=expected:raise ValueError("PIN_MISMATCH:"+str(path))
++
++def prepare(out):
++    out=Path(out).resolve()
++    if not out.is_relative_to(ROOT/"generated-artifacts"):raise ValueError("SDK_OUTPUT_BOUNDARY")
++    out.mkdir(parents=True,exist_ok=True)
++    p=pins();base="https://nodejs.org/download/release/v26.13.0/"
++    manifest=out/"SHASUMS256.txt"
++    download(base+manifest.name,manifest,p["manifest"],1048576)
++    entries={line.split()[1]:line.split()[0] for line in manifest.read_text().splitlines()}
++    if entries.get("node-v26.13.0.tar.xz")!=p["sourceArchive"]:raise ValueError("SOURCE_NOT_AUTHENTICATED")
++    binary="node-v26.13.0-linux-x64.tar.xz"
++    download(base+binary,out/binary,entries[binary],268435456)
++    source="node-v26.13.0.tar.xz"
++    download(base+source,out/source,p["sourceArchive"],268435456)
++    runtime=out/"runtime";napi=out/"include/node";sdk=out/"sqlite"
++    for path in (runtime,napi,sdk):path.mkdir(parents=True,exist_ok=True)
++    with tarfile.open(out/binary,"r:xz") as archive:
++        for member in archive:
++            parts=Path(member.name).parts
++            wanted=member.name=="node-v26.13.0-linux-x64/bin/node" or (
++                member.name.startswith("node-v26.13.0-linux-x64/include/node/") and member.isfile())
++            if not wanted:continue
++            if not member.isfile() or ".." in parts or member.size>134217728:raise ValueError("ARCHIVE_MEMBER_BOUNDARY")
++            target=runtime/"node" if parts[-2:]==("bin","node") else napi/Path(*parts[3:])
++            data=archive.extractfile(member).read()
++            if target.exists():
++                if target.read_bytes()!=data:raise ValueError("EXTRACT_OVERWRITE_REFUSED")
++            else:
++                target.parent.mkdir(parents=True,exist_ok=True)
++                with target.open("xb") as stream:stream.write(data)
++    if sha(runtime/"node")!=p["executable"]:raise ValueError("EXECUTABLE_PIN_MISMATCH")
++    (runtime/"node").chmod(0o755)
++    with tarfile.open(out/source,"r:xz") as archive:
++        for name,key in [("sqlite3.h","sqliteHeader"),("sqlite3ext.h","sqliteExtensionHeader")]:
++            member=archive.getmember("node-v26.13.0/deps/sqlite/"+name)
++            if not member.isfile() or member.size>2097152:raise ValueError("SQLITE_HEADER_BOUNDARY")
++            data=archive.extractfile(member).read()
++            if hashlib.sha256(data).hexdigest()!=p[key]:raise ValueError("SQLITE_HEADER_PIN_MISMATCH")
++            target=sdk/name
++            if target.exists():
++                if target.read_bytes()!=data:raise ValueError("EXTRACT_OVERWRITE_REFUSED")
++            else:target.write_bytes(data)
++    record={"node":str(runtime/"node"),"nodeSHA256":p["executable"],"sdk":str(sdk),"napi":str(napi),
++            "pins":p,"runtimeExecuted":False,"supportClosureQualified":False,"productionAuthority":False}
++    if not (out/"bootstrap.json").exists():save(out/"bootstrap.json",record)
++    return record
++
++if __name__=="__main__":
++    parser=argparse.ArgumentParser();parser.add_argument("--out",required=True)
++    print(json.dumps(prepare(parser.parse_args().out),indent=2))
+diff --git a/scripts/p212/verification/engine.py b/scripts/p212/verification/engine.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..b9c061345be81c76782ebfa6612d8c41eade7066
+--- /dev/null
++++ b/scripts/p212/verification/engine.py
+@@ -0,0 +1,205 @@
++"""Append-only execution, exact dependency closure and byte-bound reuse.
++
++Only explicit development commands belong here. No database/provider credentials,
++gate updates, production entrypoints, alternate Git index or implicit installation.
++"""
++from __future__ import annotations
++import hashlib,json,os,re,shlex,shutil,subprocess,time,sys
++from pathlib import Path
++
++ROOT=Path(__file__).resolve().parents[3]
++P=ROOT/"artifacts/rahal/lib/rawEvidence/persistence"
++
++def sha(path):
++    with Path(path).open("rb") as stream:return hashlib.file_digest(stream,"sha256").hexdigest()
++
++def canonical(value):return json.dumps(value,sort_keys=True,separators=(",",":")).encode()
++
++def save(path,value):
++    with Path(path).open("x") as stream:json.dump(value,stream,indent=2)
++
++def dependencies(roots):
++    """Static imports/includes PLUS explicit dynamic inputs supplied by each group.
++    Unresolved relative imports fail, rather than pretending a partial closure is full.
++    """
++    found=set();pending=[Path(p).resolve() for p in roots]
++    while pending:
++        path=pending.pop()
++        if path in found:continue
++        if not path.is_file():raise ValueError("MISSING_INPUT:"+str(path))
++        found.add(path)
++        if path.suffix not in {".ts",".mjs",".js",".mts",".c",".h",".cpp"}:continue
++        text=path.read_text()
++        patterns=((r'''^\s*#\s*include\s*"([^"]+)"''',) if path.suffix in {".c",".h",".cpp"} else
++                  (r'''(?:from\s*|import\s*\(\s*|import\s*)['"](\.[^'"]+)['"]''',))
++        for pattern in patterns:
++            for name in re.findall(pattern,text,re.M):
++                target=path.parent/name
++                if not target.exists():raise ValueError("UNRESOLVED_RELATIVE_INPUT:"+str(target))
++                pending.append(target.resolve())
++    return found
++
++def source_binding(out):
++    """Use the actual existing TERM40 canonical identities. No historical seed,
++    new ledger, finite maxima or approval is manufactured by these hash facts."""
++    rows=[]
++    for ident,name in re.findall(r'TERM40\("([^"]+)","([^"]+)"',(P/"sourcePolicyA40.node.h").read_text()):
++        path=P/name
++        rows.append({"id":ident,"path":str(path.relative_to(ROOT)),"sha256":sha(path)})
++    if len(rows)!=45 or len({r["id"] for r in rows})!=45:raise ValueError("SOURCE_TERM_SET_CHANGED")
++    rows.sort(key=lambda r:r["id"])
++    text='/* CURRENT SOURCE FACTS; NOT APPROVAL. */\n#define R402_LOCAL_INVENTORY_REVIEWED 0\n'
++    text+='#define R402_BUILD_SOURCE_SHA "'+hashlib.sha256(canonical(rows)).hexdigest()+'"\n'
++    text+='static const struct {const char *id,*path,*sha;} r402_source_bindings[]={\n'
++    text+=",\n".join("{"+",".join(json.dumps(r[k]) for k in ("id","path","sha256"))+"}" for r in rows)+"\n};\n"
++    # Existing storage-site consumers need their actual canonical source map
++    # as well as the TERM40 fact table. Neither table is a grant or inventory
++    # approval, and neither substitutes for the compiler's dependency closure.
++    sources=[{"path":str(p.relative_to(ROOT)),"sha256":sha(p)}
++             for p in sorted(P.iterdir()) if p.suffix in {".ts",".h",".c"}]
++    text+="#define R403_SOURCE_CATALOG_BUILT 1\n"
++    text+="static const struct {const char *path,*sha;} r403_all_sources[]={\n"
++    text+=",\n".join("{"+json.dumps(r["path"])+","+json.dumps(r["sha256"])+"}" for r in sources)+"\n};\n"
++    path=out/"source-catalog.h"
++    with path.open("x") as stream:stream.write(text)
++    save(out/"source-catalog.json",{"rows":rows,"storageSourceFacts":sources,"inventoryReviewed":False,"qualified":False})
++    return path
++
++def clean_env(out,node,extra=None):
++    env={k:os.environ[k] for k in ("PATH","SYSTEMROOT","WINDIR") if k in os.environ}
++    env.update(HOME=str(out),TMPDIR=str(out),LANG="C",LC_ALL="C",CI="true",
++               NODE_ENV="test",RAHAL_P212_EVIDENCE_DIR=str(out))
++    # The retained approved support file is used only after its exact pin matches.
++    support=Path("/nix/store/55byk2fn6548ni8ibgd2dyzpmk4z180w-gcc-12.2.0-lib/lib/libatomic.so.1")
++    pin=re.search(r"support:'([a-f0-9]{64})'",(P/"inspectionPins.node.ts").read_text()).group(1)
++    if support.is_file() and sha(support)==pin:env["LD_PRELOAD"]=str(support)
++    if extra:env.update(extra)
++    if any(k in env for k in ("DATABASE_URL","MIGRATION_DATABASE_URL","GH_TOKEN","GITHUB_TOKEN")):
++        raise ValueError("CREDENTIAL_ENVIRONMENT_REFUSED")
++    return env
++
++class Evidence:
++    def __init__(self,out,node,cache=None):
++        self.out=Path(out).resolve()
++        if not self.out.is_relative_to(ROOT/"generated-artifacts"):raise ValueError("OUTPUT_BOUNDARY")
++        self.out.mkdir(parents=True,exist_ok=False)
++        self.node=Path(node).resolve();self.env=clean_env(self.out,self.node)
++        self.cache=Path(cache).resolve() if cache else None
++        if self.cache:
++            if not self.cache.is_relative_to(ROOT/"generated-artifacts"):raise ValueError("CACHE_BOUNDARY")
++            self.cache.mkdir(parents=True,exist_ok=True)
++        self.records=[];self.sequence=0
++        self.tools={"node":{"path":str(self.node),"sha256":sha(self.node)},
++                    "python":{"path":sys.executable,"sha256":sha(sys.executable),"version":sys.version},
++                    "engine":sha(__file__),"platform":dict(zip(
++                        ("sysname","nodename","release","version","machine"),os.uname()))}
++        if "LD_PRELOAD" in self.env:self.tools["supportSHA256"]=sha(self.env["LD_PRELOAD"])
++        for name in ("cc","c++"):
++            path=shutil.which(name)
++            if path:
++                result=subprocess.run([path,"--version"],env=self.env,capture_output=True,check=True)
++                self.tools[name]={"path":str(Path(path).resolve()),"sha256":sha(path),"version":result.stdout.decode()}
++        save(self.out/"toolchain.json",{**self.tools,"qualification":False,
++             "scope":"DEVELOPMENT_COMPONENT_CHECKS_NOT_FROZEN_RUNTIME_CLOSURE"})
++
++    def run(self,name,command,inputs=(),artifact=None,timeout=120,expected=0,extra_env=None,reuse=True):
++        command=list(map(str,command));self.sequence+=1
++        git_read=Path(command[0]).name=="git"
++        allowed_git=["git","--no-optional-locks","-c","core.fsmonitor=false",
++                     "-c","core.untrackedCache=false","diff","--check"]
++        if git_read and command not in (allowed_git,allowed_git+["HEAD^","HEAD"]):
++            raise ValueError("GIT_OPERATION_NOT_IN_READ_ONLY_ALLOWLIST")
++        prefix=f"{self.sequence:03}-{name}"
++        source={str(Path(p).resolve()):sha(p) for p in sorted(set(map(Path,inputs)))}
++        env={**self.env,**(extra_env or {})}
++        # The frozen Node support library is not a preload for unrelated GCC
++        # ASan/TSan executables: doing so precedes their required runtime.
++        if Path(command[0]).resolve()!=self.node:env.pop("LD_PRELOAD",None)
++        if any(k in env for k in ("DATABASE_URL","MIGRATION_DATABASE_URL","GH_TOKEN","GITHUB_TOKEN")):
++            raise ValueError("CREDENTIAL_ENVIRONMENT_REFUSED")
++        def norm(s):return s.replace(str(self.out),"${OUT}")
++        identity={"command":[norm(a) for a in command],"inputs":{norm(p):h for p,h in source.items()},"tools":self.tools,
++                  "environment":{k:norm(v) for k,v in env.items()},"expected":expected}
++        key=hashlib.sha256(canonical(identity)).hexdigest()
++        cache=self.cache/key if self.cache and reuse and not git_read else None
++        if cache and not cache.is_symlink() and not (cache/"receipt.json").is_symlink() and (cache/"receipt.json").is_file():
++            try:old=json.loads((cache/"receipt.json").read_text())
++            except (OSError,ValueError):old={}
++            if not isinstance(old,dict):old={}
++            # False-valued, absent, corrupted or mismatched recorded digest never reuses.
++            valid=not cache.is_symlink() and old.get("disposition")=="PASSED" and old.get("fingerprint")==key and isinstance(old.get("cacheFiles"),dict)
++            valid=valid and all(old.get(k)==v for k,v in identity.items())
++            valid=valid and set(old["cacheFiles"])<={"stdout","stderr","artifact"}
++            valid=valid and all(isinstance(h,str) and re.fullmatch("[a-f0-9]{64}",h) and
++                not (cache/n).is_symlink() and (cache/n).is_file() and sha(cache/n)==h for n,h in old["cacheFiles"].items())
++            valid=valid and {"stdout","stderr"}<=set(old.get("cacheFiles",{}))
++            valid=valid and (artifact is None or "artifact" in old.get("cacheFiles",{}))
++            valid=valid and all(old.get(n+"SHA256")==h for n,h in old.get("cacheFiles",{}).items())
++            if valid:
++                shutil.copy2(cache/"stdout",self.out/(prefix+".stdout"))
++                shutil.copy2(cache/"stderr",self.out/(prefix+".stderr"))
++                if artifact:shutil.copy2(cache/"artifact",artifact)
++                record={**identity,"name":name,"fingerprint":key,"exitCode":old["exitCode"],
++                    "disposition":"REUSED_IDENTICAL_INPUTS","originalReceiptSHA256":sha(cache/"receipt.json"),
++                    "originalReceipt":old,"qualification":False}
++                save(self.out/(prefix+".json"),record);self.records.append(record);return record
++        started=time.time_ns()
++        try:
++            # Read-only Git keeps ordinary workspace guards/context. Neither the
++            # inherited environment nor any credentials are exported to evidence.
++            result=subprocess.run(command,cwd=ROOT,env=None if git_read else env,capture_output=True,timeout=timeout)
++            stdout,stderr,code=result.stdout,result.stderr,result.returncode
++        except subprocess.TimeoutExpired as error:
++            stdout,stderr,code=error.stdout or b"",error.stderr or b"",None
++        except OSError as error:
++            stdout,stderr,code=b"",str(error).encode(),None
++        stdout_path=self.out/(prefix+".stdout");stderr_path=self.out/(prefix+".stderr")
++        stdout_path.write_bytes(stdout);stderr_path.write_bytes(stderr)
++        unchanged=all(Path(p).is_file() and sha(p)==h for p,h in source.items())
++        disposition="PASSED" if code==expected and unchanged and (not artifact or Path(artifact).is_file()) else "FAILED"
++        record={**identity,"name":name,"fingerprint":key,"started":started,"finished":time.time_ns(),
++                "exitCode":code,"expectedExitCode":expected,"inputsUnchanged":unchanged,
++                "stdoutSHA256":sha(stdout_path),"stderrSHA256":sha(stderr_path),
++                "disposition":disposition,"qualification":False}
++        if artifact and Path(artifact).is_file():record["artifactSHA256"]=sha(artifact)
++        save(self.out/(prefix+".json"),record);self.records.append(record)
++        if cache and disposition=="PASSED" and not cache.exists():
++            try:cache.mkdir()
++            except FileExistsError:pass  # A concurrent owner publishes its own generation.
++            else:
++                shutil.copy2(stdout_path,cache/"stdout");shutil.copy2(stderr_path,cache/"stderr")
++                if artifact:shutil.copy2(artifact,cache/"artifact")
++                payload={n:sha(cache/n) for n in ("stdout","stderr","artifact") if (cache/n).is_file()}
++                save(cache/"receipt.json",{**record,"cacheFiles":payload})
++        print(name,disposition,code,flush=True)
++        return record
++
++    def compile(self,name,source,sdk,napi,binding=None,shared=False,flags=()):
++        compiler="c++" if str(source).endswith(".cpp") else "cc"
++        base=[compiler,"-std=c++20" if compiler=="c++" else "-std=c11","-O2","-Wall","-Wextra",
++              "-Werror","-mtls-dialect=gnu","-fstack-usage","-I",str(sdk),"-I",str(napi)]
++        if binding:base+=['-DRAHAL_SOURCE_BINDING_HEADER="'+str(binding)+'"']
++        # Ask the ACTUAL compiler for transitive/system headers before compilation.
++        dep=self.run(name+"-dependencies",base+list(flags)+["-M","-MT","candidate",source],
++                     dependencies([source]),timeout=120,reuse=False)
++        if dep["disposition"] not in ("PASSED","REUSED_IDENTICAL_INPUTS"):return None
++        dep_file=sorted(self.out.glob("*-"+name+"-dependencies.stdout"))[-1]
++        paths=shlex.split(dep_file.read_text().replace("\\\n"," ").split(":",1)[1])
++        inputs=[Path(p) for p in paths]+[Path(__file__)]
++        dest=self.out/(name+(".so" if shared else ""))
++        link=["-fPIC","-shared"] if shared else ["-ffunction-sections","-fdata-sections","-Wl,--gc-sections"]
++        if shared and "connectionHost" not in str(source):link+=["-Wl,-z,defs"]
++        result=self.run(name+"-build",base+[source,*link,*flags,"-MD","-MF",str(dest)+".d","-o",dest],
++                        inputs,artifact=dest,timeout=240)
++        return dest if result["disposition"] in ("PASSED","REUSED_IDENTICAL_INPUTS") else None
++
++    def finish(self,group,blocked=()):
++        failed=any(r["disposition"]=="FAILED" for r in self.records)
++        state="FAILED" if failed else "BLOCKED" if blocked else "PASSED"
++        summary={"format":"rahal-p212-source-bound-tests-v1","group":group,"disposition":state,
++                 "hostedIdentity":{k:os.environ[k] for k in ("GITHUB_SHA","GITHUB_REF","GITHUB_REPOSITORY",
++                     "GITHUB_RUN_ID","GITHUB_RUN_ATTEMPT","GITHUB_WORKFLOW") if k in os.environ},
++                 "records":self.records,"blocked":list(blocked),"U2":"OPEN","qualification":False,
++                 "productionAdmission":"CLOSED","nativeMaterialization":"REFUSED","capacity":"NOT_RESERVED"}
++        save(self.out/"summary.json",summary)
++        return 1 if failed else 3 if blocked else 0
+diff --git a/scripts/p212/verification/model.mjs b/scripts/p212/verification/model.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..03add25bed6b071af99b1829f7cdf768640aa311
+--- /dev/null
++++ b/scripts/p212/verification/model.mjs
+@@ -0,0 +1,25 @@
++import fs from 'node:fs';
++import path from 'node:path';
++import assert from 'node:assert/strict';
++import {createHash} from 'node:crypto';
++import {resourceProof34} from '../../../artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts';
++import * as payload from '../../../artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts';
++import {runtimeAllocationProof,RUNTIME_ALLOCATION_BINDINGS} from '../../../artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts';
++import {catalogAllocationProof,CATALOG_ALLOCATION_BINDINGS} from '../../../artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.ts';
++const p='artifacts/rahal/lib/rawEvidence/persistence/';
++const read=bindings=>Object.fromEntries(Object.keys(bindings).map(n=>[n,fs.readFileSync(p+n,'utf8')]));
++const runtime=runtimeAllocationProof(read(RUNTIME_ALLOCATION_BINDINGS));
++const catalog=catalogAllocationProof(read(CATALOG_ALLOCATION_BINDINGS));
++const allPayload=read({...payload.CATALOG_PAYLOAD_SOURCES34,...payload.PROCESS_PAYLOAD_SOURCES34,
++ ...payload.READINESS_PAYLOAD_SOURCES34,...payload.COMPARATOR_PAYLOAD_SOURCES34,...payload.CURRENT_NATIVE_PAYLOAD_SOURCES34});
++const proof=resourceProof34(allPayload,read(CATALOG_ALLOCATION_BINDINGS),read(RUNTIME_ALLOCATION_BINDINGS));
++assert.equal(runtime.sites.length,130);
++// Fingerprint of the already accepted 130 IDs, not a replacement inventory.
++assert.equal(createHash('sha256').update(JSON.stringify(runtime.sites.map(s=>s.site))).digest('hex'),
++ '1830d9df6279bd5f45876cd4c6327e5b9bf3a57c26661b6a7784e1e6d65bc5cf');
++assert.equal(proof.memory.terms.length,28);
++assert.equal(runtime.inventoryComplete,false);
++fs.writeFileSync(path.join(process.env.RAHAL_P212_EVIDENCE_DIR,'source-model.json'),
++ JSON.stringify({runtime,catalog,proof,qualification:false,U2:'OPEN'},null,2),{flag:'wx'});
++console.log(JSON.stringify({sites:runtime.sites.length,terms:proof.memory.terms.length,
++ inventoryComplete:false,physicalAccountingComplete:false}));
+diff --git a/scripts/p212/verification/run.py b/scripts/p212/verification/run.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..2a3b25233412309b260ceee164eee12586db78ea
+--- /dev/null
++++ b/scripts/p212/verification/run.py
+@@ -0,0 +1,153 @@
++"""Canonical NON-PRODUCTION P2.12 component entrypoints and final aggregation."""
++import argparse,json,os,re,subprocess,sys
++from pathlib import Path
++from .engine import ROOT,P,Evidence,dependencies,source_binding,sha,save
++from .bootstrap import pins
++
++GROUPS=("source","guardian","reader","host-abi","types","node","sqlite","r39","storage",
++        "ownership","mapping","provider","r5","sanitizers","threads","static")
++S=ROOT/"scripts/p212"
++NATIVE={
++ "r39":[("local-core-boundary.test.c",False),("resource-callback-custody.test.c",False),
++        ("local-terminal-boundary.test.c",False)],
++ "storage":[("storage-authority-continuity.test.c",True),("local-category-root.test.c",True),
++            ("storage-site-policy.test.c",False),("local-shm-retirement.test.c",False)],
++ "ownership":[("guardian-holder-retainers.test.c",False),("recovered-holder-obligations.test.c",False),
++              ("provider-descriptor-custody.test.c",False)],
++ "provider":[("provider-file-journal.test.c",True),("cold-provider-integration.test.c",True)],
++}
++NODE={
++ "node":["observer-pre-effect-budget.test.mjs","producer-resource-scopes.test.mjs","receipt-custody.test.mjs"],
++ "mapping":["mapping-ownership-joins.test.mjs","native-loader-failure.test.mjs"],
++}
++
++def checked_paths(node,sdk,napi):
++    expected=pins()
++    for path,key in [(Path(node),"executable"),(Path(sdk)/"sqlite3.h","sqliteHeader"),
++                     (Path(sdk)/"sqlite3ext.h","sqliteExtensionHeader")]:
++        if not path.is_file() or sha(path)!=expected[key]:raise ValueError("PINNED_INPUT_UNAVAILABLE:"+str(path))
++    if not (Path(napi)/"node_api.h").is_file():raise ValueError("PINNED_NODE_HEADERS_UNAVAILABLE")
++
++def execute(group,out,node,sdk,napi,cache=None):
++    checked_paths(node,sdk,napi)
++    e=Evidence(out,node,cache);blocked=[]
++    binding=source_binding(e.out)
++    definition=Path(__file__)
++    common=[definition,Path(__file__).with_name("engine.py"),Path(__file__).with_name("bootstrap.py"),
++            P/"inspectionPins.node.ts",P/"sourcePolicyA40.node.h",binding]
++    def native(files,flags=()):
++        for name,directory in files:
++            suffix=("-threadsan" if "-fsanitize=thread" in flags else
++                    "-asan-ubsan" if "-fsanitize=address,undefined" in flags else "-pthread" if flags else "")
++            source=S/name;binary=e.compile(name.replace(".test.c","")+suffix,source,sdk,napi,binding,flags=flags)
++            if binary:e.run(name,[binary,*([e.out] if directory else [])],
++                            [*common,*dependencies([source]),binary],timeout=180)
++    def node_tests(names):
++        files=[S/name for name in names]
++        # These model/receipt suites read source dynamically; conservatively
++        # include the actual persistence inputs, not a guessed partial import graph.
++        dynamic=[p for p in P.iterdir() if p.suffix in {".ts",".c",".h"}]
++        e.run("node-tests",[node,"--experimental-strip-types","--test",*files],
++              [*common,*dependencies(files),*dynamic],timeout=240)
++    if group=="source":
++        e.run("diff-integrity",["git","--no-optional-locks","-c","core.fsmonitor=false",
++              "-c","core.untrackedCache=false","diff","--check",
++              *(["HEAD^","HEAD"] if os.environ.get("GITHUB_ACTIONS")=="true" else [])],common)
++        e.run("verification-engine-regressions",[sys.executable,"-B","-m","unittest",
++              "scripts.p212.verification.test_engine"],[*common,*Path(__file__).parent.glob("*.py")],timeout=180)
++    elif group in ("guardian","reader"):
++        e.compile(group,P/("inspectionGuardianA27.node.c" if group=="guardian" else "catalogCombinedA28.node.c"),
++                  sdk,napi,binding,shared=group=="reader")
++    elif group=="host-abi":
++        e.compile("native-host",P/"connectionHostA29.node.c",sdk,napi,binding,shared=True)
++        obj=e.compile("supplier-abi",S/"supplier-contract-link.test.cpp",sdk,napi,binding,flags=("-c",))
++        if obj:e.run("unmangled-strong-abi",["nm","-g","--defined-only",obj],[*common,obj])
++    elif group=="types":
++        files=[p for p in (ROOT/"artifacts/rahal/lib").rglob("*.ts")]
++        files+=[p for p in (ROOT/"artifacts/rahal/node_modules/@types").rglob("*.ts")]
++        files+=[ROOT/"node_modules/typescript/lib/typescript.js",ROOT/"pnpm-lock.yaml"]
++        script=Path(__file__).with_name("typecheck.mjs")
++        scan=e.run("typescript-dependencies",[node,script,"--dependencies"],
++              [*common,*files,script],timeout=180,reuse=False)
++        if scan["disposition"]=="PASSED":
++            actual=json.loads((e.out/"typescript-dependencies.json").read_text())["files"]
++            e.run("strict-typescript",[node,script],[*common,*map(Path,actual),script],timeout=180)
++    elif group in NODE:node_tests(NODE[group])
++    elif group in ("sqlite","r5"):
++        extension=e.compile("supported-sqlite",S/"supported-sqlite-lifecycle.fixture.c",
++                            sdk,napi,binding,shared=True)
++        if extension:
++            root=S/"supported-lifecycle.test.mjs"
++            e.run("file-backed-lifecycle",[node,"--experimental-strip-types","--test",
++                  "--test-name-pattern="+("file-backed|retained|SQLite|Backup|backup|interrupted|BUSY|terminal" if group=="sqlite"
++                                         else "catalog|snapshot|WAL|copy"),root],
++                  [*common,*dependencies([root]),extension],timeout=180,
++                  extra_env={"RAHAL_SUPPORTED_LIFECYCLE_EXTENSION":str(extension)})
++        if group=="r5":
++            root=S/"storage-catalog-recovery.node.test.ts"
++            e.run("retained-schema-recovery",[node,"--experimental-strip-types","--test",root],
++                  [*common,*dependencies([root]),S/"storage-crash-worker.mjs",*P.glob("*.ts")],timeout=240)
++    elif group in NATIVE:native(NATIVE[group])
++    elif group=="sanitizers":
++        native([("resource-callback-custody.test.c",False),("local-core-boundary.test.c",False)],
++               ("-O1","-g","-fno-omit-frame-pointer","-fsanitize=address,undefined"))
++    elif group=="threads":
++        native([("native-contract-concurrency.test.c",False)],("-pthread",))
++        native([("native-contract-concurrency.test.c",False)],("-pthread","-fsanitize=thread"))
++    elif group=="static":
++        e.run("python-static",[sys.executable,"-B","-c",
++              "import ast,pathlib,sys;[ast.parse(p.read_text(),filename=str(p)) for p in pathlib.Path(sys.argv[1]).glob('*.py')]",
++              Path(__file__).parent],
++              [*common,*Path(__file__).parent.glob("*.py")])
++        e.run("native-static-analyzer",["cc","-std=c11","-Wall","-Wextra","-Werror","-fanalyzer",
++              "-fsyntax-only","-I",sdk,"-I",napi,P/"connectionHostA29.node.c"],
++              [*common,*dependencies([P/"connectionHostA29.node.c"])],timeout=180)
++    if group=="source":
++        e.run("populated-source-model",[node,"--experimental-strip-types",Path(__file__).with_name("model.mjs")],
++              [*common,*P.glob("*.ts"),*P.glob("*.h"),*P.glob("*.c"),Path(__file__).with_name("model.mjs")])
++    return e.finish(group,blocked)
++
++def aggregate(inputs,out):
++    """Missing jobs, malformed receipts, skipped checks and blocked jobs are NOT green."""
++    rows=[];expected={k:os.environ[k] for k in ("GITHUB_SHA","GITHUB_RUN_ID","GITHUB_RUN_ATTEMPT")
++                      if k in os.environ}
++    for group in GROUPS:
++        matches=[p for p in Path(inputs).rglob("summary.json")
++                 if json.loads(p.read_text()).get("group")==group]
++        rows.append({"group":group,"disposition":"MISSING" if not matches else
++                     json.loads(matches[-1].read_text())["disposition"],
++                     "receipts":[{"path":str(p),"sha256":sha(p),"contents":json.loads(p.read_text())} for p in matches]})
++        for receipt in rows[-1]["receipts"]:
++            data=receipt["contents"]
++            if expected and any(data.get("hostedIdentity",{}).get(k)!=v for k,v in expected.items()):
++                rows[-1]["disposition"]="WRONG_HOSTED_SOURCE_OR_RUN"
++            if not data.get("records") or any(r.get("disposition") not in
++                    {"PASSED","REUSED_IDENTICAL_INPUTS"} for r in data.get("records",[])):
++                rows[-1]["disposition"]="INCONSISTENT_OR_EMPTY_EXECUTION"
++    passed=all(r["disposition"]=="PASSED" and len(r["receipts"])==1 for r in rows)
++    save(Path(out),{"groups":rows,"engineeringChecksComplete":passed,"U2":"OPEN",
++                    "formalAcceptance":"NOT_ESTABLISHED","qualification":False})
++    return 0 if passed else 1
++
++def main():
++    parser=argparse.ArgumentParser()
++    parser.add_argument("group",choices=(*GROUPS,"aggregate"))
++    parser.add_argument("--out",required=True)
++    parser.add_argument("--node",default=os.environ.get("RAHAL_P212_NODE","generated-artifacts/p212-sdk/runtime/node"))
++    parser.add_argument("--sdk",default=os.environ.get("RAHAL_P212_SDK","generated-artifacts/p212-sdk/sqlite"))
++    parser.add_argument("--napi",default=os.environ.get("RAHAL_P212_NAPI","generated-artifacts/p212-sdk/include/node"))
++    parser.add_argument("--cache");parser.add_argument("--inputs")
++    args=parser.parse_args()
++    if args.group=="aggregate":return aggregate(args.inputs,args.out)
++    try:return execute(args.group,args.out,Path(args.node).resolve(),Path(args.sdk).resolve(),
++                       Path(args.napi).resolve(),args.cache)
++    except Exception as error:
++        out=Path(args.out).resolve()
++        if out.is_relative_to(ROOT/"generated-artifacts"):
++            out.mkdir(parents=True,exist_ok=True)
++            save(out/("driver-failure-"+str(__import__("time").time_ns())+".json"),
++                 {"group":args.group,"disposition":"BLOCKED_OR_DRIVER_FAILURE",
++                  "type":type(error).__name__,"message":str(error),"qualification":False})
++        raise
++
++if __name__=="__main__":raise SystemExit(main())
+diff --git a/scripts/p212/verification/test_engine.py b/scripts/p212/verification/test_engine.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..3b3c8e73a9e226e6ab622094a13be51899473202
+--- /dev/null
++++ b/scripts/p212/verification/test_engine.py
+@@ -0,0 +1,86 @@
++"""Tooling regressions: immutable raw evidence and reuse, not application tests."""
++import json,shutil,sys,tempfile,unittest
++from pathlib import Path
++from .engine import ROOT,Evidence,sha,dependencies
++class EvidenceTests(unittest.TestCase):
++    def setUp(self):
++        base=ROOT/"generated-artifacts/p212-verification-tooling";base.mkdir(parents=True,exist_ok=True)
++        self.tmp=tempfile.TemporaryDirectory(dir=base);self.root=Path(self.tmp.name)
++        self.source=self.root/"input.txt";self.source.write_text("initial")
++        self.cache=self.root/"cache";self.n=0
++    def tearDown(self):self.tmp.cleanup()
++    def execute(self,command=None):
++        self.n+=1;e=Evidence(self.root/str(self.n),shutil.which("node"),self.cache)
++        result=e.run("fixture",command or [sys.executable,"-c","print('owned fixture')"],[self.source])
++        return e,result
++    def test_identical_inputs_reuse_actual_raw_logs(self):
++        e,a=self.execute();f,b=self.execute()
++        self.assertEqual(a["disposition"],"PASSED");self.assertEqual(b["disposition"],"REUSED_IDENTICAL_INPUTS")
++        self.assertEqual((e.out/"001-fixture.stdout").read_bytes(),(f.out/"001-fixture.stdout").read_bytes())
++    def test_changed_source_never_reuses(self):
++        self.execute();self.source.write_text("changed");_,b=self.execute();self.assertEqual(b["disposition"],"PASSED")
++    def test_changed_command_never_reuses(self):
++        self.execute();_,b=self.execute([sys.executable,"-c","print('different')"])
++        self.assertEqual(b["disposition"],"PASSED")
++    def test_failure_preserves_raw_and_is_not_cached(self):
++        e,a=self.execute([sys.executable,"-c","import sys;print('first failure');sys.exit(7)"])
++        self.assertEqual(a["disposition"],"FAILED");self.assertEqual(a["exitCode"],7)
++        self.assertIn(b"first failure",(e.out/"001-fixture.stdout").read_bytes())
++        self.assertFalse((self.cache/a["fingerprint"]).exists())
++    def test_empty_invalid_null_and_mismatched_cache_digests_refuse_reuse(self):
++        for value in ("",None,False,8,"not-a-digest","0"*64):
++            with self.subTest(digest=value):
++                e,a=self.execute()
++                path=self.cache/a["fingerprint"]/"receipt.json"
++                old=json.loads(path.read_text());old["cacheFiles"]["stdout"]=value
++                path.write_text(json.dumps(old));_,b=self.execute()
++                self.assertEqual(b["disposition"],"PASSED")
++                shutil.rmtree(self.cache)
++    def test_modified_cache_payload_refuses_reuse(self):
++        _,a=self.execute();(self.cache/a["fingerprint"]/"stdout").write_text("corrupt")
++        _,b=self.execute();self.assertEqual(b["disposition"],"PASSED")
++    def test_replaced_payload_and_cache_digest_cannot_override_original_raw_digest(self):
++        _,a=self.execute();folder=self.cache/a["fingerprint"];path=folder/"receipt.json"
++        (folder/"stdout").write_text("replacement")
++        old=json.loads(path.read_text());old["cacheFiles"]["stdout"]=sha(folder/"stdout")
++        path.write_text(json.dumps(old));_,b=self.execute();self.assertEqual(b["disposition"],"PASSED")
++    def test_malformed_cache_receipt_is_preserved_and_never_reused(self):
++        _,a=self.execute();path=self.cache/a["fingerprint"]/"receipt.json";path.write_text("not json")
++        _,b=self.execute();self.assertEqual(b["disposition"],"PASSED");self.assertEqual(path.read_text(),"not json")
++    def test_cache_path_traversal_is_rejected_before_read(self):
++        _,a=self.execute();path=self.cache/a["fingerprint"]/"receipt.json"
++        old=json.loads(path.read_text());old["cacheFiles"]["../../outside"]="0"*64;path.write_text(json.dumps(old))
++        _,b=self.execute();self.assertEqual(b["disposition"],"PASSED")
++    def test_context_not_matching_fingerprint_is_rejected(self):
++        _,a=self.execute();path=self.cache/a["fingerprint"]/"receipt.json"
++        old=json.loads(path.read_text());old["command"]=["forged"];path.write_text(json.dumps(old))
++        _,b=self.execute();self.assertEqual(b["disposition"],"PASSED")
++    def test_source_change_during_command_fails_evidence(self):
++        _,b=self.execute([sys.executable,"-c","from pathlib import Path;import sys;Path(sys.argv[1]).write_text('changed')",str(self.source)])
++        self.assertFalse(b["inputsUnchanged"]);self.assertEqual(b["disposition"],"FAILED")
++    def test_output_and_cache_must_be_ignored_artifact_paths(self):
++        with self.assertRaises(ValueError):Evidence("/tmp/not-an-evidence-root",shutil.which("node"))
++        with self.assertRaises(ValueError):Evidence(self.root/"badcache",shutil.which("node"),"/tmp/outside")
++    def test_no_database_or_auth_credentials_are_forwarded(self):
++        e,_=self.execute()
++        self.assertFalse({"DATABASE_URL","MIGRATION_DATABASE_URL","GH_TOKEN","GITHUB_TOKEN"}&set(e.env))
++    def test_relative_dependency_cycle_is_finite_and_exact(self):
++        a=self.root/"a.mjs";b=self.root/"b.mjs"
++        a.write_text("import './b.mjs';");b.write_text("export * from './a.mjs';")
++        self.assertEqual(dependencies([a]),{a,b})
++    def test_unresolved_relative_input_is_not_silently_ignored(self):
++        a=self.root/"a.mjs";a.write_text("import './absent.mjs';")
++        with self.assertRaises(ValueError):dependencies([a])
++    def test_c_include_spelling_inside_javascript_regex_is_not_an_import(self):
++        a=self.root/"a.mjs";a.write_text('const pattern=/^#include "absent\\\\.node\\\\.c"/gm;')
++        self.assertEqual(dependencies([a]),{a})
++    def test_quoted_c_include_is_bound(self):
++        a=self.root/"a.c";b=self.root/"b.h";a.write_text('#include "b.h"\\n');b.write_text("/* owned */")
++        self.assertEqual(dependencies([a]),{a,b})
++    def test_cpp_runtime_does_not_inherit_node_support_preload(self):
++        e,b=self.execute([sys.executable,"-c","import os;assert 'LD_PRELOAD' not in os.environ"])
++        self.assertEqual(b["disposition"],"PASSED")
++    def test_existing_output_is_not_overwritten(self):
++        e,_=self.execute()
++        with self.assertRaises(FileExistsError):Evidence(e.out,shutil.which("node"))
++if __name__=="__main__":unittest.main()
+diff --git a/scripts/p212/verification/typecheck.mjs b/scripts/p212/verification/typecheck.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..75c2c7d7555c19af05dbc218cd715c87dd12a245
+--- /dev/null
++++ b/scripts/p212/verification/typecheck.mjs
+@@ -0,0 +1,21 @@
++// Same strict maintained persistence roots; emits actual compiler input hashes.
++import ts from 'typescript';
++import fs from 'node:fs';
++import path from 'node:path';
++import crypto from 'node:crypto';
++const p='artifacts/rahal/lib/rawEvidence/persistence/';
++const roots=['runtimeReceiptA29.node.ts','runtimeAllocationProof.node.ts','resourceProofA34.node.ts','privateConnectionA29.node.ts'].map(x=>p+x);
++const options={target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,
++ lib:['lib.es2022.d.ts'],strict:true,noEmit:true,skipLibCheck:true,esModuleInterop:true,allowImportingTsExtensions:true,
++ types:['node'],typeRoots:[path.resolve('artifacts/rahal/node_modules/@types')]};
++const program=ts.createProgram(roots,options),dependencyOnly=process.argv.includes('--dependencies');
++const diagnostics=dependencyOnly?[]:ts.getPreEmitDiagnostics(program);
++const hash=n=>crypto.createHash('sha256').update(fs.readFileSync(n)).digest('hex');
++fs.writeFileSync(path.join(process.env.RAHAL_P212_EVIDENCE_DIR,dependencyOnly?'typescript-dependencies.json':'typescript-inputs.json'),JSON.stringify({
++ compiler:ts.version,compilerSHA256:hash('node_modules/typescript/lib/typescript.js'),
++ runtime:process.version,runtimeSHA256:hash(process.execPath),roots,options,
++ files:Object.fromEntries(program.getSourceFiles().map(s=>[s.fileName,hash(s.fileName)])),
++ diagnostics:diagnostics.map(d=>({code:d.code,file:d.file?.fileName,message:ts.flattenDiagnosticMessageText(d.messageText,'\n')})),
++ qualification:false},null,2),{flag:'wx'});
++console.log(ts.formatDiagnosticsWithColorAndContext(diagnostics,{getCanonicalFileName:s=>s,getCurrentDirectory:()=>process.cwd(),getNewLine:()=>'\n'}));
++process.exitCode=diagnostics.length?1:0;

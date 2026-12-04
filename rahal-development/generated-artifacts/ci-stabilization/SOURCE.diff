@@ -1,0 +1,2816 @@
+diff --git a/artifacts/api-server/src/app.ts b/artifacts/api-server/src/app.ts
+index 65e3896..2a483c6 100644
+--- a/artifacts/api-server/src/app.ts
++++ b/artifacts/api-server/src/app.ts
+@@ -2,6 +2,7 @@ import express, { type Express } from "express";
+ import cors from "cors";
+ import pinoHttp from "pino-http";
+ import { clerkMiddleware } from "@clerk/express";
++import { withIsolatedFixtureAuth } from "./lib/testFixtureAuth";
+ import { publishableKeyFromHost } from "@clerk/shared/keys";
+ import { CLERK_PROXY_PATH, clerkProxyMiddleware, getClerkProxyHost } from "./middlewares/clerkProxyMiddleware";
+ import router from "./routes";
+@@ -188,12 +189,12 @@ app.use((req, _res, next) => {
+   if (/^\/api\/(?:sale|sale-listings)\/[^/]+\/page$/.test(req.path)) req.headers.accept = "text/html";
+   next();
+ });
+-const clerkAuthMiddleware = clerkMiddleware((req) => ({
++const clerkAuthMiddleware = withIsolatedFixtureAuth(clerkMiddleware((req) => ({
+     publishableKey: publishableKeyFromHost(
+       getClerkProxyHost(req) ?? "",
+       process.env.CLERK_PUBLISHABLE_KEY,
+     ),
+-  }));
++  })));
+ app.use((req, res, next) => {
+   const isPublicPassportRead =
+     req.method === "GET" && /^\/api\/(?:healthz|readyz)$/.test(req.path) ||
+diff --git a/artifacts/api-server/src/lib/authenticatedUser.ts b/artifacts/api-server/src/lib/authenticatedUser.ts
+index 0339a52..8d87487 100644
+--- a/artifacts/api-server/src/lib/authenticatedUser.ts
++++ b/artifacts/api-server/src/lib/authenticatedUser.ts
+@@ -2,6 +2,7 @@ import { getAuth } from "@clerk/express";
+ import { createHmac, timingSafeEqual } from "node:crypto";
+ import type { Request } from "express";
+ import { DEVELOPMENT_MOCK_USER_ID, isDevelopmentMockRequest } from "./developmentMockAuth";
++import { testFixtureAuthEnabled } from "./testFixtureAuth";
+ 
+ /**
+  * Production identity always comes from Clerk. Integration tests may use a
+@@ -11,10 +12,10 @@ import { DEVELOPMENT_MOCK_USER_ID, isDevelopmentMockRequest } from "./developmen
+ export function authenticatedUserId(req: Request): string | null {
+   if (isDevelopmentMockRequest(req)) return DEVELOPMENT_MOCK_USER_ID;
+   const secret = process.env.PHASE1_TEST_AUTH_SECRET;
+-  if (process.env.NODE_ENV === "test" && secret) {
++  if (testFixtureAuthEnabled() && secret) {
+     const userId = req.header("x-phase1-test-user");
+     const signature = req.header("x-phase1-test-signature");
+-    if (!userId || !signature) return null;
++    if (!userId || !signature || !/^[0-9a-f]{64}$/.test(signature)) return null;
+     const expected = createHmac("sha256", secret).update(userId).digest("hex");
+     return signature.length === expected.length &&
+       timingSafeEqual(Buffer.from(signature), Buffer.from(expected))
+diff --git a/artifacts/api-server/src/test/phase16.integration.test.ts b/artifacts/api-server/src/test/phase16.integration.test.ts
+index bb91b79..a698bbc 100644
+--- a/artifacts/api-server/src/test/phase16.integration.test.ts
++++ b/artifacts/api-server/src/test/phase16.integration.test.ts
+@@ -13,6 +13,7 @@ import {
+ } from "../middlewares/rateLimit";
+ import { apiErrorHandler, configureTrustedProxy } from "../app";
+ import { safeError } from "../lib/safeLogging";
++import { PUBLISHED_TEST_ORIGIN, withPublishedTestOrigin } from "./helpers/corsFixture";
+ 
+ describe("Phase 16 API production hardening", () => {
+   let fixture: Awaited<ReturnType<typeof createPhase1Database>>;
+@@ -222,8 +223,8 @@ describe("Phase 16 API production hardening", () => {
+     }
+   });
+ 
+-  it("returns credentialed CORS headers for published-origin preflights", async () => {
+-    const origin = "https://rahal-motorcycle-companion.replit.app";
++  it("returns credentialed CORS headers for published-origin preflights", async () => withPublishedTestOrigin(async () => {
++    const origin = PUBLISHED_TEST_ORIGIN;
+     const response = await call("/healthz", {
+       method: "OPTIONS",
+       headers: {
+@@ -237,7 +238,7 @@ describe("Phase 16 API production hardening", () => {
+     expect(response.headers.get("access-control-allow-credentials")).toBe("true");
+     expect(response.headers.get("access-control-allow-methods")).toContain("GET");
+     expect(response.headers.get("access-control-allow-headers")).toContain("authorization");
+-  });
++  }));
+ 
+   it("validates trusted proxy hops and rejects untrusted X-Forwarded-For spoofing", () => {
+     const target = express();
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionFocused.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionFocused.node.ts
+index 97b049f..d101e35 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionFocused.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionFocused.node.ts
+@@ -1,6 +1,7 @@
+ /** A23 ONLY. Explicit selected disposable probes, not the U2 test package. */
+ import assert from 'node:assert/strict';
+ import { spawn } from 'node:child_process';
++import { childEnvironment } from './childEnvironment.node.ts';
+ import { createHash } from 'node:crypto';
+ import { constants,openSync,closeSync,fstatSync,readFileSync,readlinkSync,writeFileSync,mkdtempSync,
+   rmSync,ftruncateSync,writeSync,realpathSync,statSync } from 'node:fs';
+@@ -252,7 +253,7 @@ async function parent(kind:string){
+     const receipt=await new Promise<Record<string,unknown>>((resolve,reject)=>{
+       const child=spawn('/proc/self/fd/5',[cgroupParent,String(A23_CGROUP_BYTES),'16',runtime,'--experimental-strip-types',
+         fileURLToPath(import.meta.url),'--worker',kind],{
+-        env:{LD_LIBRARY_PATH:dirname(A22_NATIVE_PINS.supportPath)},
++        env:childEnvironment({LD_LIBRARY_PATH:dirname(A22_NATIVE_PINS.supportPath)}),
+         stdio:['ignore','pipe','pipe',node,'pipe',launcher,helper,extension],
+       });
+       const stdout=Buffer.alloc(2*1048576),stderr=Buffer.alloc(16384),control=Buffer.alloc(16384);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionFocusedA25.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionFocusedA25.node.ts
+index b0730fb..fa317bb 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionFocusedA25.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionFocusedA25.node.ts
+@@ -1,3 +1,4 @@
++import { childEnvironment } from './childEnvironment.node.ts';
+ /** Disposable qualification driver. Never imports an application opener. */
+ import assert from 'node:assert/strict';
+ import { createHash } from 'node:crypto';
+@@ -28,7 +29,7 @@ async function run(mode:string){
+   const s=fstatSync(sealed),sealedExecutable={device:s.dev,inode:s.ino,bytes:s.size,rounded:Math.ceil(s.size/4096)*4096,
+     sha256:digest(join(out,'charge-experiment')),firstCharge:'external driver; conservative complete-file bound required',sealed:true};
+   const child=spawn('/proc/self/fd/3',['--start','/sys/fs/cgroup/user.slice/shell.slice',mode],
+-    {env:{},stdio:['ignore','pipe','pipe',sealed]});closeSync(sealed);
++    {env:childEnvironment({}),stdio:['ignore','pipe','pipe',sealed]});closeSync(sealed);
+   assert.ok(child.pid&&child.stdout&&child.stderr);
+   const stdout=Buffer.alloc(4194304),stderr=Buffer.alloc(16384);let a=0,b=0,overflow=false;
+   child.stdout.on('data',(v:Buffer)=>{if(v.length>stdout.length-a){overflow=true;child.kill('SIGTERM');return;}stdout.set(v,a);a+=v.length;});
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionMappingProbeA25.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionMappingProbeA25.node.ts
+index 9259af2..42de735 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionMappingProbeA25.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionMappingProbeA25.node.ts
+@@ -1,3 +1,4 @@
++import { childEnvironment } from './childEnvironment.node.ts';
+ /** Separate mapping-only process entry. No PFN access or catalog result. */
+ import { createHash } from 'node:crypto';
+ import { openSync,closeSync,constants,readSync,fstatSync } from 'node:fs';
+@@ -50,7 +51,7 @@ async function main(){
+   }
+   assert.equal(role,'supervisor');
+   const child=spawn('/proc/self/fd/5',['--worker','{}'],{
+-    env:{LD_PRELOAD:'/proc/self/fd/11'},stdio:['pipe','pipe','pipe',3,4,5,6,7,10,'ignore','ignore',11,12,'pipe'],
++    env:childEnvironment({LD_PRELOAD:'/proc/self/fd/11'}),stdio:['pipe','pipe','pipe',3,4,5,6,7,10,'ignore','ignore',11,12,'pipe'],
+   });assert.ok(child.pid&&child.stdin&&child.stdout&&child.stderr);
+   const address=n.install();child.stdin.end(Buffer.from([1]));
+   const b=Buffer.alloc(1048576),err=Buffer.alloc(16384);let used=0,e=0,overflow=false;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionProcessA24.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionProcessA24.node.ts
+index 2b61c77..def0946 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionProcessA24.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionProcessA24.node.ts
+@@ -1,3 +1,4 @@
++import { childEnvironment } from './childEnvironment.node.ts';
+ /** Bundled immutable process entry only. No workspace imports at runtime. */
+ import { createHash } from 'node:crypto';
+ import { closeSync,constants,fstatSync,openSync,readFileSync,readSync,readlinkSync,writeSync } from 'node:fs';
+@@ -142,7 +143,7 @@ async function supervisor(){
+   insist(process.argv[3].length<=8192,'A24_SUPERVISOR_CONFIG');
+   const config=JSON.parse(process.argv[3]) as{scratch:string;nonce:string};
+   const child=spawn('/proc/self/fd/5',['--worker',json({...config,fault})],{
+-    env:{LD_PRELOAD:'/proc/self/fd/11'},stdio:['pipe','pipe','pipe',3,4,5,6,7,10,'ignore','ignore',11,12,'pipe'],
++    env:childEnvironment({LD_PRELOAD:'/proc/self/fd/11'}),stdio:['pipe','pipe','pipe',3,4,5,6,7,10,'ignore','ignore',11,12,'pipe'],
+   });
+   insist(child.pid,'A24_WORKER_PID');
+   const input=child.stdin,output=child.stdout,errorOutput=child.stderr,readiness=child.stdio.at(13);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionSourceA25.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionSourceA25.node.ts
+index 0b293a8..7636a10 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionSourceA25.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionSourceA25.node.ts
+@@ -1,3 +1,4 @@
++import { childEnvironment } from './childEnvironment.node.ts';
+ /** Focused lease/continuity primitives on factory-created synthetic stores.
+  * These tests do NOT qualify the retained A24 end-to-end owner resource path. */
+ import assert from 'node:assert/strict';
+@@ -124,7 +125,7 @@ async function main(){
+         for(const fd of outputs.splice(0))closeSync(fd);
+         if(lifecycle){
+           worker=fork(fileURLToPath(import.meta.url),['scratch-worker',stage],{
+-            execPath:'/proc/self/exe',execArgv:[],env:{LD_LIBRARY_PATH:process.env.LD_LIBRARY_PATH},
++            execPath:'/proc/self/exe',execArgv:[],env:childEnvironment({LD_LIBRARY_PATH:process.env.LD_LIBRARY_PATH}),
+             stdio:['ignore','ignore','inherit','ipc']});
+           const timeout=setTimeout(()=>worker?.kill('SIGKILL'),5000);
+           const [inspecting]=await once(worker,'message');assert.equal((inspecting as any).phase,'inspecting');
+@@ -136,7 +137,7 @@ async function main(){
+             for(const role of ['owner','guardian']){
+               const actor:ReturnType<typeof fork>=fork(fileURLToPath(import.meta.url),['lease-holder',json({
+                 device:lock.dev,inode:lock.ino,scratch,worker:worker.pid,files:paths,hashes:before,lock:join(binding.root,'v2-store.lock'),
+-              })],{execPath:'/proc/self/exe',execArgv:[],env:{LD_LIBRARY_PATH:process.env.LD_LIBRARY_PATH},
++              })],{execPath:'/proc/self/exe',execArgv:[],env:childEnvironment({LD_LIBRARY_PATH:process.env.LD_LIBRARY_PATH}),
+                 stdio:['ignore','ignore','inherit','ipc',descriptor]});
+               holders.push(actor);const [held]=await once(actor,'message');assert.equal((held as any).pid,actor.pid);
+               assert.equal((held as any).phase,'lease-held');evidence[role]=held;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionSupervisor.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionSupervisor.node.ts
+index 60b40f8..5d36f46 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionSupervisor.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionSupervisor.node.ts
+@@ -1,6 +1,7 @@
+ /** Dedicated runtime qualification only. No source path, lease, or catalog
+  * reader is accepted. A result from this process cannot authorize inspection. */
+ import { execFile } from 'node:child_process';
++import { childEnvironment } from './childEnvironment.node.ts';
+ import { createHash } from 'node:crypto';
+ import { closeSync, createReadStream, openSync } from 'node:fs';
+ import { dirname } from 'node:path';
+@@ -49,7 +50,7 @@ export async function probeV2HeapFixture(policy: Policy, requested: number): Pro
+     const { stdout } = await promisify(execFile)(process.execPath, [
+       '--experimental-strip-types', fileURLToPath(import.meta.url), String(requested),
+     ], {
+-      cwd: dirname(path), env: { LD_LIBRARY_PATH: dirname(support) },
++      cwd: dirname(path), env: childEnvironment({ LD_LIBRARY_PATH: dirname(support) }),
+       timeout: policy.inspectionBudgetMs, killSignal: 'SIGKILL',
+       maxBuffer: Math.min(policy.maxInspectionOutputBytes, policy.maxInspectionBufferBytes),
+       encoding: 'utf8',
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionSupervisorA24.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionSupervisorA24.node.ts
+index 631e37d..d25f626 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionSupervisorA24.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionSupervisorA24.node.ts
+@@ -1,3 +1,4 @@
++import { childEnvironment } from './childEnvironment.node.ts';
+ /** Fixture-only dedicated supervisor launcher. No admission-gate replacement. */
+ import { spawn } from 'node:child_process';
+ import { createHash,randomBytes } from 'node:crypto';
+@@ -55,7 +56,7 @@ export async function runA24SupervisedFixture(scratch:string,config:A24RunConfig
+     const args=[config.parentCgroup??'/sys/fs/cgroup/user.slice/shell.slice',dir,nonce,'20000',
+       m.runtime.sha256,m.bundle.sha256,m.guardian.sha256,m.extension.sha256,m.support.sha256,m.atomic.sha256];
+     const child=spawn('/proc/self/fd/5',args,{
+-      env:{RAHAL_A24_FAULT:config.fault??'none'},
++      env:childEnvironment({RAHAL_A24_FAULT:config.fault??'none'}),
+       stdio:['pipe','pipe','pipe',runtime,bundle,sealedGuardian,extension,support,'pipe',leaseFd,directory,atomic],
+     });
+     // The original owner still holds its own native lease; the guardian now
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionSupervisorBounded.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionSupervisorBounded.node.ts
+index 35c868e..0e52e81 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionSupervisorBounded.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionSupervisorBounded.node.ts
+@@ -1,3 +1,4 @@
++import { childEnvironment } from './childEnvironment.node.ts';
+ /** A22 isolated worker supervisor. Parent remains outside the new cgroup.
+  * No app opening is exported; current source-proof gate refuses before spawn. */
+ import { spawn } from 'node:child_process';
+@@ -73,7 +74,7 @@ export async function runA22SupervisedScratch(scratch:string,c:A22LaunchConfig,v
+       // Launcher executable is also exec'd through its already verified fd.
+       const child=spawn('/proc/self/fd/5',[c.cgroupParent,String(c.memoryBudget),String(c.pidsMax),c.runtime,
+         '--experimental-strip-types',fileURLToPath(new URL('./inspectionWorker.node.ts',import.meta.url)),text],{
+-        env:{LD_LIBRARY_PATH:A22_NATIVE_PINS.supportPath.slice(0,A22_NATIVE_PINS.supportPath.lastIndexOf('/'))},
++        env:childEnvironment({LD_LIBRARY_PATH:A22_NATIVE_PINS.supportPath.slice(0,A22_NATIVE_PINS.supportPath.lastIndexOf('/'))}),
+         stdio:['ignore','pipe','pipe',runtime,'pipe',launcher!],
+       });
+       // /proc/self/fd is evaluated after the child's descriptor remapping.
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/repository.ts b/artifacts/rahal/lib/rawEvidence/persistence/repository.ts
+index f12e6fb..49b2298 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/repository.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/repository.ts
+@@ -132,7 +132,9 @@ export class Repository {
+       insist(event && event.event_id === id && event.session_id === p.session_id && event.stream_id === p.stream_id,
+         'CORRUPT_PERMIT_HISTORY');
+       const retained = this.loadJournal(tx, event.invocation_id).find(e => e.event_id === id);
+-      insist(retained && retained.scope_key === creator.scope_key && journalImage(retained) === journalImage(event),
++      // persistentRow checked the exact own data columns. journalImage performs
++      // the remaining value/shape validation before this comparison is accepted.
++      insist(retained && retained.scope_key === creator.scope_key && journalImage(retained) === journalImage(event as InvocationEvent),
+         'CORRUPT_PERMIT_HISTORY');
+       validatePermitEventBinding(retained, p, role);
+     }
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.test.ts b/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.test.ts
+index 6467f84..252d98a 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.test.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.test.ts
+@@ -1,6 +1,6 @@
+ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
+-import { chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
++import { chmodSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+ import * as sqlite from 'node:sqlite';
+ import { dirname, join, resolve } from 'node:path';
+ import { tmpdir } from 'node:os';
+@@ -254,8 +254,8 @@ test('u2-a14: one extra native catalog row refuses before the field pass; missin
+       } };
+       assert.throws(() => measureV2ScratchCatalogLogical(conversion, scratchLimits), /too large|out of range/i);
+       assert.equal(opened, closed);
+-      assert.throws(() => inspectPrivateV2Catalog({ get prepare() {
+-        assert.fail('refusal must precede preparation or native conversion');
++      assert.throws(() => inspectPrivateV2Catalog({ get prepare(): PrivateCatalogReader['prepare'] {
++        throw new Error('refusal must precede preparation or native conversion');
+       } }), /OUTPUT_MEASUREMENT_UNRESOLVED/);
+       // The stage comparator has an independent malformed-observation refusal.
+       compareV2PhysicalCatalog({ schema: [] });
+@@ -1525,7 +1525,9 @@ CREATE UNIQUE INDEX ride_sequence ON records(ride_key,ordinal) WHERE ordinal IS
+       const file = path + suffix;
+       if (!existsSync(file)) return { file, present: false };
+       // Linux owner-created fixture files: evidence reads must not change atime.
+-      const bytes = readFileSync(file, { flag: constants.O_RDONLY | constants.O_NOATIME });
++      const fd = openSync(file, constants.O_RDONLY | constants.O_NOATIME);
++      let bytes: Buffer;
++      try { bytes = readFileSync(fd); } finally { closeSync(fd); }
+       const st = statSync(file);
+       const fields = ['dev', 'ino', 'mode', 'nlink', 'uid', 'gid', 'rdev', 'size', 'blksize', 'blocks',
+         'atimeMs', 'mtimeMs', 'ctimeMs', 'birthtimeMs'] as const;
+@@ -1548,8 +1550,9 @@ CREATE UNIQUE INDEX ride_sequence ON records(ride_key,ordinal) WHERE ordinal IS
+           db.exec('BEGIN IMMEDIATE; UPDATE meta SET next_namespace=2');
+           assert.ok(existsSync(path + (mode === 'WAL' ? '-wal' : '-journal')));
+           if (mode === 'WAL') assert.ok(existsSync(path + '-shm'));
+-          assert.equal(readFileSync(path, { flag: constants.O_RDONLY | constants.O_NOATIME })
+-            .subarray(0, 16).toString('binary'), 'SQLite format 3\u0000');
++          const fd = openSync(path, constants.O_RDONLY | constants.O_NOATIME);
++          try { assert.equal(readFileSync(fd).subarray(0, 16).toString('binary'), 'SQLite format 3\u0000'); }
++          finally { closeSync(fd); }
+           const before = fileImages(path);
+           assert.throws(() => new SqliteStore(path, proposedPolicy),
+             /V2_CATALOG_AND_TRUSTED_SCRATCH_HANDOFF_UNRESOLVED/);
+@@ -1854,8 +1857,9 @@ CREATE UNIQUE INDEX ride_sequence ON records(ride_key,ordinal) WHERE ordinal IS
+         // Accepted old BOUND shape reaches the unchanged partial unique indexes.
+         reject('permits', 'p1', { ...f.candidate, state: 'BOUND', last_confirmed_phase: 'BOUND' },
+           /UNIQUE constraint failed: permits\.(record_id|stream_id)/);
+-        for (const patch of [{ affected_permit_id: 'p0' }, { permit_before: '{}' }, { permit_after: '{}' },
+-          { affected_permit_id: 'p0', permit_before: '{}', permit_after: '{}' }]) {
++        const corruptPermitPatches: FixtureRow[] = [{ affected_permit_id: 'p0' }, { permit_before: '{}' }, { permit_after: '{}' },
++          { affected_permit_id: 'p0', permit_before: '{}', permit_after: '{}' }];
++        for (const patch of corruptPermitPatches) {
+           reject('invocation_evidence', String(f.match.event_id), patch, /CHECK constraint failed/);
+         }
+         assert.throws(() => insertRow(db, 'invocation_evidence', JOURNAL_FIELDS, f.match), /UNIQUE constraint failed/);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts
+index 2afcd4e..c199599 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts
+@@ -1,3 +1,4 @@
++import { childEnvironment } from './childEnvironment.node.ts';
+ /** Node-only V2 ownership qualification. This module has no application
+  * entrypoint. Its bootstrap creates a new disposable store, never adopts one. */
+ import { fork, type ChildProcess } from 'node:child_process';
+@@ -347,7 +348,7 @@ function startWorker(request: Request) {
+     // Node. process.execPath may name an unopenable "(deleted)" memfd pathname.
+     execPath:'/proc/self/exe',
+     serialization: 'advanced', stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+-    execArgv: ['--experimental-strip-types'], env: { LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH },
++    execArgv: ['--experimental-strip-types'], env: childEnvironment({ LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH }),
+   });
+   child.send(request);
+   return child;
+diff --git a/artifacts/rahal/lib/rideIntelligence.test.ts b/artifacts/rahal/lib/rideIntelligence.test.ts
+index a0a5193..be7fb2f 100644
+--- a/artifacts/rahal/lib/rideIntelligence.test.ts
++++ b/artifacts/rahal/lib/rideIntelligence.test.ts
+@@ -480,8 +480,7 @@ test('malformed summary and local provenance leave independently valid records u
+ });
+ 
+ test('missing and null local provenance stay partial without inheriting summary provenance', () => {
+-  const missing = { ...observation() };
+-  delete (missing as Partial<TelemetryObservation>).acquisitionProvenance;
++  const { acquisitionProvenance: _omitted, ...missing } = observation();
+   for (const record of [freeze(missing), observation({ acquisitionProvenance: null })]) {
+     for (const top of [undefined, null, provenance, { ...provenance, deviceId: 42 }]) {
+       const supplied = input({
+diff --git a/artifacts/rahal/lib/rideIntelligence.ts b/artifacts/rahal/lib/rideIntelligence.ts
+index 5c9aecf..3b94b0b 100644
+--- a/artifacts/rahal/lib/rideIntelligence.ts
++++ b/artifacts/rahal/lib/rideIntelligence.ts
+@@ -271,8 +271,10 @@ export function evaluateRideEvidenceSummary(input: RideEvidenceSummaryInput) {
+   if (interval.startedAt !== null && interval.endedAt !== null && interval.endedAt < interval.startedAt) {
+     add('CONFLICTING_TIMESTAMP', 'rideEvidence', 'Recorded end precedes start; not repaired');
+   }
+-  const totals: Record<string, number | null> = {};
+-  for (const key of ['distanceKm', 'durationSeconds', 'averageSpeedKmh']) {
++  const totals: { distanceKm: number | null; durationSeconds: number | null; averageSpeedKmh: number | null } = {
++    distanceKm: null, durationSeconds: null, averageSpeedKmh: null,
++  };
++  for (const key of ['distanceKm', 'durationSeconds', 'averageSpeedKmh'] as const) {
+     const value = ride[key];
+     totals[key] = nonnegative(value) ? value : null;
+     if (value == null) add('PARTIAL_RECORD', `rideEvidence.${key}`, 'Recorded total unknown');
+diff --git a/lib/api-spec/openapi.yaml b/lib/api-spec/openapi.yaml
+index d528cfc..957d15d 100644
+--- a/lib/api-spec/openapi.yaml
++++ b/lib/api-spec/openapi.yaml
+@@ -131,7 +131,7 @@ paths:
+         "401": { description: Authentication required }
+         "403": { description: Current scanner consent required }
+         "408": { description: Interrupted or timed-out upload; no automatic retry }
+-        "409": { description: Invalid, expired, used, generic or foreign claim }
++        "409": { description: "Invalid, expired, used, generic or foreign claim" }
+         "413": { description: Invalid or excessive body length }
+         "415": { description: Unsupported image media type }
+         "503": { description: Upload not completed }
+@@ -1491,7 +1491,7 @@ paths:
+       responses:
+         "200": { description: Idempotent media result, content: { application/json: { schema: { $ref: "#/components/schemas/AiReceiptProposalResponse" } } } }
+         "201": { description: Receipt OCR proposal created, content: { application/json: { schema: { $ref: "#/components/schemas/AiReceiptProposalResponse" } } } }
+-        "403": { description: Current Smart Scanner consent required, or evidence authority promotion forbidden }
++        "403": { description: "Current Smart Scanner consent required, or evidence authority promotion forbidden" }
+         "404": { description: Private object is not authorized for this motorcycle }
+         "413": { description: Receipt image is too large }
+         "415": { description: Receipt image type is unsupported or invalid }
+diff --git a/lib/expo-location/package.json b/lib/expo-location/package.json
+index d22c31c..19641c0 100644
+--- a/lib/expo-location/package.json
++++ b/lib/expo-location/package.json
+@@ -2,7 +2,6 @@
+   "name": "expo-location",
+   "version": "57.0.19",
+   "private": true,
+-  "description": "RAHAL workspace fork of Expo Location 57.0.19",
+   "description": "Allows reading geolocation information from the device. Your app can poll for the current location or subscribe to location update events.",
+   "main": "build/index.js",
+   "types": "build/index.d.ts",
+@@ -37,6 +36,7 @@
+   },
+   "devDependencies": {
+     "@types/node": "^22.14.0",
++    "eslint": "8.57.1",
+     "expo": "57.0.24",
+     "expo-module-scripts": "56.0.3"
+   },
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+index 5e02808..1cb72bc 100644
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -68,6 +68,7 @@ catalogs:
+       version: 3.25.76
+ 
+ overrides:
++  eslint-plugin-react-hooks>zod-validation-error: 4.0.2
+   '@esbuild-kit/esm-loader': npm:tsx@^4.21.0
+   '@expo/ngrok-bin>@expo/ngrok-bin-darwin-arm64': '-'
+   '@expo/ngrok-bin>@expo/ngrok-bin-darwin-x64': '-'
+@@ -275,9 +276,6 @@ importers:
+ 
+   artifacts/rahal:
+     dependencies:
+-      '@noble/hashes':
+-        specifier: 1.8.0
+-        version: 1.8.0
+       '@clerk/expo':
+         specifier: ^4.6.8
+         version: 4.6.8(@clerk/expo-google-signin@1.0.4(expo@57.0.24))(@types/react@19.2.18)(expo-apple-authentication@57.0.2(expo@57.0.24)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(expo-auth-session@57.0.12(expo@57.0.24)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(expo-constants@57.0.19)(expo-crypto@57.0.3(expo@57.0.24))(expo-secure-store@57.0.4(expo@57.0.24))(expo-web-browser@57.0.3(expo@57.0.24)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3)))(expo@57.0.24)(react-dom@19.2.3(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@6.0.3)(use-sync-external-store@1.6.0(react@19.2.3))(zod@3.25.76)
+@@ -290,6 +288,9 @@ importers:
+       '@maplibre/maplibre-react-native':
+         specifier: 11.3.7
+         version: 11.3.7(@types/geojson@7946.0.16)(@types/react@19.2.18)(expo@57.0.24)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)
++      '@noble/hashes':
++        specifier: 1.8.0
++        version: 1.8.0
+       expo-apple-authentication:
+         specifier: ~57.0.2
+         version: 57.0.2(expo@57.0.24)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)
+@@ -678,7 +679,7 @@ importers:
+     devDependencies:
+       orval:
+         specifier: ^8.33.0
+-        version: 8.33.0(@tanstack/react-query@5.101.4(react@19.2.3))(prettier@3.9.6)(typescript@5.9.3)(zod@3.25.76)
++        version: 8.33.0(@tanstack/react-query@5.101.4(react@19.2.3))(prettier@3.9.6)(typescript@6.0.3)(zod@3.25.76)
+ 
+   lib/api-zod:
+     dependencies:
+@@ -715,7 +716,7 @@ importers:
+     dependencies:
+       '@expo/image-utils':
+         specifier: ^0.11.5
+-        version: 0.11.5(typescript@5.9.3)
++        version: 0.11.5(typescript@6.0.3)
+       expo-modules-core:
+         specifier: 57.0.18
+         version: 57.0.18(react-native-worklets@0.10.1(@babel/core@7.29.7)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)
+@@ -723,12 +724,15 @@ importers:
+       '@types/node':
+         specifier: ^22.14.0
+         version: 22.20.4
++      eslint:
++        specifier: 8.57.1
++        version: 8.57.1
+       expo:
+         specifier: 57.0.24
+-        version: 57.0.24(@babel/core@7.29.7)(@expo/metro-runtime@57.0.16)(expo-router@57.0.22)(react-dom@19.2.3(react@19.2.3))(react-native-web@0.21.2(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(react-native-webview@13.16.1(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native-worklets@0.10.1(@babel/core@7.29.7)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@5.9.3)
++        version: 57.0.24(@babel/core@7.29.7)(@expo/metro-runtime@57.0.16)(expo-router@57.0.22)(react-dom@19.2.3(react@19.2.3))(react-native-web@0.21.2(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(react-native-webview@13.16.1(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native-worklets@0.10.1(@babel/core@7.29.7)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@6.0.3)
+       expo-module-scripts:
+         specifier: 56.0.3
+-        version: 56.0.3(@babel/core@7.29.7)(@jest/transform@29.7.0)(@jest/types@29.6.3)(babel-jest@29.7.0(@babel/core@7.29.7))(expo@57.0.24)(jest-util@29.7.0)(prettier@3.9.6)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react-test-renderer@19.2.3(react@19.2.3))(react@19.2.3)(typescript@5.9.3)
++        version: 56.0.3(@babel/core@7.29.7)(@jest/transform@29.7.0)(@jest/types@29.6.3)(babel-jest@29.7.0(@babel/core@7.29.7))(eslint@8.57.1)(expo@57.0.24)(jest-util@29.7.0)(prettier@3.9.6)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react-test-renderer@19.2.3(react@19.2.3))(react@19.2.3)(typescript@6.0.3)
+ 
+   lib/history-sync:
+     devDependencies:
+@@ -1667,6 +1671,14 @@ packages:
+     resolution: {integrity: sha512-EriSTlt5OC9/7SXkRSCAhfSxxoSUgBm33OH+IkwbdpgoqsSsUg7y3uh+IICI/Qg4BBWr3U2i39RpmycbxMq4ew==}
+     engines: {node: ^12.0.0 || ^14.0.0 || >=16.0.0}
+ 
++  '@eslint/eslintrc@2.1.4':
++    resolution: {integrity: sha512-269Z39MS6wVJtsoUl10L60WdkhJVdPG24Q4eZTH3nnF6lpvSShEK3wQjDX9JRWAUPvPh7COouPpU9IrqaZFvtQ==}
++    engines: {node: ^12.22.0 || ^14.17.0 || >=16.0.0}
++
++  '@eslint/js@8.57.1':
++    resolution: {integrity: sha512-d9zaMRSTIKDLhctzH12MtXvJKSSUhaHcjV+2Z+GK+EEY7XKpP5yR4x+N3TAcHTcu963nIr+TMcCb4DBCYX1z6Q==}
++    engines: {node: ^12.22.0 || ^14.17.0 || >=16.0.0}
++
+   '@expo-google-fonts/inter@0.4.2':
+     resolution: {integrity: sha512-syfiImMaDmq7cFi0of+waE2M4uSCyd16zgyWxdPOY7fN2VBmSLKEzkfbZgeOjJq61kSqPBNNtXjggiQiSD6gMQ==}
+ 
+@@ -1921,6 +1933,19 @@ packages:
+     peerDependencies:
+       react-hook-form: ^7.0.0
+ 
++  '@humanwhocodes/config-array@0.13.0':
++    resolution: {integrity: sha512-DZLEEqFWQFiyK6h5YIeynKx7JlvCYWL0cImfSRXZ9l4Sg2efkFGTuFf6vzXjK1cq6IYkU+Eg/JizXw+TD2vRNw==}
++    engines: {node: '>=10.10.0'}
++    deprecated: Use @eslint/config-array instead
++
++  '@humanwhocodes/module-importer@1.0.1':
++    resolution: {integrity: sha512-bxveV4V8v5Yb4ncFTT3rPSgZBOpCkjfK0y4oVVVJwIuDVBRMDXrPyXRL988i5ap9m9bnyEEjWfm5WkBmtffLfA==}
++    engines: {node: '>=12.22'}
++
++  '@humanwhocodes/object-schema@2.0.3':
++    resolution: {integrity: sha512-93zYdMES/c1D69yZiKDBj0V24vqNzB/koF26KPaagAfd3P/4gUlh3Dys5ogAK+Exi9QyzlD8x/08Zt7wIKcDcA==}
++    deprecated: Use @eslint/object-schema instead
++
+   '@isaacs/ttlcache@1.4.1':
+     resolution: {integrity: sha512-RQgQ4uQ+pLbqXfOmieB91ejmLwvSgv9nLx6sT6sD83s7umBypgg+OIBOBbEUiJXrfpnp9j0mRhYYdzp9uqq3lA==}
+     engines: {node: '>=12'}
+@@ -2069,6 +2094,18 @@ packages:
+   '@nodable/entities@3.0.0':
+     resolution: {integrity: sha512-8L9xFeTYKhm49xfIypoe2W5wV1m/3Z58kT+7kR9A8OyFxcPduI4VmxaUMQyKYrRjUoLLSXv6EKKID5Tvj9cUVw==}
+ 
++  '@nodelib/fs.scandir@2.1.5':
++    resolution: {integrity: sha512-vq24Bq3ym5HEQm2NKCr3yXDwjc7vTsEThRDnkp2DK9p1uqLR+DHurm/NOTo0KG7HYHU7eppKZj3MyqYuMBf62g==}
++    engines: {node: '>= 8'}
++
++  '@nodelib/fs.stat@2.0.5':
++    resolution: {integrity: sha512-RkhPPp2zrqDAQA/2jNhnztcPAlv64XdhIp7a7454A5ovI7Bukxgt7MX7udwAu3zg1DcpPU0rz3VV1SeaqvY4+A==}
++    engines: {node: '>= 8'}
++
++  '@nodelib/fs.walk@1.2.8':
++    resolution: {integrity: sha512-oGB+UxlgWcgQkgwo8GcEGwemoTFt3FIO9ababBmaGwXIoBKZ+GTy0pP185beGg7Llih/NSHSV2XAs1lnznocSg==}
++    engines: {node: '>= 8'}
++
+   '@orval/angular@8.33.0':
+     resolution: {integrity: sha512-LwvVt4nTBD9gUvW+78Aby5bG77A4IYDcNjauLABYOzQqne2pXA/KToZtQUXxDWYHqWm4myFV/qFQHh0gxHTRvQ==}
+ 
+@@ -3904,6 +3941,11 @@ packages:
+   acorn-globals@7.0.1:
+     resolution: {integrity: sha512-umOSDSDrfHbTNPuNpC2NSnnA3LUrqpevPb4T9jRx4MagXNS0rs+gwiTcAvqCRmsD6utzsrzNt+ebm00SNWiC3Q==}
+ 
++  acorn-jsx@5.3.2:
++    resolution: {integrity: sha512-rq9s+JNhf0IChjtDXxllJ7g41oZk5SlXtp0LHwyA5cejwn7vKmKp4pPri6YEePv2PU65sAsegbXtIinmDFDXgQ==}
++    peerDependencies:
++      acorn: ^6.0.0 || ^7.0.0 || ^8.0.0
++
+   acorn-walk@8.3.5:
+     resolution: {integrity: sha512-HEHNfbars9v4pgpW6SO1KSPkfoS0xVOM/9UzkJltjlsHZmJasxg8aXkuZa7SMf8vKGIBhpUsPluQSqhJFCqebw==}
+     engines: {node: '>=0.4.0'}
+@@ -3937,6 +3979,9 @@ packages:
+   ajv-formats@3.0.1:
+     resolution: {integrity: sha512-8iUql50EUR+uUcdRQ3HDqa6EVyo3docL8g5WJ3FNcWmu62IbkGUue/pEyLBW8VGKKucTPgqeks4fIU1DA4yowQ==}
+ 
++  ajv@6.15.0:
++    resolution: {integrity: sha512-fgFx7Hfoq60ytK2c7DhnF8jIvzYgOMxfugjLOSMHjLIPgenqa7S7oaagATUq99mV6IYvN2tRmC0wnTYX6iPbMw==}
++
+   ajv@8.20.0:
+     resolution: {integrity: sha512-Thbli+OlOj+iMPYFBVBfJ3OmCAnaSyNn4M1vz9T6Gka5Jt9ba/HIR56joy65tY6kx/FCF5VXNB819Y7/GUrBGA==}
+ 
+@@ -4253,6 +4298,10 @@ packages:
+     resolution: {integrity: sha512-+ys997U96po4Kx/ABpBCqhA9EuxJaQWDQg7295H4hBphv3IZg0boBKuwYpt4YXp6MZ5AmZQnU/tyMTlRpaSejg==}
+     engines: {node: '>= 0.4'}
+ 
++  callsites@3.1.0:
++    resolution: {integrity: sha512-P8BjAsXvZS+VIDUI11hHCQEv74YT67YUi5JJFNWIqL235sBmjX4+qx9Muvls5ivyNENctx46xQLQ3aTuE7ssaQ==}
++    engines: {node: '>=6'}
++
+   camelcase@5.3.1:
+     resolution: {integrity: sha512-L28STB170nwWS63UjtlEOE3dldQApaJXZkOI1uMFfzf3rRuPegHaHesyee+YxQ+W6SvRDQV6UrdOdRiR153wJg==}
+     engines: {node: '>=6'}
+@@ -4643,6 +4692,9 @@ packages:
+     resolution: {integrity: sha512-h5k/5U50IJJFpzfL6nO9jaaumfjO/f2NjK/oYB2Djzm4p9L+3T9qWpZqZ2hAbLPuuYq9wrU08WQyBTL5GbPk5Q==}
+     engines: {node: '>=6'}
+ 
++  deep-is@0.1.4:
++    resolution: {integrity: sha512-oIPzksmTg4/MriiaYGO+okXDT7ztn/w3Eptv/+gSIdMdKsJo0u4CfYNFJPy+4SKMuCqGw2wxnA+URMg3t8a/bQ==}
++
+   deepmerge@4.3.1:
+     resolution: {integrity: sha512-3sUqbMEc77XqpdNO7FRyRog+eW3ph+GYCbj+rK+uYyRMuwsVy0rMiVtPn+QJlKFvWP/1PYpapqYn0Me2knFn+A==}
+     engines: {node: '>=0.10.0'}
+@@ -4699,6 +4751,10 @@ packages:
+     resolution: {integrity: sha512-35mSku4ZXK0vfCuHEDAwt55dg2jNajHZ1odvF+8SSr82EsZY4QmXfuWso8oEd8zRhVObSN18aM0CjSdoBX7zIw==}
+     engines: {node: '>=0.10.0'}
+ 
++  doctrine@3.0.0:
++    resolution: {integrity: sha512-yS+Q5i3hBf7GBkd4KG8a7eBNNWNGLTaEwwYWUijIYM7zrlYDM0BFXHjjPWlWZ1Rg7UaddZeIDmi9jF3HmqiQ2w==}
++    engines: {node: '>=6.0.0'}
++
+   dom-helpers@5.2.1:
+     resolution: {integrity: sha512-nRCa7CK3VTrM2NmGkIy4cbK7IZlgBE/PYMn55rrXefr5xXDP0LdtfPnblFDoVdcAfslJ7or6iqAUnx0CCGIWQA==}
+ 
+@@ -5070,6 +5126,10 @@ packages:
+     peerDependencies:
+       eslint: ^3 || ^4 || ^5 || ^6 || ^7 || ^8 || ^9.7
+ 
++  eslint-scope@7.2.2:
++    resolution: {integrity: sha512-dOt21O7lTMhDM+X9mB4GX+DZrZtCUJPL/wlcTqxyrx5IvO0IYtILdtrQGQp+8n5S0gwSVmOf9NQrjMOgfQZlIg==}
++    engines: {node: ^12.22.0 || ^14.17.0 || >=16.0.0}
++
+   eslint-utils@2.1.0:
+     resolution: {integrity: sha512-w94dQYoauyvlDc43XnGB8lU3Zt713vNChgt4EWwhXAP2XkBvndfxF0AgIqKOOasjPIPzj9JqgwkwbCYD0/V3Zg==}
+     engines: {node: '>=6'}
+@@ -5086,11 +5146,29 @@ packages:
+     resolution: {integrity: sha512-tD40eHxA35h0PEIZNeIjkHoDR4YjjJp34biM0mDvplBe//mB+IHCqHDGV7pxF+7MklTvighcCPPZC7ynWyjdTA==}
+     engines: {node: ^20.19.0 || ^22.13.0 || >=24}
+ 
++  eslint@8.57.1:
++    resolution: {integrity: sha512-ypowyDxpVSYpkXr9WPv2PAZCtNip1Mv5KTW0SCurXv/9iOpcrH9PaqUElksqEB6pChqHGDRCFTyrZlGhnLNGiA==}
++    engines: {node: ^12.22.0 || ^14.17.0 || >=16.0.0}
++    deprecated: This version is no longer supported. Please see https://eslint.org/version-support for other options.
++    hasBin: true
++
++  espree@9.6.1:
++    resolution: {integrity: sha512-oruZaFkjorTpF32kDSI5/75ViwGeZginGGy2NoOSg3Q9bnwlnmDm4HLnkl0RE3n+njDXR037aY1+x58Z/zFdwQ==}
++    engines: {node: ^12.22.0 || ^14.17.0 || >=16.0.0}
++
+   esprima@4.0.1:
+     resolution: {integrity: sha512-eGuFFw7Upda+g4p+QHvnW0RyTX/SVeJBDM/gCtMARO0cLuT2HcEKnTPvhjV6aGeqrCB/sbNop0Kszm0jsaWU4A==}
+     engines: {node: '>=4'}
+     hasBin: true
+ 
++  esquery@1.7.0:
++    resolution: {integrity: sha512-Ap6G0WQwcU/LHsvLwON1fAQX9Zp0A2Y6Y/cJBl9r/JbW90Zyg4/zbG6zzKa2OTALELarYHmKu0GhpM5EO+7T0g==}
++    engines: {node: '>=0.10'}
++
++  esrecurse@4.3.0:
++    resolution: {integrity: sha512-KmfKL3b6G+RXvP8N1vr3Tq1kL/oCFgn2NYXEtqP8/L3pKapUA4G8cFVaoF3SU323CD4XypR/ffioHmkti6/Tag==}
++    engines: {node: '>=4.0'}
++
+   estraverse@5.3.0:
+     resolution: {integrity: sha512-MMdARuVEQziNTeJD8DgMqmhwR11BRQ/cBP+pLtYdSTnf3MIO8fFeiINEbX36ZdNlfU/7A9f3gUw49B3oQsvwBA==}
+     engines: {node: '>=4.0'}
+@@ -5460,6 +5538,9 @@ packages:
+   fast-json-stable-stringify@2.1.0:
+     resolution: {integrity: sha512-lhd/wF+Lk98HZoTCtlVraHtfh5XYijIjalXck7saUtuanSDyLMxnHhSXEDJqHxD7msR8D0uCmqlkwjCV8xvwHw==}
+ 
++  fast-levenshtein@2.0.6:
++    resolution: {integrity: sha512-DCXu6Ifhqcks7TZKY3Hxp3y6qphY5SJZmrWMDrKcERSOXWQdMhU9Ig/PYrzyw/ul9jOIyh0N4M0tbC5hodg8dw==}
++
+   fast-safe-stringify@2.1.1:
+     resolution: {integrity: sha512-W+KJc2dmILlPplD/H4K9l9LcAHAfPtP6BY84uVLXQ6Evcz9Lcg33Y2z1IVblT6xdY54PXYVHEv+0Wpq8Io6zkA==}
+ 
+@@ -5480,6 +5561,9 @@ packages:
+     resolution: {integrity: sha512-eRnCtTTtGZFpQCwhJiUOuxPQWRXVKYDn0b2PeHfXL6/Zi53SLAzAHfVhVWK2AryC/WH05kGfxhFIPvTF0SXQzg==}
+     engines: {node: '>= 4.9.1'}
+ 
++  fastq@1.20.3:
++    resolution: {integrity: sha512-XKv5nnLs6nLF71NgiKJLIZFLkPyIEuOselLG7ujZnGrRfQK8HpvY+WqKhAJUAdLomwVHErVS4LfxFlPq0/FTAw==}
++
+   fb-dotslash@0.5.8:
+     resolution: {integrity: sha512-XHYLKk9J4BupDxi9bSEhkfss0m+Vr9ChTrjhf9l2iw3jB5C7BnY4GVPoMcqbrTutsKJso6yj2nAB6BI/F2oZaA==}
+     engines: {node: '>=20'}
+@@ -5514,6 +5598,10 @@ packages:
+     resolution: {integrity: sha512-d+l3qxjSesT4V7v2fh+QnmFnUWv9lSpjarhShNTgBOfA0ttejbQUAlHLitbjkoRiDulW0OPoQPYIGhIC8ohejg==}
+     engines: {node: '>=18'}
+ 
++  file-entry-cache@6.0.1:
++    resolution: {integrity: sha512-7Gps/XWymbLk2QLYK4NzpMOrYjMhdIxXuIvy2QBsLE6ljuodKvdkWs/cpyJJ3CVIVpH0Oi1Hvg1ovbMzLdFBBg==}
++    engines: {node: ^10.12.0 || >=12.0.0}
++
+   fill-range@7.1.1:
+     resolution: {integrity: sha512-YsGpe3WHLK8ZYi4tWDg2Jy3ebRz2rXowDxnld4bkQB00cc/1Zw9AWnC0i9ztDJitivtQvaI9KaLyKrc+hBW0yg==}
+     engines: {node: '>=8'}
+@@ -5534,10 +5622,21 @@ packages:
+     resolution: {integrity: sha512-PpOwAdQ/YlXQ2vj8a3h8IipDuYRi3wceVQQGYWxNINccq40Anw7BlsEXCMbt1Zt+OLA6Fq9suIpIWD0OsnISlw==}
+     engines: {node: '>=8'}
+ 
++  find-up@5.0.0:
++    resolution: {integrity: sha512-78/PXT1wlLLDgTzDs7sjq9hzz0vXD+zn+7wypEe4fXQxCmdmqfGsEPQxmiCSQI3ajFV91bVSsvNtrJRiW6nGng==}
++    engines: {node: '>=10'}
++
+   find-up@8.0.0:
+     resolution: {integrity: sha512-JGG8pvDi2C+JxidYdIwQDyS/CgcrIdh18cvgxcBge3wSHRQOrooMD3GlFBcmMJAN9M42SAZjDp5zv1dglJjwww==}
+     engines: {node: '>=20'}
+ 
++  flat-cache@3.2.0:
++    resolution: {integrity: sha512-CYcENa+FtcUKLmhhqyctpclsq7QF38pKjZHsGNiSQF5r4FtoKDWabFDl3hzaEQMvT1LHEysw5twgLvpYYb4vbw==}
++    engines: {node: ^10.12.0 || >=12.0.0}
++
++  flatted@3.4.4:
++    resolution: {integrity: sha512-5+ybhBZANEJxaH3X5evAFatUxLfEHSr7n6kYJ+1Qd0mUqr4eu9gIf6GDbWHf8RJijHrjjO8G+la14SlL2SeS1Q==}
++
+   flow-enums-runtime@0.0.6:
+     resolution: {integrity: sha512-3PYnM29RFXwvAN6Pc/scUfkI7RwhQ/xqyLUyPNlXUp9S40zI8nup9tUSrTLSVnWGBN38FNiGWbwZOB6uR4OGdw==}
+ 
+@@ -5674,6 +5773,10 @@ packages:
+     resolution: {integrity: sha512-AOIgSQCepiJYwP3ARnGx+5VnTu2HBYdzbGP45eLw1vr3zB3vZLeyed1sC9hnbcOc9/SrMyM5RPQrkGz4aS9Zow==}
+     engines: {node: '>= 6'}
+ 
++  glob-parent@6.0.2:
++    resolution: {integrity: sha512-XxwI8EOhVQgWp6iDL+3b0r86f4d6AX6zSU55HfB4ydCEuXLXc5FcYeOu+nnGftS4TEju/11rt4KJPTMgbfmv4A==}
++    engines: {node: '>=10.13.0'}
++
+   glob-to-regexp@0.4.1:
+     resolution: {integrity: sha512-lkX1HJXwyMcprw/5YUZc2s7DrpAiHB21/V+E1rHUrVNokkvB6bqMzT0VfV6/86ZNabt1k14YOIaT7nDvOX3Iiw==}
+ 
+@@ -5685,6 +5788,10 @@ packages:
+     resolution: {integrity: sha512-nFR0zLpU2YCaRxwoCJvL6UvCH2JFyFVIvwTLsIf21AuHlMskA1hhTdk+LlYJtOlYt9v6dvszD2BGRqBL+iQK9Q==}
+     deprecated: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
+ 
++  globals@13.24.0:
++    resolution: {integrity: sha512-AhO5QUcj8llrbG09iWhPU2B204J1xnPeL8kQmVorSsy+Sjj1sk8gIyh6cUocGmH4L0UuhAJy+hJMRA4mgA4mFQ==}
++    engines: {node: '>=8'}
++
+   globals@15.15.0:
+     resolution: {integrity: sha512-7ACyT3wmyp3I61S4fG682L0VA2RGD9otkqGJIwNUMF1SWUombIIk+af1unuDYgMm082aHYwD+mzJvv9Iu8dsgg==}
+     engines: {node: '>=18'}
+@@ -5727,6 +5834,9 @@ packages:
+   graceful-fs@4.2.11:
+     resolution: {integrity: sha512-RbJ5/jmFcNNCcDV5o9eTnBLJ/HszWV0P73bc+Ff4nS/rJj+YaS6IGyiOL0VoBYX+l1Wrl3k63h/KrH+nhJ0XvQ==}
+ 
++  graphemer@1.4.0:
++    resolution: {integrity: sha512-EtKwoO6kxCL9WO5xipiHTZlSzBm7WLT627TqC/uVRd0HKmq8NXyebnNYxDoBi7wt8eTWrUrKXCOVaFq9x1kgag==}
++
+   gtoken@7.1.0:
+     resolution: {integrity: sha512-pCcEwRi+TKpMlxAQObHDQ56KawURgyAf6jtIY046fJ5tIv3zDe/LEIubckAO8fj6JnAxLdmWkUfNyulQ2iKdEw==}
+     engines: {node: '>=14.0.0'}
+@@ -5876,6 +5986,10 @@ packages:
+     engines: {node: '>=18'}
+     hasBin: true
+ 
++  import-fresh@3.3.1:
++    resolution: {integrity: sha512-TR3KfrTZTYLPB6jUjfx6MF9WcWrHL9su5TObK4ZkYgBdWKPOFoSoQIdEuTuR82pmtxH2spWG9h6etwfr1pLBqQ==}
++    engines: {node: '>=6'}
++
+   imurmurhash@0.1.4:
+     resolution: {integrity: sha512-JmXMZ6wuvDmLiHEml9ykzqO6lwFbof0GG4IkcGaENdCRDDmMVnny7s5HsIgHCbaq0w2MyPhDqkhTUgS2LU2PHA==}
+     engines: {node: '>=0.8.19'}
+@@ -5999,6 +6113,10 @@ packages:
+     resolution: {integrity: sha512-41Cifkg6e8TylSpdtTpeLVMqvSBEVzTttHvERD741+pnZ8ANv0004MRL43QKPDlK9cGvNp6NZWZUBlbGXYxxng==}
+     engines: {node: '>=0.12.0'}
+ 
++  is-path-inside@3.0.3:
++    resolution: {integrity: sha512-Fd4gABb+ycGAmKou8eMftCupSir5lRxqf4aD/vd0cD2qc4HL07OjCeuHMr8Ro4CoMaeCKDB0/ECBOVWjTwUvPQ==}
++    engines: {node: '>=8'}
++
+   is-plain-obj@2.1.0:
+     resolution: {integrity: sha512-YWnfyRwxL/+SsrWYfOpUtz5b3YD+nyfkHvjbcanzk8zgyO4ASD67uVMRt8k5bM4lLMDnXfriRhOpemw+NfT1eA==}
+     engines: {node: '>=8'}
+@@ -6238,9 +6356,15 @@ packages:
+   json-buffer@3.0.1:
+     resolution: {integrity: sha512-4bV5BfR2mqfQTJm+V5tPPdf+ZpuhiIvTuAB5g8kcrXOZpTT/QwwVRWBywX1ozr6lEuPdbHxwaJlm9G6mI2sfSQ==}
+ 
++  json-schema-traverse@0.4.1:
++    resolution: {integrity: sha512-xbbCH5dCYU5T8LcEhhuh7HJ88HXuW3qsI3Y0zOZFKfZEHcpWiHU/Jxzk629Brsab/mMiHQti9wMP+845RPe3Vg==}
++
+   json-schema-traverse@1.0.0:
+     resolution: {integrity: sha512-NM8/P9n3XjXhIZn1lLhkFaACTOURQXjWhV4BA/RnOv8xvgqtqpAX9IO4mRQxSx1Rlo4tqzeqb0sOlruaOy3dug==}
+ 
++  json-stable-stringify-without-jsonify@1.0.1:
++    resolution: {integrity: sha512-Bdboy+l7tA3OGW6FjyFHWkP5LuByj1Tk33Ljyq0axyzdk9//JSi2u3fP1QSmd1KNwq6VOKYGlAu87CisVir6Pw==}
++
+   json-stringify-pretty-compact@4.0.0:
+     resolution: {integrity: sha512-3CNZ2DnrpByG9Nqj6Xo8vqbjT4F6N+tb4Gb28ESAZjYZ5yqvmc56J+/kuIwkaAMOyblTQhUW7PxMkUb8Q36N3Q==}
+ 
+@@ -6289,6 +6413,10 @@ packages:
+     resolution: {integrity: sha512-KZ9W9nWDT7rF7Dazg8xyLHGLrmpgq2nVNFUckhqdW3szVP6YhCpp/RAnpmVExA9JvrMynjwSLVrEj3AepHR6ew==}
+     engines: {node: ^12.20.0 || ^14.13.1 || >=16.0.0}
+ 
++  levn@0.4.1:
++    resolution: {integrity: sha512-+bT2uH4E5LGE7h/n3evcS/sQlJXCpIp6ym8OWJ5eV6+67Dsql/LaaT7qJBAt2rzfoa/5QBGBhxDix1dMt2kQKQ==}
++    engines: {node: '>= 0.8.0'}
++
+   lighthouse-logger@1.4.2:
+     resolution: {integrity: sha512-gPWxznF6TKmUHrOQjlVo2UbaL2EJ71mb2CCeRs/2qBpi4L/g4LUVc9+3lKQ6DTUZwJswfM7ainGrLO1+fOqa2g==}
+ 
+@@ -6310,6 +6438,10 @@ packages:
+     resolution: {integrity: sha512-t7hw9pI+WvuwNJXwk5zVHpyhIqzg2qTlklJOf0mVxGSbe3Fp2VieZcduNYjaLDoy6p9uGpQEGWG87WpMKlNq8g==}
+     engines: {node: '>=8'}
+ 
++  locate-path@6.0.0:
++    resolution: {integrity: sha512-iPZK6eYjbxRu3uB4/WZ3EsEIMJFMqAoopl3R+zuq0UjcAm/MO6KCweDgPfP3elTztoKP3KtnVHxTn2NHBSDVUw==}
++    engines: {node: '>=10'}
++
+   locate-path@8.0.0:
+     resolution: {integrity: sha512-XT9ewWAC43tiAV7xDAPflMkG0qOPn2QjHqlgX8FOqmWa/rxnyYDulF9T0F7tRy1u+TVTmK/M//6VIOye+2zDXg==}
+     engines: {node: '>=20'}
+@@ -6320,6 +6452,9 @@ packages:
+   lodash.memoize@4.1.2:
+     resolution: {integrity: sha512-t7j+NzmgnQzTAYXcsHYLgimltOV1MXHtlOWf6GjL9Kj8GK5FInw5JotxvbOs+IvV1/Dzo04/fCGfLVs7aXb4Ag==}
+ 
++  lodash.merge@4.6.2:
++    resolution: {integrity: sha512-0KpjqXRVvrYyCsX1swR/XTK0va6VQkQM6MNo7PqW77ByjAhoARA8EfrP1N4+KlKj8YS0ZUCtRT/YUuhyYDujIQ==}
++
+   lodash.throttle@4.1.1:
+     resolution: {integrity: sha512-wIkUCfVKpVsWo3JSZlc+8MB5it+2AN5W8J7YVMST30UrvcQNZ1Okbj+rbVniijTWE6FGYy4XJq/rHkas8qJMLQ==}
+ 
+@@ -6729,6 +6864,10 @@ packages:
+       zod:
+         optional: true
+ 
++  optionator@0.9.4:
++    resolution: {integrity: sha512-6IpQ7mKUxRcZNLIObR0hz7lxsapSSIYNZJwXPGeF0mTVqGKFIXj1DQcMoT22S3ROcLyY/rz0PWaWZ9ayWmad9g==}
++    engines: {node: '>= 0.8.0'}
++
+   ora@3.4.0:
+     resolution: {integrity: sha512-eNwHudNbO1folBP3JsZ19v9azXWtQZjICdr3Q0TDPIaeBQ3mXLrh54wM+er0+hSp+dWKf+Z8KM58CYzEyIYxYg==}
+     engines: {node: '>=6'}
+@@ -6783,6 +6922,10 @@ packages:
+     resolution: {integrity: sha512-R79ZZ/0wAxKGu3oYMlz8jy/kbhsNrS7SKZ7PxEHBgJ5+F2mtFW2fK2cOtBh1cHYkQsbzFV7I+EoRKe6Yt0oK7A==}
+     engines: {node: '>=8'}
+ 
++  p-locate@5.0.0:
++    resolution: {integrity: sha512-LaNjtRWUBY++zB5nE/NwcaoMylSPk+S+ZHNB1TzdbMJMny6dynpAGt7X/tl/QYq3TIeE6nxHppbo2LGymrG5Pw==}
++    engines: {node: '>=10'}
++
+   p-locate@6.0.0:
+     resolution: {integrity: sha512-wPrq66Llhl7/4AGC6I+cqxT07LhXvWL08LNXz1fENOw0Ap4sRZZ/gZpTTJ5jpurzzzfS2W/Ge9BY3LgLjCShcw==}
+     engines: {node: ^12.20.0 || ^14.13.1 || >=16.0.0}
+@@ -6791,6 +6934,10 @@ packages:
+     resolution: {integrity: sha512-R4nPAVTAU0B9D35/Gk3uJf/7XYbQcyohSKdvAxIRSNghFl4e71hVoGnBNQz9cWaXxO2I10KTC+3jMdvvoKw6dQ==}
+     engines: {node: '>=6'}
+ 
++  parent-module@1.0.1:
++    resolution: {integrity: sha512-GQ2EWRpQV8/o+Aw8YqtfZZPfNRWZYkbidE9k5rpl/hC3vtHHBfGm2Ifi6qWV+coDGkrUKZAxE3Lot5kcsRlh+g==}
++    engines: {node: '>=6'}
++
+   parse-ms@4.0.0:
+     resolution: {integrity: sha512-TXfryirbmq34y8QBwgqCVLi+8oA3oWx2eAnSn62ITyEhEYaWRlVZ2DvMM9eZbMs/RfxPu/PK/aBLyGj4IrqMHw==}
+     engines: {node: '>=18'}
+@@ -6970,6 +7117,10 @@ packages:
+       preact-render-to-string:
+         optional: true
+ 
++  prelude-ls@1.2.1:
++    resolution: {integrity: sha512-vkcDPrRZo1QZLbn5RLGPpg/WmIQ65qoWWhcGKf/b5eplkkarX0m9z8ppCat4mlOqUsWpyNuYgO3VRyrYHSzX5g==}
++    engines: {node: '>= 0.8.0'}
++
+   prettier-linter-helpers@1.0.1:
+     resolution: {integrity: sha512-SxToR7P8Y2lWmv/kTzVLC1t/GDI2WGjMwNhLLE9qtH8Q13C+aEmuRlzDst4Up4s0Wc8sF2M+J57iB3cMLqftfg==}
+     engines: {node: '>=6.0.0'}
+@@ -7054,6 +7205,9 @@ packages:
+   querystringify@2.2.0:
+     resolution: {integrity: sha512-FIqgj2EUvTa7R50u0rGsyTftzjYmv/a3hO345bZNrqabNqjtgiDMgmo4mkUjd+nzU5oF3dClKqFIPUKybUyqoQ==}
+ 
++  queue-microtask@1.2.3:
++    resolution: {integrity: sha512-NuaNSa6flKT5JaSYQzJok04JzTL1CA6aGhv5rfLW3PgqA+M2ChpZQnAC8h8i4ZFkBS8X5RqkDBHA7r4hej3K9A==}
++
+   quick-format-unescaped@4.0.4:
+     resolution: {integrity: sha512-tYC1Q1hgyRuHgloV/YXs2w15unPVh8qfu/qCTfhTYamaw7fyhumKa2yGpdSo87vY32rIclj+4fWYQXUMs9EHvg==}
+ 
+@@ -7371,6 +7525,10 @@ packages:
+   resolve-alpn@1.2.1:
+     resolution: {integrity: sha512-0a1F4l73/ZFZOakJnQ3FvkJ2+gSTQWz/r2KE5OdDY0TxPm5h4GkqkWWfM47T7HsbnOtcJVEF4epCVy6u7Q3K+g==}
+ 
++  resolve-from@4.0.0:
++    resolution: {integrity: sha512-pb/MYmXstAkysRFx8piNI1tGFNQIFA3vkE3Gq4EuA1dF6gHp/+vgZqsCGJapvy8N3Q+4o7FwvquPJcnZ7RYy4g==}
++    engines: {node: '>=4'}
++
+   resolve-from@5.0.0:
+     resolution: {integrity: sha512-qYg9KP24dD5qka9J47d0aVky0N+b4fTU89LN9iDnjB5waksiC49rvMB0PrUJQGoTmH50XPiqOvAjDfaijGxYZw==}
+     engines: {node: '>=8'}
+@@ -7406,6 +7564,15 @@ packages:
+     resolution: {integrity: sha512-XQBQ3I8W1Cge0Seh+6gjj03LbmRFWuoszgK9ooCpwYIrhhoO80pfq4cUkU5DkknwfOfFteRwlZ56PYOGYyFWdg==}
+     engines: {node: '>= 4'}
+ 
++  reusify@1.1.0:
++    resolution: {integrity: sha512-g6QUff04oZpHs0eG5p83rFLhHeV00ug/Yf9nZM6fLeUrPguBTkTQOdpAWWspMh55TZfVQDPaN3NQJfbVRAxdIw==}
++    engines: {iojs: '>=1.0.0', node: '>=0.10.0'}
++
++  rimraf@3.0.2:
++    resolution: {integrity: sha512-JZkJMZkAGFFPP2YqXZXPbMlMBgsxzE8ILs4lMIX/2o0L9UBw9O/Y3o6wFw/i9YLapcUJWwqbi3kdxIPdC62TIA==}
++    deprecated: Rimraf versions prior to v4 are no longer supported
++    hasBin: true
++
+   rollup@4.62.3:
+     resolution: {integrity: sha512-Gu0c0iH9FzgX1L1t7ByIbbS3Vmdz+6KHm/EsqmmC71gUQ82yvZRkTK6XzrFObSka91WUVdynqp6nsfilzr5k6Q==}
+     engines: {node: '>=18.0.0', npm: '>=8.0.0'}
+@@ -7415,6 +7582,9 @@ packages:
+     resolution: {integrity: sha512-nLTrUKm2UyiL7rlhapu/Zl45FwNgkZGaCpZbIHajDYgwlJCOzLSk+cIPAnsEqV955GjILJnKbdQC1nVPz+gAYQ==}
+     engines: {node: '>= 18'}
+ 
++  run-parallel@1.2.0:
++    resolution: {integrity: sha512-5l4VyZR86LZ/lDxZTR6jqL8AFE2S0IFLMP26AbjsLVADxHdhB/c0GUsH+y39UfCi3dzz8OlQuPmnaJOMoDHQBA==}
++
+   safe-array-concat@1.1.4:
+     resolution: {integrity: sha512-wtZlHyOje6OZTGqAoaDKxFkgRtkF9CnHAVnCHKfuj200wAgL+bSJhdsCD2l0Qx/2ekEXjPWcyKkfGb5CPboslg==}
+     engines: {node: '>=0.4'}
+@@ -7746,6 +7916,10 @@ packages:
+     resolution: {integrity: sha512-laJTa3Jb+VQpaC6DseHhF7dXVqHTfJPCRDaEbid/drOhgitgYku/letMUqOXFoWV0zIIUbjpdH2t+tYj4bQMRQ==}
+     engines: {node: '>=8'}
+ 
++  strip-json-comments@3.1.1:
++    resolution: {integrity: sha512-6fPc+R4ihwqP6N/aIv2f1gMH8lOVtWQHoqC4yK6oSDVVocumAsfCqjkXnqiYMhmMwS/mEHLp7Vehlt3ql6lEig==}
++    engines: {node: '>=8'}
++
+   strip-json-comments@5.0.3:
+     resolution: {integrity: sha512-1tB5mhVo7U+ETBKNf92xT4hrQa3pm0MZ0PQvuDnWgAAGHDsfp4lPSpiS6psrSiet87wyGPh9ft6wmhOMQ0hDiw==}
+     engines: {node: '>=14.16'}
+@@ -7823,6 +7997,9 @@ packages:
+     resolution: {integrity: sha512-oJQ3f1hrOnbRLOcwKz0Liq2IcrvDeZRHXhd9RgLrsT+DjWY/nty1Hi7v3dtkaEYbPYe0mUoOfzRrMwfXXwgPUA==}
+     deprecated: no longer maintained
+ 
++  text-table@0.2.0:
++    resolution: {integrity: sha512-N+8UisAXDGk8PFXP4HAzVR9nbfmVJ3zYLAWiTIoqC5v5isinhr+r5uaO8+7r3BMfuNIufIsA7RdpVgacC2cSpw==}
++
+   thread-stream@3.1.0:
+     resolution: {integrity: sha512-OqyPZ9u96VohAyMfJykzmivOrY2wfMSf3C5TtFJVgN+Hm6aj+voFhlK+kZEIv2FBh1X6Xp3DlnCOfEQ3B2J86A==}
+ 
+@@ -7934,10 +8111,18 @@ packages:
+   tw-animate-css@1.4.0:
+     resolution: {integrity: sha512-7bziOlRqH0hJx80h/3mbicLW7o8qLsH5+RaLR2t+OHM3D0JlWGODQKQ4cxbK7WlvmUxpcj6Kgu6EKqjrGFe3QQ==}
+ 
++  type-check@0.4.0:
++    resolution: {integrity: sha512-XleUoc9uwGXqjWwXaUTZAmzMcFZ5858QA2vvx1Ur5xIcixXIP+8LnFDgRplU30us6teqdlskFfu+ae4K79Ooew==}
++    engines: {node: '>= 0.8.0'}
++
+   type-detect@4.0.8:
+     resolution: {integrity: sha512-0fr/mIH1dlO+x7TlcMy+bIDqKPsw/70tVyeHW787goQjhmqaZe10uwLujubK9q9Lg6Fiho1KUKDYz0Z7k7g5/g==}
+     engines: {node: '>=4'}
+ 
++  type-fest@0.20.2:
++    resolution: {integrity: sha512-Ne+eE4r0/iWnpAxD852z3A+N0Bt5RN//NjJwRd2VFHEmrywxf5vsZlh4R6lixl6B+wz/8d+maTSAkN1FIkI3LQ==}
++    engines: {node: '>=10'}
++
+   type-fest@0.21.3:
+     resolution: {integrity: sha512-t0rzBq87m3fVcduHDUFhKmyyX+9eo6WQjZvf51Ea/M0Q7+T374Jp1aUiyUl0GKxp8M/OETVHSDvmkyPgvX+X2w==}
+     engines: {node: '>=10'}
+@@ -8069,6 +8254,9 @@ packages:
+     peerDependencies:
+       browserslist: '>= 4.21.0'
+ 
++  uri-js@4.4.1:
++    resolution: {integrity: sha512-7rKUyy33Q1yc98pQ1DAmLtwX109F7TIfWlW1Ydo8Wl1ii1SeHieeh0HHfPeL2fMXK6z0s8ecKs9frCuLJvndBg==}
++
+   url-parse@1.5.10:
+     resolution: {integrity: sha512-WypcfiRhfeUP9vvF0j6rw0J3hrWrw6iZv3+22h6iRMJ/8z1Tj6XfLP4DsUix5MhMPnXpiHDoKyoZ/bdCkwBCiQ==}
+ 
+@@ -8300,6 +8488,10 @@ packages:
+     engines: {node: '>=8'}
+     hasBin: true
+ 
++  word-wrap@1.2.5:
++    resolution: {integrity: sha512-BN22B5eaMMI9UMtjrGd5g5eCYPpCPDUy0FJXbYsaT5zYxjFOckS53SQDE3pWkVoWpHXVb3BrYcEN4Twa55B5cA==}
++    engines: {node: '>=0.10.0'}
++
+   wordwrap@1.0.0:
+     resolution: {integrity: sha512-gvVzJFlPycKc5dZN4yPkP8w7Dc37BtP1yczEneOb4uq34pXZcvrtRTmWV8W+Ume+XCxKgbjM+nevkyFPMybd4Q==}
+ 
+@@ -8443,6 +8635,12 @@ packages:
+     peerDependencies:
+       zod: ^3.24.4
+ 
++  zod-validation-error@4.0.2:
++    resolution: {integrity: sha512-Q6/nZLe6jxuU80qb/4uJ4t5v2VEZ44lzQjPDhYJNztRQ4wyWc6VF3D3Kb/fAuPetZQnhS3hnajCf9CsWesghLQ==}
++    engines: {node: '>=18.0.0'}
++    peerDependencies:
++      zod: ^3.25.0 || ^4.0.0
++
+   zod@3.25.76:
+     resolution: {integrity: sha512-gzUt/qt81nXsFGKIFcC3YnfEAx5NkunCfnDlvuBSSFS02bcXu4Lmea0AFIUwbLWxWPx3d9p8S5QoaujKcNQxcQ==}
+ 
+@@ -9708,92 +9906,32 @@ snapshots:
+   '@esbuild/linux-x64@0.27.3':
+     optional: true
+ 
+-  '@eslint-community/eslint-utils@4.10.1':
++  '@eslint-community/eslint-utils@4.10.1(eslint@8.57.1)':
+     dependencies:
++      eslint: 8.57.1
+       eslint-visitor-keys: 3.4.3
+ 
+   '@eslint-community/regexpp@4.12.2': {}
+ 
+-  '@expo-google-fonts/inter@0.4.2': {}
+-
+-  '@expo-google-fonts/material-symbols@0.4.48': {}
+-
+-  '@expo/cli@57.0.26(@expo/metro-runtime@57.0.16)(expo-constants@57.0.19)(expo-font@57.0.4)(expo-router@57.0.22)(expo@57.0.24)(react-dom@19.2.3(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@5.9.3)':
++  '@eslint/eslintrc@2.1.4':
+     dependencies:
+-      '@expo/code-signing-certificates': 0.0.6
+-      '@expo/config': 57.0.9(typescript@5.9.3)
+-      '@expo/config-plugins': 57.0.9(typescript@5.9.3)
+-      '@expo/devcert': 1.2.1
+-      '@expo/env': 2.4.3
+-      '@expo/image-utils': 0.11.5(typescript@5.9.3)
+-      '@expo/inline-modules': 0.1.7(typescript@5.9.3)
+-      '@expo/json-file': 11.0.1
+-      '@expo/log-box': 57.0.4(expo@57.0.24)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)
+-      '@expo/metro': 56.0.2
+-      '@expo/metro-config': 57.0.12(expo@57.0.24)(typescript@5.9.3)
+-      '@expo/metro-file-map': 57.0.3
+-      '@expo/osascript': 2.7.1
+-      '@expo/package-manager': 1.13.1
+-      '@expo/plist': 0.8.1
+-      '@expo/prebuild-config': 57.0.16(typescript@5.9.3)
+-      '@expo/require-utils': 57.0.5(typescript@5.9.3)
+-      '@expo/router-server': 57.0.10(@expo/metro-runtime@57.0.16)(expo-constants@57.0.19)(expo-font@57.0.4)(expo-router@57.0.22)(expo-server@57.0.3)(expo@57.0.24)(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
+-      '@expo/schema-utils': 57.0.2
+-      '@expo/spawn-async': 1.8.0
+-      '@expo/ws-tunnel': 2.0.0(ws@8.21.3)
+-      '@expo/xcpretty': 4.4.4
+-      '@react-native/dev-middleware': 0.86.3
+-      accepts: 1.3.8
+-      agent-cli-detector: 0.1.7
+-      arg: 5.0.2
+-      bplist-creator: 0.1.0
+-      bplist-parser: 0.3.2
+-      chalk: 4.1.2
+-      ci-info: 3.9.0
+-      compression: 1.8.1
+-      connect: 3.7.0
++      ajv: 6.15.0
+       debug: 4.4.3
+-      dnssd-advertise: 1.1.6
+-      expo: 57.0.24(@babel/core@7.29.7)(@expo/metro-runtime@57.0.16)(expo-router@57.0.22)(react-dom@19.2.3(react@19.2.3))(react-native-web@0.21.2(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(react-native-webview@13.16.1(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native-worklets@0.10.1(@babel/core@7.29.7)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@5.9.3)
+-      expo-server: 57.0.3
+-      fetch-nodeshim: 0.4.10
+-      getenv: 2.0.0
+-      glob: 13.0.6
+-      lan-network: 0.2.1
+-      multitars: 1.0.2
+-      node-forge: 1.4.0
+-      npm-package-arg: 11.0.3
+-      ora: 3.4.0
+-      picomatch: 4.0.5
+-      pretty-format: 29.7.0
+-      progress: 2.0.3
+-      prompts: 2.4.2
+-      resolve-from: 5.0.0
+-      sandbox-cli-detector: 0.2.0
+-      semver: 7.8.5
+-      send: 0.19.2
+-      slugify: 1.6.9
+-      stacktrace-parser: 0.1.11
+-      structured-headers: 0.4.1
+-      terminal-link: 2.1.1
+-      toqr: 0.1.1
+-      wrap-ansi: 7.0.0
+-      ws: 8.21.3
+-      zod: 3.25.76
+-    optionalDependencies:
+-      expo-router: 57.0.22(f0719e67bbbae056e7e0bdefae0870e6)
+-      react-native: 0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3)
++      espree: 9.6.1
++      globals: 13.24.0
++      ignore: 5.3.2
++      import-fresh: 3.3.1
++      js-yaml: 4.3.2
++      minimatch: 3.1.5
++      strip-json-comments: 3.1.1
+     transitivePeerDependencies:
+-      - '@expo/metro-runtime'
+-      - bufferutil
+-      - expo-constants
+-      - expo-font
+-      - react
+-      - react-dom
+-      - react-server-dom-webpack
+       - supports-color
+-      - typescript
+-      - utf-8-validate
++
++  '@eslint/js@8.57.1': {}
++
++  '@expo-google-fonts/inter@0.4.2': {}
++
++  '@expo-google-fonts/material-symbols@0.4.48': {}
+ 
+   '@expo/cli@57.0.26(@expo/metro-runtime@57.0.16)(expo-constants@57.0.19)(expo-font@57.0.4)(expo-router@57.0.22)(expo@57.0.24)(react-dom@19.2.3(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@6.0.3)':
+     dependencies:
+@@ -9876,25 +10014,6 @@ snapshots:
+     dependencies:
+       node-forge: 1.4.0
+ 
+-  '@expo/config-plugins@57.0.9(typescript@5.9.3)':
+-    dependencies:
+-      '@expo/config-types': 57.0.2
+-      '@expo/json-file': 11.0.1
+-      '@expo/plist': 0.8.1
+-      '@expo/require-utils': 57.0.5(typescript@5.9.3)
+-      '@expo/sdk-runtime-versions': 1.0.0
+-      chalk: 4.1.2
+-      debug: 4.4.3
+-      getenv: 2.0.0
+-      glob: 13.0.6
+-      semver: 7.8.5
+-      slugify: 1.6.9
+-      xcode: 3.0.1
+-      xml2js: 0.6.0
+-    transitivePeerDependencies:
+-      - supports-color
+-      - typescript
+-
+   '@expo/config-plugins@57.0.9(typescript@6.0.3)':
+     dependencies:
+       '@expo/config-types': 57.0.2
+@@ -9916,22 +10035,6 @@ snapshots:
+ 
+   '@expo/config-types@57.0.2': {}
+ 
+-  '@expo/config@57.0.9(typescript@5.9.3)':
+-    dependencies:
+-      '@expo/config-plugins': 57.0.9(typescript@5.9.3)
+-      '@expo/config-types': 57.0.2
+-      '@expo/json-file': 11.0.1
+-      '@expo/require-utils': 57.0.5(typescript@5.9.3)
+-      deepmerge: 4.3.1
+-      getenv: 2.0.0
+-      glob: 13.0.6
+-      resolve-workspace-root: 2.0.1
+-      semver: 7.8.5
+-      slugify: 1.6.9
+-    transitivePeerDependencies:
+-      - supports-color
+-      - typescript
+-
+   '@expo/config@57.0.9(typescript@6.0.3)':
+     dependencies:
+       '@expo/config-plugins': 57.0.9(typescript@6.0.3)
+@@ -9994,19 +10097,6 @@ snapshots:
+     transitivePeerDependencies:
+       - supports-color
+ 
+-  '@expo/image-utils@0.11.5(typescript@5.9.3)':
+-    dependencies:
+-      '@expo/require-utils': 57.0.5(typescript@5.9.3)
+-      '@expo/spawn-async': 1.8.0
+-      chalk: 4.1.2
+-      getenv: 2.0.0
+-      jimp-compact: 0.16.1
+-      parse-png: 2.1.0
+-      semver: 7.8.5
+-    transitivePeerDependencies:
+-      - supports-color
+-      - typescript
+-
+   '@expo/image-utils@0.11.5(typescript@6.0.3)':
+     dependencies:
+       '@expo/require-utils': 57.0.5(typescript@6.0.3)
+@@ -10020,13 +10110,6 @@ snapshots:
+       - supports-color
+       - typescript
+ 
+-  '@expo/inline-modules@0.1.7(typescript@5.9.3)':
+-    dependencies:
+-      '@expo/config-plugins': 57.0.9(typescript@5.9.3)
+-    transitivePeerDependencies:
+-      - supports-color
+-      - typescript
+-
+   '@expo/inline-modules@0.1.7(typescript@6.0.3)':
+     dependencies:
+       '@expo/config-plugins': 57.0.9(typescript@6.0.3)
+@@ -10039,14 +10122,6 @@ snapshots:
+       '@babel/code-frame': 7.29.7
+       json5: 2.2.3
+ 
+-  '@expo/local-build-cache-provider@57.0.8(typescript@5.9.3)':
+-    dependencies:
+-      '@expo/config': 57.0.9(typescript@5.9.3)
+-      chalk: 4.1.2
+-    transitivePeerDependencies:
+-      - supports-color
+-      - typescript
+-
+   '@expo/local-build-cache-provider@57.0.8(typescript@6.0.3)':
+     dependencies:
+       '@expo/config': 57.0.9(typescript@6.0.3)
+@@ -10064,39 +10139,6 @@ snapshots:
+       react-native: 0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3)
+       stacktrace-parser: 0.1.11
+ 
+-  '@expo/metro-config@57.0.12(expo@57.0.24)(typescript@5.9.3)':
+-    dependencies:
+-      '@babel/code-frame': 7.29.7
+-      '@babel/core': 7.29.7
+-      '@babel/generator': 7.29.7
+-      '@expo/config': 57.0.9(typescript@5.9.3)
+-      '@expo/env': 2.4.3
+-      '@expo/json-file': 11.0.1
+-      '@expo/metro': 56.0.2
+-      '@expo/require-utils': 57.0.5(typescript@5.9.3)
+-      '@expo/spawn-async': 1.8.0
+-      '@jridgewell/gen-mapping': 0.3.13
+-      '@jridgewell/remapping': 2.3.5
+-      '@jridgewell/sourcemap-codec': 1.5.5
+-      browserslist: 4.28.7
+-      chalk: 4.1.2
+-      debug: 4.4.3
+-      getenv: 2.0.0
+-      glob: 13.0.6
+-      hermes-parser: 0.36.1
+-      jsc-safe-url: 0.2.4
+-      lightningcss: 1.32.0
+-      picomatch: 4.0.5
+-      postcss: 8.5.23
+-      resolve-from: 5.0.0
+-    optionalDependencies:
+-      expo: 57.0.24(@babel/core@7.29.7)(@expo/metro-runtime@57.0.16)(expo-router@57.0.22)(react-dom@19.2.3(react@19.2.3))(react-native-web@0.21.2(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(react-native-webview@13.16.1(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native-worklets@0.10.1(@babel/core@7.29.7)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@5.9.3)
+-    transitivePeerDependencies:
+-      - bufferutil
+-      - supports-color
+-      - typescript
+-      - utf-8-validate
+-
+   '@expo/metro-config@57.0.12(expo@57.0.24)(typescript@6.0.3)':
+     dependencies:
+       '@babel/code-frame': 7.29.7
+@@ -10208,22 +10250,6 @@ snapshots:
+       base64-js: 1.5.1
+       xmlbuilder: 15.1.1
+ 
+-  '@expo/prebuild-config@57.0.16(typescript@5.9.3)':
+-    dependencies:
+-      '@expo/config': 57.0.9(typescript@5.9.3)
+-      '@expo/config-plugins': 57.0.9(typescript@5.9.3)
+-      '@expo/config-types': 57.0.2
+-      '@expo/image-utils': 0.11.5(typescript@5.9.3)
+-      '@expo/json-file': 11.0.1
+-      '@react-native/normalize-colors': 0.86.3
+-      debug: 4.4.3
+-      expo-modules-autolinking: 57.0.13(typescript@5.9.3)
+-      resolve-from: 5.0.0
+-      semver: 7.8.5
+-    transitivePeerDependencies:
+-      - supports-color
+-      - typescript
+-
+   '@expo/prebuild-config@57.0.16(typescript@6.0.3)':
+     dependencies:
+       '@expo/config': 57.0.9(typescript@6.0.3)
+@@ -10240,16 +10266,6 @@ snapshots:
+       - supports-color
+       - typescript
+ 
+-  '@expo/require-utils@57.0.5(typescript@5.9.3)':
+-    dependencies:
+-      '@babel/code-frame': 7.29.7
+-      '@babel/core': 7.29.7
+-      '@babel/plugin-transform-modules-commonjs': 7.29.7(@babel/core@7.29.7)
+-    optionalDependencies:
+-      typescript: 5.9.3
+-    transitivePeerDependencies:
+-      - supports-color
+-
+   '@expo/require-utils@57.0.5(typescript@6.0.3)':
+     dependencies:
+       '@babel/code-frame': 7.29.7
+@@ -10378,6 +10394,18 @@ snapshots:
+     dependencies:
+       react-hook-form: 7.83.0(react@19.2.3)
+ 
++  '@humanwhocodes/config-array@0.13.0':
++    dependencies:
++      '@humanwhocodes/object-schema': 2.0.3
++      debug: 4.4.3
++      minimatch: 3.1.5
++    transitivePeerDependencies:
++      - supports-color
++
++  '@humanwhocodes/module-importer@1.0.1': {}
++
++  '@humanwhocodes/object-schema@2.0.3': {}
++
+   '@isaacs/ttlcache@1.4.1': {}
+ 
+   '@istanbuljs/load-nyc-config@1.1.0':
+@@ -10563,23 +10591,35 @@ snapshots:
+ 
+   '@nodable/entities@3.0.0': {}
+ 
+-  '@orval/angular@8.33.0(typescript@5.9.3)':
++  '@nodelib/fs.scandir@2.1.5':
++    dependencies:
++      '@nodelib/fs.stat': 2.0.5
++      run-parallel: 1.2.0
++
++  '@nodelib/fs.stat@2.0.5': {}
++
++  '@nodelib/fs.walk@1.2.8':
++    dependencies:
++      '@nodelib/fs.scandir': 2.1.5
++      fastq: 1.20.3
++
++  '@orval/angular@8.33.0(typescript@6.0.3)':
+     dependencies:
+-      '@orval/core': 8.33.0(typescript@5.9.3)
++      '@orval/core': 8.33.0(typescript@6.0.3)
+     transitivePeerDependencies:
+       - '@faker-js/faker'
+       - supports-color
+       - typescript
+ 
+-  '@orval/axios@8.33.0(typescript@5.9.3)':
++  '@orval/axios@8.33.0(typescript@6.0.3)':
+     dependencies:
+-      '@orval/core': 8.33.0(typescript@5.9.3)
++      '@orval/core': 8.33.0(typescript@6.0.3)
+     transitivePeerDependencies:
+       - '@faker-js/faker'
+       - supports-color
+       - typescript
+ 
+-  '@orval/core@8.33.0(typescript@5.9.3)':
++  '@orval/core@8.33.0(typescript@6.0.3)':
+     dependencies:
+       '@scalar/openapi-types': 0.9.4
+       acorn: 8.17.0
+@@ -10592,73 +10632,73 @@ snapshots:
+       jsesc: 3.1.0
+       remeda: 2.39.0
+       tinyglobby: 0.2.17
+-      typedoc: 0.28.20(typescript@5.9.3)
++      typedoc: 0.28.20(typescript@6.0.3)
+     transitivePeerDependencies:
+       - supports-color
+       - typescript
+ 
+-  '@orval/effect@8.33.0(typescript@5.9.3)':
++  '@orval/effect@8.33.0(typescript@6.0.3)':
+     dependencies:
+-      '@orval/core': 8.33.0(typescript@5.9.3)
++      '@orval/core': 8.33.0(typescript@6.0.3)
+       remeda: 2.39.0
+     transitivePeerDependencies:
+       - '@faker-js/faker'
+       - supports-color
+       - typescript
+ 
+-  '@orval/fetch@8.33.0(typescript@5.9.3)':
++  '@orval/fetch@8.33.0(typescript@6.0.3)':
+     dependencies:
+-      '@orval/core': 8.33.0(typescript@5.9.3)
++      '@orval/core': 8.33.0(typescript@6.0.3)
+     transitivePeerDependencies:
+       - '@faker-js/faker'
+       - supports-color
+       - typescript
+ 
+-  '@orval/hono@8.33.0(typescript@5.9.3)(zod@3.25.76)':
++  '@orval/hono@8.33.0(typescript@6.0.3)(zod@3.25.76)':
+     dependencies:
+-      '@orval/core': 8.33.0(typescript@5.9.3)
+-      '@orval/zod': 8.33.0(typescript@5.9.3)(zod@3.25.76)
++      '@orval/core': 8.33.0(typescript@6.0.3)
++      '@orval/zod': 8.33.0(typescript@6.0.3)(zod@3.25.76)
+       fs-extra: 11.4.0
+     optionalDependencies:
+-      typescript: 5.9.3
++      typescript: 6.0.3
+     transitivePeerDependencies:
+       - '@faker-js/faker'
+       - supports-color
+       - zod
+ 
+-  '@orval/mcp@8.33.0(typescript@5.9.3)(zod@3.25.76)':
++  '@orval/mcp@8.33.0(typescript@6.0.3)(zod@3.25.76)':
+     dependencies:
+-      '@orval/core': 8.33.0(typescript@5.9.3)
+-      '@orval/fetch': 8.33.0(typescript@5.9.3)
+-      '@orval/zod': 8.33.0(typescript@5.9.3)(zod@3.25.76)
++      '@orval/core': 8.33.0(typescript@6.0.3)
++      '@orval/fetch': 8.33.0(typescript@6.0.3)
++      '@orval/zod': 8.33.0(typescript@6.0.3)(zod@3.25.76)
+     transitivePeerDependencies:
+       - '@faker-js/faker'
+       - supports-color
+       - typescript
+       - zod
+ 
+-  '@orval/mock@8.33.0(typescript@5.9.3)':
++  '@orval/mock@8.33.0(typescript@6.0.3)':
+     dependencies:
+-      '@orval/core': 8.33.0(typescript@5.9.3)
++      '@orval/core': 8.33.0(typescript@6.0.3)
+       remeda: 2.39.0
+     transitivePeerDependencies:
+       - supports-color
+       - typescript
+ 
+-  '@orval/pinia-colada@8.33.0(typescript@5.9.3)':
++  '@orval/pinia-colada@8.33.0(typescript@6.0.3)':
+     dependencies:
+-      '@orval/axios': 8.33.0(typescript@5.9.3)
+-      '@orval/core': 8.33.0(typescript@5.9.3)
+-      '@orval/fetch': 8.33.0(typescript@5.9.3)
++      '@orval/axios': 8.33.0(typescript@6.0.3)
++      '@orval/core': 8.33.0(typescript@6.0.3)
++      '@orval/fetch': 8.33.0(typescript@6.0.3)
+     transitivePeerDependencies:
+       - '@faker-js/faker'
+       - supports-color
+       - typescript
+ 
+-  '@orval/query@8.33.0(@tanstack/react-query@5.101.4(react@19.2.3))(typescript@5.9.3)':
++  '@orval/query@8.33.0(@tanstack/react-query@5.101.4(react@19.2.3))(typescript@6.0.3)':
+     dependencies:
+-      '@orval/core': 8.33.0(typescript@5.9.3)
+-      '@orval/fetch': 8.33.0(typescript@5.9.3)
++      '@orval/core': 8.33.0(typescript@6.0.3)
++      '@orval/fetch': 8.33.0(typescript@6.0.3)
+       remeda: 2.39.0
+     optionalDependencies:
+       '@tanstack/react-query': 5.101.4(react@19.2.3)
+@@ -10667,26 +10707,26 @@ snapshots:
+       - supports-color
+       - typescript
+ 
+-  '@orval/solid-start@8.33.0(typescript@5.9.3)':
++  '@orval/solid-start@8.33.0(typescript@6.0.3)':
+     dependencies:
+-      '@orval/core': 8.33.0(typescript@5.9.3)
++      '@orval/core': 8.33.0(typescript@6.0.3)
+     transitivePeerDependencies:
+       - '@faker-js/faker'
+       - supports-color
+       - typescript
+ 
+-  '@orval/swr@8.33.0(typescript@5.9.3)':
++  '@orval/swr@8.33.0(typescript@6.0.3)':
+     dependencies:
+-      '@orval/core': 8.33.0(typescript@5.9.3)
+-      '@orval/fetch': 8.33.0(typescript@5.9.3)
++      '@orval/core': 8.33.0(typescript@6.0.3)
++      '@orval/fetch': 8.33.0(typescript@6.0.3)
+     transitivePeerDependencies:
+       - '@faker-js/faker'
+       - supports-color
+       - typescript
+ 
+-  '@orval/zod@8.33.0(typescript@5.9.3)(zod@3.25.76)':
++  '@orval/zod@8.33.0(typescript@6.0.3)(zod@3.25.76)':
+     dependencies:
+-      '@orval/core': 8.33.0(typescript@5.9.3)
++      '@orval/core': 8.33.0(typescript@6.0.3)
+       jsesc: 3.1.0
+       remeda: 2.39.0
+     optionalDependencies:
+@@ -12559,38 +12599,40 @@ snapshots:
+     dependencies:
+       '@types/yargs-parser': 21.0.3
+ 
+-  '@typescript-eslint/eslint-plugin@8.70.1(@typescript-eslint/parser@8.70.1(typescript@5.9.3))(typescript@5.9.3)':
++  '@typescript-eslint/eslint-plugin@8.70.1(@typescript-eslint/parser@8.70.1(eslint@8.57.1)(typescript@6.0.3))(eslint@8.57.1)(typescript@6.0.3)':
+     dependencies:
+       '@eslint-community/regexpp': 4.12.2
+-      '@typescript-eslint/parser': 8.70.1(typescript@5.9.3)
++      '@typescript-eslint/parser': 8.70.1(eslint@8.57.1)(typescript@6.0.3)
+       '@typescript-eslint/scope-manager': 8.70.1
+-      '@typescript-eslint/type-utils': 8.70.1(typescript@5.9.3)
+-      '@typescript-eslint/utils': 8.70.1(typescript@5.9.3)
++      '@typescript-eslint/type-utils': 8.70.1(eslint@8.57.1)(typescript@6.0.3)
++      '@typescript-eslint/utils': 8.70.1(eslint@8.57.1)(typescript@6.0.3)
+       '@typescript-eslint/visitor-keys': 8.70.1
++      eslint: 8.57.1
+       ignore: 7.0.10
+       natural-compare: 1.4.0
+-      ts-api-utils: 2.5.0(typescript@5.9.3)
+-      typescript: 5.9.3
++      ts-api-utils: 2.5.0(typescript@6.0.3)
++      typescript: 6.0.3
+     transitivePeerDependencies:
+       - supports-color
+ 
+-  '@typescript-eslint/parser@8.70.1(typescript@5.9.3)':
++  '@typescript-eslint/parser@8.70.1(eslint@8.57.1)(typescript@6.0.3)':
+     dependencies:
+       '@typescript-eslint/scope-manager': 8.70.1
+       '@typescript-eslint/types': 8.70.1
+-      '@typescript-eslint/typescript-estree': 8.70.1(typescript@5.9.3)
++      '@typescript-eslint/typescript-estree': 8.70.1(typescript@6.0.3)
+       '@typescript-eslint/visitor-keys': 8.70.1
+       debug: 4.4.3
+-      typescript: 5.9.3
++      eslint: 8.57.1
++      typescript: 6.0.3
+     transitivePeerDependencies:
+       - supports-color
+ 
+-  '@typescript-eslint/project-service@8.70.1(typescript@5.9.3)':
++  '@typescript-eslint/project-service@8.70.1(typescript@6.0.3)':
+     dependencies:
+-      '@typescript-eslint/tsconfig-utils': 8.70.1(typescript@5.9.3)
++      '@typescript-eslint/tsconfig-utils': 8.70.1(typescript@6.0.3)
+       '@typescript-eslint/types': 8.70.1
+       debug: 4.4.3
+-      typescript: 5.9.3
++      typescript: 6.0.3
+     transitivePeerDependencies:
+       - supports-color
+ 
+@@ -12599,45 +12641,47 @@ snapshots:
+       '@typescript-eslint/types': 8.70.1
+       '@typescript-eslint/visitor-keys': 8.70.1
+ 
+-  '@typescript-eslint/tsconfig-utils@8.70.1(typescript@5.9.3)':
++  '@typescript-eslint/tsconfig-utils@8.70.1(typescript@6.0.3)':
+     dependencies:
+-      typescript: 5.9.3
++      typescript: 6.0.3
+ 
+-  '@typescript-eslint/type-utils@8.70.1(typescript@5.9.3)':
++  '@typescript-eslint/type-utils@8.70.1(eslint@8.57.1)(typescript@6.0.3)':
+     dependencies:
+       '@typescript-eslint/types': 8.70.1
+-      '@typescript-eslint/typescript-estree': 8.70.1(typescript@5.9.3)
+-      '@typescript-eslint/utils': 8.70.1(typescript@5.9.3)
++      '@typescript-eslint/typescript-estree': 8.70.1(typescript@6.0.3)
++      '@typescript-eslint/utils': 8.70.1(eslint@8.57.1)(typescript@6.0.3)
+       debug: 4.4.3
+-      ts-api-utils: 2.5.0(typescript@5.9.3)
+-      typescript: 5.9.3
++      eslint: 8.57.1
++      ts-api-utils: 2.5.0(typescript@6.0.3)
++      typescript: 6.0.3
+     transitivePeerDependencies:
+       - supports-color
+ 
+   '@typescript-eslint/types@8.70.1': {}
+ 
+-  '@typescript-eslint/typescript-estree@8.70.1(typescript@5.9.3)':
++  '@typescript-eslint/typescript-estree@8.70.1(typescript@6.0.3)':
+     dependencies:
+-      '@typescript-eslint/project-service': 8.70.1(typescript@5.9.3)
+-      '@typescript-eslint/tsconfig-utils': 8.70.1(typescript@5.9.3)
++      '@typescript-eslint/project-service': 8.70.1(typescript@6.0.3)
++      '@typescript-eslint/tsconfig-utils': 8.70.1(typescript@6.0.3)
+       '@typescript-eslint/types': 8.70.1
+       '@typescript-eslint/visitor-keys': 8.70.1
+       debug: 4.4.3
+       minimatch: 10.2.5
+       semver: 7.8.5
+       tinyglobby: 0.2.17
+-      ts-api-utils: 2.5.0(typescript@5.9.3)
+-      typescript: 5.9.3
++      ts-api-utils: 2.5.0(typescript@6.0.3)
++      typescript: 6.0.3
+     transitivePeerDependencies:
+       - supports-color
+ 
+-  '@typescript-eslint/utils@8.70.1(typescript@5.9.3)':
++  '@typescript-eslint/utils@8.70.1(eslint@8.57.1)(typescript@6.0.3)':
+     dependencies:
+-      '@eslint-community/eslint-utils': 4.10.1
++      '@eslint-community/eslint-utils': 4.10.1(eslint@8.57.1)
+       '@typescript-eslint/scope-manager': 8.70.1
+       '@typescript-eslint/types': 8.70.1
+-      '@typescript-eslint/typescript-estree': 8.70.1(typescript@5.9.3)
+-      typescript: 5.9.3
++      '@typescript-eslint/typescript-estree': 8.70.1(typescript@6.0.3)
++      eslint: 8.57.1
++      typescript: 6.0.3
+     transitivePeerDependencies:
+       - supports-color
+ 
+@@ -12770,6 +12814,10 @@ snapshots:
+       acorn: 8.17.0
+       acorn-walk: 8.3.5
+ 
++  acorn-jsx@5.3.2(acorn@8.17.0):
++    dependencies:
++      acorn: 8.17.0
++
+   acorn-walk@8.3.5:
+     dependencies:
+       acorn: 8.17.0
+@@ -12794,6 +12842,13 @@ snapshots:
+     dependencies:
+       ajv: 8.20.0
+ 
++  ajv@6.15.0:
++    dependencies:
++      fast-deep-equal: 3.1.3
++      fast-json-stable-stringify: 2.1.0
++      json-schema-traverse: 0.4.1
++      uri-js: 4.4.1
++
+   ajv@8.20.0:
+     dependencies:
+       fast-deep-equal: 3.1.3
+@@ -13273,6 +13328,8 @@ snapshots:
+       call-bind-apply-helpers: 1.0.2
+       get-intrinsic: 1.3.0
+ 
++  callsites@3.1.0: {}
++
+   camelcase@5.3.1: {}
+ 
+   camelcase@6.3.0: {}
+@@ -13643,6 +13700,8 @@ snapshots:
+ 
+   deep-eql@5.0.2: {}
+ 
++  deep-is@0.1.4: {}
++
+   deepmerge@4.3.1: {}
+ 
+   defaults@1.0.4:
+@@ -13685,6 +13744,10 @@ snapshots:
+     dependencies:
+       esutils: 2.0.3
+ 
++  doctrine@3.0.0:
++    dependencies:
++      esutils: 2.0.3
++
+   dom-helpers@5.2.1:
+     dependencies:
+       '@babel/runtime': 7.29.7
+@@ -13930,23 +13993,27 @@ snapshots:
+     optionalDependencies:
+       source-map: 0.6.1
+ 
+-  eslint-compat-utils@0.5.1:
++  eslint-compat-utils@0.5.1(eslint@8.57.1):
+     dependencies:
++      eslint: 8.57.1
+       semver: 7.8.5
+ 
+-  eslint-config-prettier@9.1.2: {}
++  eslint-config-prettier@9.1.2(eslint@8.57.1):
++    dependencies:
++      eslint: 8.57.1
+ 
+-  eslint-config-universe@15.2.0(prettier@3.9.6)(typescript@5.9.3):
++  eslint-config-universe@15.2.0(eslint@8.57.1)(prettier@3.9.6)(typescript@6.0.3):
+     dependencies:
+-      '@typescript-eslint/eslint-plugin': 8.70.1(@typescript-eslint/parser@8.70.1(typescript@5.9.3))(typescript@5.9.3)
+-      '@typescript-eslint/parser': 8.70.1(typescript@5.9.3)
+-      eslint-config-prettier: 9.1.2
+-      eslint-plugin-import: 2.32.0(@typescript-eslint/parser@8.70.1(typescript@5.9.3))
+-      eslint-plugin-n: 17.24.0(typescript@5.9.3)
+-      eslint-plugin-node: 11.1.0
+-      eslint-plugin-prettier: 5.5.6(eslint-config-prettier@9.1.2)(prettier@3.9.6)
+-      eslint-plugin-react: 7.37.5
+-      eslint-plugin-react-hooks: 7.1.1
++      '@typescript-eslint/eslint-plugin': 8.70.1(@typescript-eslint/parser@8.70.1(eslint@8.57.1)(typescript@6.0.3))(eslint@8.57.1)(typescript@6.0.3)
++      '@typescript-eslint/parser': 8.70.1(eslint@8.57.1)(typescript@6.0.3)
++      eslint: 8.57.1
++      eslint-config-prettier: 9.1.2(eslint@8.57.1)
++      eslint-plugin-import: 2.32.0(@typescript-eslint/parser@8.70.1(eslint@8.57.1)(typescript@6.0.3))(eslint@8.57.1)
++      eslint-plugin-n: 17.24.0(eslint@8.57.1)(typescript@6.0.3)
++      eslint-plugin-node: 11.1.0(eslint@8.57.1)
++      eslint-plugin-prettier: 5.5.6(eslint-config-prettier@9.1.2(eslint@8.57.1))(eslint@8.57.1)(prettier@3.9.6)
++      eslint-plugin-react: 7.37.5(eslint@8.57.1)
++      eslint-plugin-react-hooks: 7.1.1(eslint@8.57.1)
+       globals: 16.5.0
+     optionalDependencies:
+       prettier: 3.9.6
+@@ -13965,27 +14032,30 @@ snapshots:
+     transitivePeerDependencies:
+       - supports-color
+ 
+-  eslint-module-utils@2.14.0(@typescript-eslint/parser@8.70.1(typescript@5.9.3))(eslint-import-resolver-node@0.3.10):
++  eslint-module-utils@2.14.0(@typescript-eslint/parser@8.70.1(eslint@8.57.1)(typescript@6.0.3))(eslint-import-resolver-node@0.3.10)(eslint@8.57.1):
+     dependencies:
+       debug: 3.2.7
+     optionalDependencies:
+-      '@typescript-eslint/parser': 8.70.1(typescript@5.9.3)
++      '@typescript-eslint/parser': 8.70.1(eslint@8.57.1)(typescript@6.0.3)
++      eslint: 8.57.1
+       eslint-import-resolver-node: 0.3.10
+     transitivePeerDependencies:
+       - supports-color
+ 
+-  eslint-plugin-es-x@7.8.0:
++  eslint-plugin-es-x@7.8.0(eslint@8.57.1):
+     dependencies:
+-      '@eslint-community/eslint-utils': 4.10.1
++      '@eslint-community/eslint-utils': 4.10.1(eslint@8.57.1)
+       '@eslint-community/regexpp': 4.12.2
+-      eslint-compat-utils: 0.5.1
++      eslint: 8.57.1
++      eslint-compat-utils: 0.5.1(eslint@8.57.1)
+ 
+-  eslint-plugin-es@3.0.1:
++  eslint-plugin-es@3.0.1(eslint@8.57.1):
+     dependencies:
++      eslint: 8.57.1
+       eslint-utils: 2.1.0
+       regexpp: 3.2.0
+ 
+-  eslint-plugin-import@2.32.0(@typescript-eslint/parser@8.70.1(typescript@5.9.3)):
++  eslint-plugin-import@2.32.0(@typescript-eslint/parser@8.70.1(eslint@8.57.1)(typescript@6.0.3))(eslint@8.57.1):
+     dependencies:
+       '@rtsao/scc': 1.1.0
+       array-includes: 3.2.0
+@@ -13994,8 +14064,9 @@ snapshots:
+       array.prototype.flatmap: 1.3.3
+       debug: 3.2.7
+       doctrine: 2.1.0
++      eslint: 8.57.1
+       eslint-import-resolver-node: 0.3.10
+-      eslint-module-utils: 2.14.0(@typescript-eslint/parser@8.70.1(typescript@5.9.3))(eslint-import-resolver-node@0.3.10)
++      eslint-module-utils: 2.14.0(@typescript-eslint/parser@8.70.1(eslint@8.57.1)(typescript@6.0.3))(eslint-import-resolver-node@0.3.10)(eslint@8.57.1)
+       hasown: 2.0.4
+       is-core-module: 2.16.2
+       is-glob: 4.0.3
+@@ -14007,54 +14078,58 @@ snapshots:
+       string.prototype.trimend: 1.0.10
+       tsconfig-paths: 3.15.0
+     optionalDependencies:
+-      '@typescript-eslint/parser': 8.70.1(typescript@5.9.3)
++      '@typescript-eslint/parser': 8.70.1(eslint@8.57.1)(typescript@6.0.3)
+     transitivePeerDependencies:
+       - eslint-import-resolver-typescript
+       - eslint-import-resolver-webpack
+       - supports-color
+ 
+-  eslint-plugin-n@17.24.0(typescript@5.9.3):
++  eslint-plugin-n@17.24.0(eslint@8.57.1)(typescript@6.0.3):
+     dependencies:
+-      '@eslint-community/eslint-utils': 4.10.1
++      '@eslint-community/eslint-utils': 4.10.1(eslint@8.57.1)
+       enhanced-resolve: 5.24.3
+-      eslint-plugin-es-x: 7.8.0
++      eslint: 8.57.1
++      eslint-plugin-es-x: 7.8.0(eslint@8.57.1)
+       get-tsconfig: 4.14.0
+       globals: 15.15.0
+       globrex: 0.1.2
+       ignore: 5.3.2
+       semver: 7.8.5
+-      ts-declaration-location: 1.0.7(typescript@5.9.3)
++      ts-declaration-location: 1.0.7(typescript@6.0.3)
+     transitivePeerDependencies:
+       - typescript
+ 
+-  eslint-plugin-node@11.1.0:
++  eslint-plugin-node@11.1.0(eslint@8.57.1):
+     dependencies:
+-      eslint-plugin-es: 3.0.1
++      eslint: 8.57.1
++      eslint-plugin-es: 3.0.1(eslint@8.57.1)
+       eslint-utils: 2.1.0
+       ignore: 5.3.2
+       minimatch: 3.1.5
+       resolve: 1.22.12
+       semver: 6.3.1
+ 
+-  eslint-plugin-prettier@5.5.6(eslint-config-prettier@9.1.2)(prettier@3.9.6):
++  eslint-plugin-prettier@5.5.6(eslint-config-prettier@9.1.2(eslint@8.57.1))(eslint@8.57.1)(prettier@3.9.6):
+     dependencies:
++      eslint: 8.57.1
+       prettier: 3.9.6
+       prettier-linter-helpers: 1.0.1
+       synckit: 0.11.13
+     optionalDependencies:
+-      eslint-config-prettier: 9.1.2
++      eslint-config-prettier: 9.1.2(eslint@8.57.1)
+ 
+-  eslint-plugin-react-hooks@7.1.1:
++  eslint-plugin-react-hooks@7.1.1(eslint@8.57.1):
+     dependencies:
+       '@babel/core': 7.29.7
+       '@babel/parser': 7.29.7
++      eslint: 8.57.1
+       hermes-parser: 0.25.1
+       zod: 3.25.76
+-      zod-validation-error: 3.5.4(zod@3.25.76)
++      zod-validation-error: 4.0.2(zod@3.25.76)
+     transitivePeerDependencies:
+       - supports-color
+ 
+-  eslint-plugin-react@7.37.5:
++  eslint-plugin-react@7.37.5(eslint@8.57.1):
+     dependencies:
+       array-includes: 3.2.0
+       array.prototype.findlast: 1.2.5
+@@ -14062,6 +14137,7 @@ snapshots:
+       array.prototype.tosorted: 1.1.4
+       doctrine: 2.1.0
+       es-iterator-helpers: 1.4.0
++      eslint: 8.57.1
+       estraverse: 5.3.0
+       hasown: 2.0.4
+       jsx-ast-utils: 3.3.5
+@@ -14075,6 +14151,11 @@ snapshots:
+       string.prototype.matchall: 4.1.0
+       string.prototype.repeat: 1.0.0
+ 
++  eslint-scope@7.2.2:
++    dependencies:
++      esrecurse: 4.3.0
++      estraverse: 5.3.0
++
+   eslint-utils@2.1.0:
+     dependencies:
+       eslint-visitor-keys: 1.3.0
+@@ -14085,8 +14166,65 @@ snapshots:
+ 
+   eslint-visitor-keys@5.0.1: {}
+ 
++  eslint@8.57.1:
++    dependencies:
++      '@eslint-community/eslint-utils': 4.10.1(eslint@8.57.1)
++      '@eslint-community/regexpp': 4.12.2
++      '@eslint/eslintrc': 2.1.4
++      '@eslint/js': 8.57.1
++      '@humanwhocodes/config-array': 0.13.0
++      '@humanwhocodes/module-importer': 1.0.1
++      '@nodelib/fs.walk': 1.2.8
++      '@ungap/structured-clone': 1.4.0
++      ajv: 6.15.0
++      chalk: 4.1.2
++      cross-spawn: 7.0.6
++      debug: 4.4.3
++      doctrine: 3.0.0
++      escape-string-regexp: 4.0.0
++      eslint-scope: 7.2.2
++      eslint-visitor-keys: 3.4.3
++      espree: 9.6.1
++      esquery: 1.7.0
++      esutils: 2.0.3
++      fast-deep-equal: 3.1.3
++      file-entry-cache: 6.0.1
++      find-up: 5.0.0
++      glob-parent: 6.0.2
++      globals: 13.24.0
++      graphemer: 1.4.0
++      ignore: 5.3.2
++      imurmurhash: 0.1.4
++      is-glob: 4.0.3
++      is-path-inside: 3.0.3
++      js-yaml: 4.3.2
++      json-stable-stringify-without-jsonify: 1.0.1
++      levn: 0.4.1
++      lodash.merge: 4.6.2
++      minimatch: 3.1.5
++      natural-compare: 1.4.0
++      optionator: 0.9.4
++      strip-ansi: 6.0.1
++      text-table: 0.2.0
++    transitivePeerDependencies:
++      - supports-color
++
++  espree@9.6.1:
++    dependencies:
++      acorn: 8.17.0
++      acorn-jsx: 5.3.2(acorn@8.17.0)
++      eslint-visitor-keys: 3.4.3
++
+   esprima@4.0.1: {}
+ 
++  esquery@1.7.0:
++    dependencies:
++      estraverse: 5.3.0
++
++  esrecurse@4.3.0:
++    dependencies:
++      estraverse: 5.3.0
++
+   estraverse@5.3.0: {}
+ 
+   estree-walker@3.0.3:
+@@ -14140,17 +14278,6 @@ snapshots:
+     dependencies:
+       expo: 57.0.24(@babel/core@7.29.7)(@expo/metro-runtime@57.0.16)(expo-router@57.0.22)(react-dom@19.2.3(react@19.2.3))(react-native-web@0.21.2(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(react-native-webview@13.16.1(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native-worklets@0.10.1(@babel/core@7.29.7)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@6.0.3)
+ 
+-  expo-asset@57.0.18(expo@57.0.24)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@5.9.3):
+-    dependencies:
+-      '@expo/image-utils': 0.11.5(typescript@5.9.3)
+-      expo: 57.0.24(@babel/core@7.29.7)(@expo/metro-runtime@57.0.16)(expo-router@57.0.22)(react-dom@19.2.3(react@19.2.3))(react-native-web@0.21.2(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(react-native-webview@13.16.1(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native-worklets@0.10.1(@babel/core@7.29.7)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@5.9.3)
+-      expo-constants: 57.0.19(expo@57.0.24)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))
+-      react: 19.2.3
+-      react-native: 0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3)
+-    transitivePeerDependencies:
+-      - supports-color
+-      - typescript
+-
+   expo-asset@57.0.18(expo@57.0.24)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@6.0.3):
+     dependencies:
+       '@expo/image-utils': 0.11.5(typescript@6.0.3)
+@@ -14310,7 +14437,7 @@ snapshots:
+       expo: 57.0.24(@babel/core@7.29.7)(@expo/metro-runtime@57.0.16)(expo-router@57.0.22)(react-dom@19.2.3(react@19.2.3))(react-native-web@0.21.2(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(react-native-webview@13.16.1(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native-worklets@0.10.1(@babel/core@7.29.7)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@6.0.3)
+       expo-json-utils: 57.0.2
+ 
+-  expo-module-scripts@56.0.3(@babel/core@7.29.7)(@jest/transform@29.7.0)(@jest/types@29.6.3)(babel-jest@29.7.0(@babel/core@7.29.7))(expo@57.0.24)(jest-util@29.7.0)(prettier@3.9.6)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react-test-renderer@19.2.3(react@19.2.3))(react@19.2.3)(typescript@5.9.3):
++  expo-module-scripts@56.0.3(@babel/core@7.29.7)(@jest/transform@29.7.0)(@jest/types@29.6.3)(babel-jest@29.7.0(@babel/core@7.29.7))(eslint@8.57.1)(expo@57.0.24)(jest-util@29.7.0)(prettier@3.9.6)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react-test-renderer@19.2.3(react@19.2.3))(react@19.2.3)(typescript@6.0.3):
+     dependencies:
+       '@babel/cli': 7.29.7(@babel/core@7.29.7)
+       '@babel/plugin-transform-export-namespace-from': 7.29.7(@babel/core@7.29.7)
+@@ -14322,13 +14449,13 @@ snapshots:
+       '@types/jest': 29.5.14
+       babel-plugin-dynamic-import-node: 2.3.3
+       commander: 12.1.0
+-      eslint-config-universe: 15.2.0(prettier@3.9.6)(typescript@5.9.3)
++      eslint-config-universe: 15.2.0(eslint@8.57.1)(prettier@3.9.6)(typescript@6.0.3)
+       glob: 13.0.6
+       jest-expo: 56.0.5(@babel/core@7.29.7)(@react-native/jest-preset@0.85.3(@babel/core@7.29.7)(react@19.2.3))(expo@57.0.24)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)
+       jest-snapshot-prettier: prettier@2.8.8
+       jest-watch-typeahead: 2.2.1
+       resolve-workspace-root: 2.0.1
+-      ts-jest: 29.4.13(@babel/core@7.29.7)(@jest/transform@29.7.0)(@jest/types@29.6.3)(babel-jest@29.7.0(@babel/core@7.29.7))(jest-util@29.7.0)(typescript@5.9.3)
++      ts-jest: 29.4.13(@babel/core@7.29.7)(@jest/transform@29.7.0)(@jest/types@29.6.3)(babel-jest@29.7.0(@babel/core@7.29.7))(jest-util@29.7.0)(typescript@6.0.3)
+     transitivePeerDependencies:
+       - '@babel/core'
+       - '@jest/transform'
+@@ -14353,16 +14480,6 @@ snapshots:
+       - typescript
+       - utf-8-validate
+ 
+-  expo-modules-autolinking@57.0.13(typescript@5.9.3):
+-    dependencies:
+-      '@expo/require-utils': 57.0.5(typescript@5.9.3)
+-      '@expo/spawn-async': 1.8.0
+-      chalk: 4.1.2
+-      commander: 7.2.0
+-    transitivePeerDependencies:
+-      - supports-color
+-      - typescript
+-
+   expo-modules-autolinking@57.0.13(typescript@6.0.3):
+     dependencies:
+       '@expo/require-utils': 57.0.5(typescript@6.0.3)
+@@ -14505,49 +14622,6 @@ snapshots:
+       expo: 57.0.24(@babel/core@7.29.7)(@expo/metro-runtime@57.0.16)(expo-router@57.0.22)(react-dom@19.2.3(react@19.2.3))(react-native-web@0.21.2(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(react-native-webview@13.16.1(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native-worklets@0.10.1(@babel/core@7.29.7)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@6.0.3)
+       react-native: 0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3)
+ 
+-  expo@57.0.24(@babel/core@7.29.7)(@expo/metro-runtime@57.0.16)(expo-router@57.0.22)(react-dom@19.2.3(react@19.2.3))(react-native-web@0.21.2(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(react-native-webview@13.16.1(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native-worklets@0.10.1(@babel/core@7.29.7)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@5.9.3):
+-    dependencies:
+-      '@babel/runtime': 7.29.7
+-      '@expo/cli': 57.0.26(@expo/metro-runtime@57.0.16)(expo-constants@57.0.19)(expo-font@57.0.4)(expo-router@57.0.22)(expo@57.0.24)(react-dom@19.2.3(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@5.9.3)
+-      '@expo/config': 57.0.9(typescript@5.9.3)
+-      '@expo/config-plugins': 57.0.9(typescript@5.9.3)
+-      '@expo/devtools': 57.0.1(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)
+-      '@expo/dom-webview': 57.0.1(expo@57.0.24)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)
+-      '@expo/fingerprint': 0.20.13
+-      '@expo/local-build-cache-provider': 57.0.8(typescript@5.9.3)
+-      '@expo/log-box': 57.0.4(expo@57.0.24)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)
+-      '@expo/metro': 56.0.2
+-      '@expo/metro-config': 57.0.12(expo@57.0.24)(typescript@5.9.3)
+-      '@ungap/structured-clone': 1.4.0
+-      babel-preset-expo: 57.0.12(@babel/core@7.29.7)(@babel/runtime@7.29.7)(expo@57.0.24)(react-refresh@0.14.2)
+-      expo-asset: 57.0.18(expo@57.0.24)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@5.9.3)
+-      expo-constants: 57.0.19(expo@57.0.24)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))
+-      expo-file-system: 57.0.7(expo@57.0.24)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))
+-      expo-font: 57.0.4(expo@57.0.24)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)
+-      expo-keep-awake: 57.0.2(expo@57.0.24)(react@19.2.3)
+-      expo-modules-autolinking: 57.0.13(typescript@5.9.3)
+-      expo-modules-core: 57.0.18(react-native-worklets@0.10.1(@babel/core@7.29.7)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)
+-      pretty-format: 29.7.0
+-      react: 19.2.3
+-      react-native: 0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3)
+-      react-refresh: 0.14.2
+-      whatwg-url-minimum: 0.1.2
+-    optionalDependencies:
+-      '@expo/metro-runtime': 57.0.16(expo@57.0.24)(react-dom@19.2.3(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)
+-      react-dom: 19.2.3(react@19.2.3)
+-      react-native-web: 0.21.2(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
+-      react-native-webview: 13.16.1(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)
+-    transitivePeerDependencies:
+-      - '@babel/core'
+-      - bufferutil
+-      - expo-router
+-      - expo-widgets
+-      - react-native-worklets
+-      - react-server-dom-webpack
+-      - supports-color
+-      - typescript
+-      - utf-8-validate
+-
+   expo@57.0.24(@babel/core@7.29.7)(@expo/metro-runtime@57.0.16)(expo-router@57.0.22)(react-dom@19.2.3(react@19.2.3))(react-native-web@0.21.2(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(react-native-webview@13.16.1(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native-worklets@0.10.1(@babel/core@7.29.7)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@6.0.3):
+     dependencies:
+       '@babel/runtime': 7.29.7
+@@ -14638,6 +14712,8 @@ snapshots:
+ 
+   fast-json-stable-stringify@2.1.0: {}
+ 
++  fast-levenshtein@2.0.6: {}
++
+   fast-safe-stringify@2.1.1: {}
+ 
+   fast-sha256@1.3.0: {}
+@@ -14660,6 +14736,10 @@ snapshots:
+ 
+   fastest-levenshtein@1.0.16: {}
+ 
++  fastq@1.20.3:
++    dependencies:
++      reusify: 1.1.0
++
+   fb-dotslash@0.5.8: {}
+ 
+   fb-watchman@2.0.2:
+@@ -14695,6 +14775,10 @@ snapshots:
+     dependencies:
+       is-unicode-supported: 2.1.0
+ 
++  file-entry-cache@6.0.1:
++    dependencies:
++      flat-cache: 3.2.0
++
+   fill-range@7.1.1:
+     dependencies:
+       to-regex-range: 5.0.1
+@@ -14729,11 +14813,24 @@ snapshots:
+       locate-path: 5.0.0
+       path-exists: 4.0.0
+ 
++  find-up@5.0.0:
++    dependencies:
++      locate-path: 6.0.0
++      path-exists: 4.0.0
++
+   find-up@8.0.0:
+     dependencies:
+       locate-path: 8.0.0
+       unicorn-magic: 0.3.0
+ 
++  flat-cache@3.2.0:
++    dependencies:
++      flatted: 3.4.4
++      keyv: 4.5.4
++      rimraf: 3.0.2
++
++  flatted@3.4.4: {}
++
+   flow-enums-runtime@0.0.6: {}
+ 
+   fontfaceobserver@2.3.0: {}
+@@ -14888,6 +14985,10 @@ snapshots:
+       is-glob: 4.0.3
+     optional: true
+ 
++  glob-parent@6.0.2:
++    dependencies:
++      is-glob: 4.0.3
++
+   glob-to-regexp@0.4.1: {}
+ 
+   glob@13.0.6:
+@@ -14905,6 +15006,10 @@ snapshots:
+       once: 1.4.0
+       path-is-absolute: 1.0.1
+ 
++  globals@13.24.0:
++    dependencies:
++      type-fest: 0.20.2
++
+   globals@15.15.0: {}
+ 
+   globals@16.5.0: {}
+@@ -14961,6 +15066,8 @@ snapshots:
+ 
+   graceful-fs@4.2.11: {}
+ 
++  graphemer@1.4.0: {}
++
+   gtoken@7.1.0:
+     dependencies:
+       gaxios: 6.7.1
+@@ -15120,6 +15227,11 @@ snapshots:
+ 
+   image-size@2.0.4: {}
+ 
++  import-fresh@3.3.1:
++    dependencies:
++      parent-module: 1.0.1
++      resolve-from: 4.0.0
++
+   imurmurhash@0.1.4: {}
+ 
+   indent-string@4.0.0: {}
+@@ -15238,6 +15350,8 @@ snapshots:
+ 
+   is-number@7.0.0: {}
+ 
++  is-path-inside@3.0.3: {}
++
+   is-plain-obj@2.1.0: {}
+ 
+   is-plain-obj@4.1.0: {}
+@@ -15381,7 +15495,7 @@ snapshots:
+       server-only: 0.0.1
+       stacktrace-js: 2.0.2
+     optionalDependencies:
+-      expo: 57.0.24(@babel/core@7.29.7)(@expo/metro-runtime@57.0.16)(expo-router@57.0.22)(react-dom@19.2.3(react@19.2.3))(react-native-web@0.21.2(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(react-native-webview@13.16.1(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native-worklets@0.10.1(@babel/core@7.29.7)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@5.9.3)
++      expo: 57.0.24(@babel/core@7.29.7)(@expo/metro-runtime@57.0.16)(expo-router@57.0.22)(react-dom@19.2.3(react@19.2.3))(react-native-web@0.21.2(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(react-native-webview@13.16.1(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native-worklets@0.10.1(@babel/core@7.29.7)(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3))(react-native@0.86.3(@babel/core@7.29.7)(@types/react@19.2.18)(react@19.2.3))(react@19.2.3)(typescript@6.0.3)
+     transitivePeerDependencies:
+       - '@babel/core'
+       - bufferutil
+@@ -15586,8 +15700,12 @@ snapshots:
+ 
+   json-buffer@3.0.1: {}
+ 
++  json-schema-traverse@0.4.1: {}
++
+   json-schema-traverse@1.0.0: {}
+ 
++  json-stable-stringify-without-jsonify@1.0.1: {}
++
+   json-stringify-pretty-compact@4.0.0: {}
+ 
+   json5@1.0.2:
+@@ -15634,6 +15752,11 @@ snapshots:
+ 
+   leven@4.1.0: {}
+ 
++  levn@0.4.1:
++    dependencies:
++      prelude-ls: 1.2.1
++      type-check: 0.4.0
++
+   lighthouse-logger@1.4.2:
+     dependencies:
+       debug: 2.6.9
+@@ -15658,6 +15781,10 @@ snapshots:
+     dependencies:
+       p-locate: 4.1.0
+ 
++  locate-path@6.0.0:
++    dependencies:
++      p-locate: 5.0.0
++
+   locate-path@8.0.0:
+     dependencies:
+       p-locate: 6.0.0
+@@ -15666,6 +15793,8 @@ snapshots:
+ 
+   lodash.memoize@4.1.2: {}
+ 
++  lodash.merge@4.6.2: {}
++
+   lodash.throttle@4.1.1: {}
+ 
+   lodash@4.18.1: {}
+@@ -16124,6 +16253,15 @@ snapshots:
+       ws: 8.21.3
+       zod: 3.25.76
+ 
++  optionator@0.9.4:
++    dependencies:
++      deep-is: 0.1.4
++      fast-levenshtein: 2.0.6
++      levn: 0.4.1
++      prelude-ls: 1.2.1
++      type-check: 0.4.0
++      word-wrap: 1.2.5
++
+   ora@3.4.0:
+     dependencies:
+       chalk: 2.4.2
+@@ -16133,22 +16271,22 @@ snapshots:
+       strip-ansi: 5.2.0
+       wcwidth: 1.0.1
+ 
+-  orval@8.33.0(@tanstack/react-query@5.101.4(react@19.2.3))(prettier@3.9.6)(typescript@5.9.3)(zod@3.25.76):
++  orval@8.33.0(@tanstack/react-query@5.101.4(react@19.2.3))(prettier@3.9.6)(typescript@6.0.3)(zod@3.25.76):
+     dependencies:
+       '@commander-js/extra-typings': 15.0.0(commander@15.0.0)
+-      '@orval/angular': 8.33.0(typescript@5.9.3)
+-      '@orval/axios': 8.33.0(typescript@5.9.3)
+-      '@orval/core': 8.33.0(typescript@5.9.3)
+-      '@orval/effect': 8.33.0(typescript@5.9.3)
+-      '@orval/fetch': 8.33.0(typescript@5.9.3)
+-      '@orval/hono': 8.33.0(typescript@5.9.3)(zod@3.25.76)
+-      '@orval/mcp': 8.33.0(typescript@5.9.3)(zod@3.25.76)
+-      '@orval/mock': 8.33.0(typescript@5.9.3)
+-      '@orval/pinia-colada': 8.33.0(typescript@5.9.3)
+-      '@orval/query': 8.33.0(@tanstack/react-query@5.101.4(react@19.2.3))(typescript@5.9.3)
+-      '@orval/solid-start': 8.33.0(typescript@5.9.3)
+-      '@orval/swr': 8.33.0(typescript@5.9.3)
+-      '@orval/zod': 8.33.0(typescript@5.9.3)(zod@3.25.76)
++      '@orval/angular': 8.33.0(typescript@6.0.3)
++      '@orval/axios': 8.33.0(typescript@6.0.3)
++      '@orval/core': 8.33.0(typescript@6.0.3)
++      '@orval/effect': 8.33.0(typescript@6.0.3)
++      '@orval/fetch': 8.33.0(typescript@6.0.3)
++      '@orval/hono': 8.33.0(typescript@6.0.3)(zod@3.25.76)
++      '@orval/mcp': 8.33.0(typescript@6.0.3)(zod@3.25.76)
++      '@orval/mock': 8.33.0(typescript@6.0.3)
++      '@orval/pinia-colada': 8.33.0(typescript@6.0.3)
++      '@orval/query': 8.33.0(@tanstack/react-query@5.101.4(react@19.2.3))(typescript@6.0.3)
++      '@orval/solid-start': 8.33.0(typescript@6.0.3)
++      '@orval/swr': 8.33.0(typescript@6.0.3)
++      '@orval/zod': 8.33.0(typescript@6.0.3)(zod@3.25.76)
+       '@scalar/json-magic': 0.12.19
+       '@scalar/openapi-parser': 0.28.16
+       '@scalar/openapi-types': 0.9.4
+@@ -16163,9 +16301,9 @@ snapshots:
+       json5: 2.2.3
+       remeda: 2.39.0
+       string-argv: 0.3.2
+-      typedoc: 0.28.20(typescript@5.9.3)
+-      typedoc-plugin-coverage: 4.0.3(typedoc@0.28.20(typescript@5.9.3))
+-      typedoc-plugin-markdown: 4.12.0(typedoc@0.28.20(typescript@5.9.3))
++      typedoc: 0.28.20(typescript@6.0.3)
++      typedoc-plugin-coverage: 4.0.3(typedoc@0.28.20(typescript@6.0.3))
++      typedoc-plugin-markdown: 4.12.0(typedoc@0.28.20(typescript@6.0.3))
+     optionalDependencies:
+       prettier: 3.9.6
+     transitivePeerDependencies:
+@@ -16238,12 +16376,20 @@ snapshots:
+     dependencies:
+       p-limit: 2.3.0
+ 
++  p-locate@5.0.0:
++    dependencies:
++      p-limit: 3.1.0
++
+   p-locate@6.0.0:
+     dependencies:
+       p-limit: 4.0.0
+ 
+   p-try@2.2.0: {}
+ 
++  parent-module@1.0.1:
++    dependencies:
++      callsites: 3.1.0
++
+   parse-ms@4.0.0: {}
+ 
+   parse-png@2.1.0:
+@@ -16410,6 +16556,8 @@ snapshots:
+ 
+   preact@10.29.8: {}
+ 
++  prelude-ls@1.2.1: {}
++
+   prettier-linter-helpers@1.0.1:
+     dependencies:
+       fast-diff: 1.3.0
+@@ -16498,6 +16646,8 @@ snapshots:
+ 
+   querystringify@2.2.0: {}
+ 
++  queue-microtask@1.2.3: {}
++
+   quick-format-unescaped@4.0.4: {}
+ 
+   quick-lru@5.1.1: {}
+@@ -16871,6 +17021,8 @@ snapshots:
+ 
+   resolve-alpn@1.2.1: {}
+ 
++  resolve-from@4.0.0: {}
++
+   resolve-from@5.0.0: {}
+ 
+   resolve-pkg-maps@1.0.0: {}
+@@ -16911,6 +17063,12 @@ snapshots:
+ 
+   retry@0.13.1: {}
+ 
++  reusify@1.1.0: {}
++
++  rimraf@3.0.2:
++    dependencies:
++      glob: 7.2.3
++
+   rollup@4.62.3:
+     dependencies:
+       '@types/estree': 1.0.9
+@@ -16928,6 +17086,10 @@ snapshots:
+     transitivePeerDependencies:
+       - supports-color
+ 
++  run-parallel@1.2.0:
++    dependencies:
++      queue-microtask: 1.2.3
++
+   safe-array-concat@1.1.4:
+     dependencies:
+       call-bind: 1.0.9
+@@ -17293,6 +17455,8 @@ snapshots:
+     dependencies:
+       min-indent: 1.0.1
+ 
++  strip-json-comments@3.1.1: {}
++
+   strip-json-comments@5.0.3: {}
+ 
+   strip-literal@3.1.0:
+@@ -17369,6 +17533,8 @@ snapshots:
+ 
+   text-encoding@0.7.0: {}
+ 
++  text-table@0.2.0: {}
++
+   thread-stream@3.1.0:
+     dependencies:
+       real-require: 0.2.0
+@@ -17417,16 +17583,16 @@ snapshots:
+     dependencies:
+       punycode: 2.3.1
+ 
+-  ts-api-utils@2.5.0(typescript@5.9.3):
++  ts-api-utils@2.5.0(typescript@6.0.3):
+     dependencies:
+-      typescript: 5.9.3
++      typescript: 6.0.3
+ 
+-  ts-declaration-location@1.0.7(typescript@5.9.3):
++  ts-declaration-location@1.0.7(typescript@6.0.3):
+     dependencies:
+       picomatch: 4.0.5
+-      typescript: 5.9.3
++      typescript: 6.0.3
+ 
+-  ts-jest@29.4.13(@babel/core@7.29.7)(@jest/transform@29.7.0)(@jest/types@29.6.3)(babel-jest@29.7.0(@babel/core@7.29.7))(jest-util@29.7.0)(typescript@5.9.3):
++  ts-jest@29.4.13(@babel/core@7.29.7)(@jest/transform@29.7.0)(@jest/types@29.6.3)(babel-jest@29.7.0(@babel/core@7.29.7))(jest-util@29.7.0)(typescript@6.0.3):
+     dependencies:
+       bs-logger: 0.2.6
+       fast-json-stable-stringify: 2.1.0
+@@ -17436,7 +17602,7 @@ snapshots:
+       make-error: 1.3.6
+       semver: 7.8.5
+       type-fest: 4.41.0
+-      typescript: 5.9.3
++      typescript: 6.0.3
+       yargs-parser: 21.1.1
+     optionalDependencies:
+       '@babel/core': 7.29.7
+@@ -17462,8 +17628,14 @@ snapshots:
+ 
+   tw-animate-css@1.4.0: {}
+ 
++  type-check@0.4.0:
++    dependencies:
++      prelude-ls: 1.2.1
++
+   type-detect@4.0.8: {}
+ 
++  type-fest@0.20.2: {}
++
+   type-fest@0.21.3: {}
+ 
+   type-fest@0.7.1: {}
+@@ -17513,21 +17685,21 @@ snapshots:
+       possible-typed-array-names: 1.1.0
+       reflect.getprototypeof: 1.0.10
+ 
+-  typedoc-plugin-coverage@4.0.3(typedoc@0.28.20(typescript@5.9.3)):
++  typedoc-plugin-coverage@4.0.3(typedoc@0.28.20(typescript@6.0.3)):
+     dependencies:
+-      typedoc: 0.28.20(typescript@5.9.3)
++      typedoc: 0.28.20(typescript@6.0.3)
+ 
+-  typedoc-plugin-markdown@4.12.0(typedoc@0.28.20(typescript@5.9.3)):
++  typedoc-plugin-markdown@4.12.0(typedoc@0.28.20(typescript@6.0.3)):
+     dependencies:
+-      typedoc: 0.28.20(typescript@5.9.3)
++      typedoc: 0.28.20(typescript@6.0.3)
+ 
+-  typedoc@0.28.20(typescript@5.9.3):
++  typedoc@0.28.20(typescript@6.0.3):
+     dependencies:
+       '@gerrit0/mini-shiki': 3.23.0
+       lunr: 2.3.9
+       markdown-it: 14.3.0
+       minimatch: 10.2.5
+-      typescript: 5.9.3
++      typescript: 6.0.3
+       yaml: 2.9.0
+ 
+   typescript@5.9.3: {}
+@@ -17581,6 +17753,10 @@ snapshots:
+       escalade: 3.2.0
+       picocolors: 1.1.1
+ 
++  uri-js@4.4.1:
++    dependencies:
++      punycode: 2.3.1
++
+   url-parse@1.5.10:
+     dependencies:
+       querystringify: 2.2.0
+@@ -17840,6 +18016,8 @@ snapshots:
+       siginfo: 2.0.0
+       stackback: 0.0.2
+ 
++  word-wrap@1.2.5: {}
++
+   wordwrap@1.0.0: {}
+ 
+   wouter@3.11.0(react@19.2.3):
+@@ -17946,6 +18124,10 @@ snapshots:
+     dependencies:
+       zod: 3.25.76
+ 
++  zod-validation-error@4.0.2(zod@3.25.76):
++    dependencies:
++      zod: 3.25.76
++
+   zod@3.25.76: {}
+ 
+   zustand@5.0.3(@types/react@19.2.18)(react@19.2.3)(use-sync-external-store@1.6.0(react@19.2.3)):
+diff --git a/pnpm-workspace.yaml b/pnpm-workspace.yaml
+index f02c7f2..7086a5b 100644
+--- a/pnpm-workspace.yaml
++++ b/pnpm-workspace.yaml
+@@ -42,6 +42,8 @@ allowBuilds:
+   core-js: false
+ 
+ overrides:
++  # react-hooks 7.1 imports /v4 but its range also admits incompatible 3.x.
++  'eslint-plugin-react-hooks>zod-validation-error': 4.0.2
+   '@esbuild-kit/esm-loader': npm:tsx@^4.21.0
+   '@expo/ngrok-bin>@expo/ngrok-bin-darwin-arm64': '-'
+   '@expo/ngrok-bin>@expo/ngrok-bin-darwin-x64': '-'
+diff --git a/scripts/ci/commands.json b/scripts/ci/commands.json
+index da16668..431350f 100644
+--- a/scripts/ci/commands.json
++++ b/scripts/ci/commands.json
+@@ -56,7 +56,7 @@
+     "state": "BLOCKED_NOT_COMPLETE_U2_ACCEPTANCE",
+     "node": "26.13.0",
+     "node_sha256": "adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0",
+-    "support_sha256": "ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e62139",
++    "support_sha256": "39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621",
+     "sqlite": "3.54.0",
+     "sqlite_source_id": "2026-10-09 15:46:58 be8d059e9a49089ab2dce5ed26dd87aaf598fdc5fbe0b107c0dd758464bcd5e3"
+   }
+diff --git a/scripts/verify-generated.mjs b/scripts/verify-generated.mjs
+index 6924adc..44ae8fb 100644
+--- a/scripts/verify-generated.mjs
++++ b/scripts/verify-generated.mjs
+@@ -1,46 +1,98 @@
+ import { createHash } from "node:crypto";
+-import { readdirSync, readFileSync } from "node:fs";
+-import { join } from "node:path";
++import { cpSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, mkdirSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { dirname, join, resolve } from "node:path";
+ import { spawnSync } from "node:child_process";
++import { fileURLToPath } from "node:url";
++import { validateOpenApi } from "./validate-openapi.mjs";
+ 
+-const generatedPaths = [
+-  "lib/api-client-react/src/generated",
+-  "lib/api-zod/src/generated",
+-];
++export const generatedPaths = ["lib/api-client-react/src/generated", "lib/api-zod/src/generated"];
+ 
+-function generatedSnapshot() {
+-  const files = [];
+-  for (const root of generatedPaths) {
+-    const visit = (directory) => {
+-      for (const entry of readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+-        const file = join(directory, entry.name);
+-        if (entry.isDirectory()) visit(file);
+-        else if (entry.isFile()) files.push([file, createHash("sha256").update(readFileSync(file)).digest("hex")]);
++export function snapshot(root) {
++  const files = new Map();
++  for (const relative of generatedPaths) {
++    const visit = (path) => {
++      if (!existsSync(join(root, path))) return;
++      if (lstatSync(join(root, path)).isSymbolicLink()) throw new Error(`Unexpected generated symlink: ${path}`);
++      if (lstatSync(join(root, path)).isDirectory()) {
++        for (const name of readdirSync(join(root, path)).sort()) visit(join(path, name));
++      } else {
++        files.set(path, createHash("sha256").update(readFileSync(join(root, path))).digest("hex"));
+       }
+     };
+-    visit(root);
++    visit(relative);
+   }
+-  return JSON.stringify(files);
++  return files;
+ }
+ 
+-function run(command, args) {
+-  const result = spawnSync(command, args, {
+-    cwd: process.cwd(),
+-    encoding: "utf8",
+-    stdio: "inherit",
+-  });
+-  if (result.status !== 0) process.exit(result.status ?? 1);
++export function compare(expected, actual) {
++  return {
++    missing: [...expected.keys()].filter((p) => !actual.has(p)),
++    extra: [...actual.keys()].filter((p) => !expected.has(p)),
++    changed: [...expected.keys()].filter((p) => actual.has(p) && expected.get(p) !== actual.get(p)),
++  };
+ }
+ 
+-const before = generatedSnapshot();
+-run("pnpm", ["--filter", "@workspace/api-spec", "run", "codegen"]);
+-const after = generatedSnapshot();
++function run(command, args, cwd) {
++  const result = spawnSync(command, args, { cwd, stdio: "inherit" });
++  if (result.error) throw result.error;
++  if (result.status !== 0) throw new Error(`${command} failed (exit ${result.status}, signal ${result.signal})`);
++}
+ 
+-if (before !== after) {
+-  console.error(
+-    "\nGenerated API output was stale in the working tree. Codegen changed generated files; review and keep the regenerated output, then rerun this check.",
+-  );
+-  process.exit(1);
++/** Never run a generator or its repair hooks against the caller's checkout. */
++export async function verifyGenerated(root, { validate = validateOpenApi, generate } = {}) {
++  const before = snapshot(root);
++  const scratch = mkdtempSync(join(tmpdir(), "rahal-generated-"));
++  try {
++    for (const name of ["api-spec", "api-client-react", "api-zod"]) {
++      const source = join(root, "lib", name);
++      cpSync(source, join(scratch, "lib", name), {
++        recursive: true,
++        filter: (path) => !["node_modules", "generated", "dist"].includes(path.split("/").at(-1)),
++      });
++      // Dependencies are read-only inputs. Generator outputs are all real scratch directories.
++      if (existsSync(join(source, "node_modules"))) {
++        symlinkSync(join(source, "node_modules"), join(scratch, "lib", name, "node_modules"), "dir");
++      }
++    }
++    for (const path of ["package.json", "pnpm-workspace.yaml", "tsconfig.base.json", ".prettierrc", ".prettierrc.json"]) {
++      if (existsSync(join(root, path))) cpSync(join(root, path), join(scratch, path));
++    }
++    if (existsSync(join(root, "node_modules"))) symlinkSync(join(root, "node_modules"), join(scratch, "node_modules"), "dir");
++    for (const path of generatedPaths) mkdirSync(join(scratch, path), { recursive: true });
++    // Validate the copied input BEFORE Orval is allowed to clean even temporary output.
++    await validate(join(scratch, "lib/api-spec/openapi.yaml"), root);
++    if (generate) await generate(scratch);
++    else {
++      run(join(root, "lib/api-spec/node_modules/.bin/orval"), ["--config", "./orval.config.ts"], join(scratch, "lib/api-spec"));
++      run(process.execPath, ["./repair-zod3.mjs"], join(scratch, "lib/api-spec"));
++    }
++    const differences = compare(before, snapshot(scratch));
++    if (Object.values(differences).some((paths) => paths.length)) {
++      throw new Error(`Generated API output differs from the checked-in baseline:\n${JSON.stringify(differences, null, 2)}`);
++    }
++    console.log("Generated API clients and validators match the checked-in OpenAPI source.");
++    return differences;
++  } finally {
++    rmSync(scratch, { recursive: true, force: true });
++    if (Object.values(compare(before, snapshot(root))).some((paths) => paths.length)) {
++      throw new Error("Generated source preservation failed: the checkout changed");
++    }
++  }
+ }
+ 
+-console.log("Generated API clients and validators match the OpenAPI source.");
+\ No newline at end of file
++if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
++  const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
++  const git = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"];
++  // A dirty generated baseline must not disguise a stale committed output.
++  const diff = spawnSync("git", [...git, "diff", "--quiet", "HEAD", "--", ...generatedPaths], { cwd: root });
++  const tracked = spawnSync("git", [...git, "ls-tree", "-r", "--name-only", "HEAD", "--", ...generatedPaths], { cwd: root, encoding: "utf8" });
++  const names = new Set(tracked.stdout?.trim().split("\n").filter(Boolean));
++  if (diff.status !== 0 || tracked.status !== 0 || [...snapshot(root).keys()].some((path) => !names.has(path))) {
++    console.error("Generated baseline differs from committed HEAD; verification will not rewrite it.");
++    process.exitCode = 1;
++  } else verifyGenerated(root).catch((error) => {
++    console.error(error.message);
++    process.exitCode = 1;
++  });
++}
+--- /dev/null
++++ b/artifacts/api-server/src/lib/testFixtureAuth.ts
+@@ -0,0 +1,16 @@
++import type { RequestHandler } from "express";
++import { isDeployedRuntime } from "./deploymentRuntime";
++
++/** Explicit, process-local test capability; never enabled in a deployed runtime. */
++export function testFixtureAuthEnabled(): boolean {
++  return process.env.NODE_ENV === "test" && !isDeployedRuntime() &&
++    Boolean(process.env.PHASE1_TEST_AUTH_SECRET);
++}
++
++/** Only replaces external identity middleware, never route authorization. */
++export function withIsolatedFixtureAuth(externalAuth: RequestHandler): RequestHandler {
++  return (req, res, next) => {
++    if (testFixtureAuthEnabled()) next();
++    else externalAuth(req, res, next);
++  };
++}
+--- /dev/null
++++ b/artifacts/api-server/src/test/corsFixture.test.ts
+@@ -0,0 +1,37 @@
++import { afterEach, expect, it } from "vitest";
++import { PUBLISHED_TEST_ORIGIN, withPublishedTestOrigin } from "./helpers/corsFixture";
++import { isAllowedCorsOrigin } from "../lib/requestOrigin";
++
++const keys = ["NODE_ENV", "CORS_ORIGINS", "CORS_ALLOWED_ORIGINS", "APP_ORIGIN", "RAHAL_DEPLOYMENT", "REPLIT_DEPLOYMENT"];
++const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
++afterEach(() => { for (const k of keys) {
++  if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
++} });
++function isolated() {
++  process.env.NODE_ENV = "test";
++  delete process.env.RAHAL_DEPLOYMENT; delete process.env.REPLIT_DEPLOYMENT;
++  delete process.env.CORS_ORIGINS; delete process.env.CORS_ALLOWED_ORIGINS; delete process.env.APP_ORIGIN;
++}
++it("allows only the explicit test origin, restores an absent setting and does not widen production", async () => {
++  isolated();
++  await withPublishedTestOrigin(async () => {
++    expect(isAllowedCorsOrigin(PUBLISHED_TEST_ORIGIN)).toBe(true);
++    expect(isAllowedCorsOrigin("https://untrusted.invalid")).toBe(false);
++  });
++  expect(process.env.CORS_ORIGINS).toBeUndefined();
++  process.env.NODE_ENV = "production";
++  expect(isAllowedCorsOrigin(PUBLISHED_TEST_ORIGIN)).toBe(false);
++});
++it("restores a pre-existing production allowlist even on failure", async () => {
++  isolated(); process.env.CORS_ORIGINS = "https://existing.invalid";
++  await expect(withPublishedTestOrigin(async () => { throw new Error("fixture failure"); })).rejects.toThrow("fixture failure");
++  process.env.NODE_ENV = "production";
++  expect(isAllowedCorsOrigin("https://existing.invalid")).toBe(true);
++  expect(isAllowedCorsOrigin(PUBLISHED_TEST_ORIGIN)).toBe(false);
++  await expect(withPublishedTestOrigin(async () => {})).rejects.toThrow("isolated test runtime");
++});
++it("cannot enable the fixture in a deployed test process", async () => {
++  isolated(); process.env.RAHAL_DEPLOYMENT = "1";
++  await expect(withPublishedTestOrigin(async () => {})).rejects.toThrow("isolated test runtime");
++  expect(process.env.CORS_ORIGINS).toBeUndefined();
++});
+--- /dev/null
++++ b/artifacts/api-server/src/test/helpers/corsFixture.ts
+@@ -0,0 +1,15 @@
++import { isDeployedRuntime } from "../../lib/deploymentRuntime";
++
++export const PUBLISHED_TEST_ORIGIN = "https://rahal-motorcycle-companion.replit.app";
++
++/** Explicit fixture state, restored even when the assertion/request rejects. */
++export async function withPublishedTestOrigin<T>(body: () => Promise<T>): Promise<T> {
++  if (process.env.NODE_ENV !== "test" || isDeployedRuntime()) throw new Error("CORS fixture requires isolated test runtime");
++  const previous = process.env.CORS_ORIGINS;
++  process.env.CORS_ORIGINS = PUBLISHED_TEST_ORIGIN;
++  try { return await body(); }
++  finally {
++    if (previous === undefined) delete process.env.CORS_ORIGINS;
++    else process.env.CORS_ORIGINS = previous;
++  }
++}
+--- /dev/null
++++ b/artifacts/api-server/src/test/testFixtureAuth.test.ts
+@@ -0,0 +1,75 @@
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { createHmac } from "node:crypto";
++import type { Request, Response, NextFunction } from "express";
++
++vi.mock("@clerk/express", () => ({ getAuth: vi.fn(() => ({ userId: null })) }));
++import { getAuth } from "@clerk/express";
++import { authenticatedUserId } from "../lib/authenticatedUser";
++import { testFixtureAuthEnabled, withIsolatedFixtureAuth } from "../lib/testFixtureAuth";
++
++const keys = ["NODE_ENV", "PHASE1_TEST_AUTH_SECRET", "RAHAL_DEPLOYMENT", "REPLIT_DEPLOYMENT"] as const;
++const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
++const secret = "isolated-test-only-fixture-key";
++const signature = createHmac("sha256", secret).update("fixture-user").digest("hex");
++const request = (sig = signature) => ({
++  header: (name: string) => ({ "x-phase1-test-user": "fixture-user", "x-phase1-test-signature": sig })[name],
++}) as Request;
++function runtime(mode: string) {
++  process.env.NODE_ENV = mode;
++  process.env.PHASE1_TEST_AUTH_SECRET = secret;
++  delete process.env.RAHAL_DEPLOYMENT;
++  delete process.env.REPLIT_DEPLOYMENT;
++}
++afterEach(() => {
++  for (const key of keys) {
++    if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
++  }
++  vi.mocked(getAuth).mockReset().mockReturnValue({ userId: null } as ReturnType<typeof getAuth>);
++});
++
++describe("isolated fixture authentication and external-auth composition", () => {
++  it("retains signed fixture verification and skips only external identity middleware", () => {
++    runtime("test");
++    const external = vi.fn(), next = vi.fn();
++    withIsolatedFixtureAuth(external)(request(), {} as Response, next);
++    expect(external).not.toHaveBeenCalled();
++    expect(next).toHaveBeenCalledOnce();
++    expect(authenticatedUserId(request())).toBe("fixture-user");
++    expect(authenticatedUserId(request("0".repeat(64)))).toBeNull();
++    expect(authenticatedUserId(request("é".repeat(64)))).toBeNull();
++    expect(authenticatedUserId({ header: () => undefined } as unknown as Request)).toBeNull();
++  });
++  for (const mode of ["production", "development"]) {
++    it(`rejects fixture credentials and invokes external auth in ${mode}`, () => {
++      runtime(mode);
++      const external = vi.fn(), next = vi.fn();
++      withIsolatedFixtureAuth(external)(request(), {} as Response, next);
++      expect(testFixtureAuthEnabled()).toBe(false);
++      expect(external).toHaveBeenCalledOnce();
++      expect(next).not.toHaveBeenCalled();
++      expect(authenticatedUserId(request())).toBeNull();
++      expect(getAuth).toHaveBeenCalled();
++    });
++  }
++  for (const flag of ["RAHAL_DEPLOYMENT", "REPLIT_DEPLOYMENT"]) {
++    it(`refuses test identity in a deployed process (${flag})`, () => {
++      runtime("test"); process.env[flag] = "1";
++      expect(testFixtureAuthEnabled()).toBe(false);
++      expect(authenticatedUserId(request())).toBeNull();
++    });
++  }
++  it("does not enable fixture auth without its process-local secret", () => {
++    runtime("test"); delete process.env.PHASE1_TEST_AUTH_SECRET;
++    expect(testFixtureAuthEnabled()).toBe(false);
++    expect(authenticatedUserId(request())).toBeNull();
++  });
++  it("preserves production Clerk identity and rejection decisions", () => {
++    runtime("production");
++    vi.mocked(getAuth).mockReturnValue({ userId: "external-verified-user" } as ReturnType<typeof getAuth>);
++    expect(authenticatedUserId(request())).toBe("external-verified-user");
++    const denial = new Error("external authentication denied");
++    const next = vi.fn();
++    withIsolatedFixtureAuth((_req, _res, cb) => cb(denial))(request(), {} as Response, next as NextFunction);
++    expect(next).toHaveBeenCalledWith(denial);
++  });
++});
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/childEnvironment.node.test.ts
+@@ -0,0 +1,11 @@
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { childEnvironment } from "./childEnvironment.node.ts";
++
++test("native environment typing preserves exactly the explicit keys, not Expo or parent variables", () => {
++  assert.deepEqual(childEnvironment({}), {});
++  assert.deepEqual(childEnvironment({ LD_LIBRARY_PATH: "/isolated", LD_PRELOAD: "/descriptor" }),
++    { LD_LIBRARY_PATH: "/isolated", LD_PRELOAD: "/descriptor" });
++  assert.equal(Object.hasOwn(childEnvironment({}), "NODE_ENV"), false);
++  assert.equal(Object.hasOwn(childEnvironment({}), "PATH"), false);
++});
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/childEnvironment.node.ts
+@@ -0,0 +1,9 @@
++/**
++ * Native children intentionally do NOT inherit the Expo application's environment.
++ * Expo augments NodeJS.ProcessEnv with a required NODE_ENV. Node's native spawn
++ * APIs accept an empty string map; assert only that API boundary, never options,
++ * child-process results, or the inherited process.env.
++ */
++export function childEnvironment(values: Readonly<Record<string, string | undefined>>): NodeJS.ProcessEnv {
++  return values as NodeJS.ProcessEnv;
++}
+--- /dev/null
++++ b/scripts/tests/verify-generated.test.mjs
+@@ -0,0 +1,64 @@
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { mkdirSync, mkdtempSync, rmSync, writeFileSync, cpSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join, resolve } from "node:path";
++import { generatedPaths, snapshot, compare, verifyGenerated } from "../verify-generated.mjs";
++import { validateOpenApi } from "../validate-openapi.mjs";
++
++function fixture() {
++  const root = mkdtempSync(join(tmpdir(), "rahal-verifier-test-"));
++  for (const path of [...generatedPaths, "lib/api-spec"]) mkdirSync(join(root, path), { recursive: true });
++  for (const path of generatedPaths) writeFileSync(join(root, path, "retained.ts"), "original bytes\n");
++  writeFileSync(join(root, "lib/api-spec/openapi.yaml"), 'openapi: 3.0.3\ninfo: {title: Test, version: "1"}\npaths: {}\n');
++  return root;
++}
++
++test("invalid OpenAPI is rejected before generation; tracked output stays byte-identical", async () => {
++  const root = fixture(), before = snapshot(root);
++  let called = false;
++  writeFileSync(join(root, "lib/api-spec/openapi.yaml"), 'openapi: 3.0.3\ninfo: {title: Test, version: "1"}\npaths:\n  /test:\n    get:\n      responses:\n        "409": {description: Invalid, expired}\n');
++  try {
++    await assert.rejects(verifyGenerated(root, {
++      validate: (path) => validateOpenApi(path, resolve(".")),
++      generate: () => { called = true; },
++    }), /validation failed/);
++    assert.equal(called, false);
++    assert.deepEqual(snapshot(root), before);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("generator failure after partial output cannot rewrite the checkout", async () => {
++  const root = fixture(), before = snapshot(root);
++  try {
++    await assert.rejects(verifyGenerated(root, {
++      validate: async () => {},
++      generate: async (scratch) => {
++        for (const path of generatedPaths) {
++          rmSync(join(scratch, path), { recursive: true });
++          mkdirSync(join(scratch, path));
++          writeFileSync(join(scratch, path, "partial.ts"), "partial output");
++        }
++        throw new Error("injected generator failure");
++      },
++    }), /injected generator failure/);
++    assert.deepEqual(snapshot(root), before);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("verification detects missing, extra and changed generated files", () => {
++  assert.deepEqual(compare(new Map([["missing", "a"], ["changed", "b"]]),
++    new Map([["extra", "c"], ["changed", "d"]])), {
++    missing: ["missing"], extra: ["extra"], changed: ["changed"],
++  });
++});
++
++test("matching isolated generation succeeds without modifying checked-in files", async () => {
++  const root = fixture(), before = snapshot(root);
++  try {
++    await verifyGenerated(root, { validate: async () => {}, generate: async (scratch) => {
++      for (const path of generatedPaths) cpSync(join(root, path), join(scratch, path), { recursive: true });
++    } });
++    assert.deepEqual(snapshot(root), before);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
+--- /dev/null
++++ b/scripts/validate-openapi.mjs
+@@ -0,0 +1,31 @@
++import { createRequire } from "node:module";
++import { readFileSync } from "node:fs";
++import { dirname, resolve } from "node:path";
++import { fileURLToPath, pathToFileURL } from "node:url";
++
++// Use exactly Orval's installed parser/validator, not another validator version.
++export async function validateOpenApi(path, root) {
++  const specRequire = createRequire(resolve(root, "lib/api-spec/package.json"));
++  const orvalRequire = createRequire(specRequire.resolve("orval"));
++  const yaml = orvalRequire("js-yaml");
++  const { validate } = await import(pathToFileURL(orvalRequire.resolve("@scalar/openapi-parser")).href);
++  const document = yaml.load(readFileSync(path, "utf8"));
++  const visit = (value) => {
++    if (!value || typeof value !== "object") return;
++    if ("$ref" in value && (typeof value.$ref !== "string" || !value.$ref.startsWith("#/"))) {
++      throw new Error("OpenAPI verification refuses external references; no network resolution is authorized");
++    }
++    for (const child of Object.values(value)) visit(child);
++  };
++  visit(document);
++  const { valid, errors } = await validate(document);
++  if (!valid) throw new Error(`OpenAPI spec validation failed:\n${JSON.stringify(errors, null, 2)}`);
++}
++
++if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
++  const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
++  validateOpenApi(process.argv[2] ?? resolve(root, "lib/api-spec/openapi.yaml"), root).then(
++    () => console.log("OpenAPI validation passed (Orval parser; local references only)."),
++    (error) => { console.error(error.message); process.exitCode = 1; },
++  );
++}

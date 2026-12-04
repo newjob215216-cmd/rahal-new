@@ -1,0 +1,84 @@
+name: RAHAL P2.12 Non-Production Validation
+on:
+  push:
+    branches: ['ci/p212-u2-validation-*']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: p212-validation-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  validation:
+    name: P2.12 ${{ matrix.group }}
+    if: startsWith(github.ref, 'refs/heads/ci/p212-u2-validation-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [source, guardian, reader, host-abi, types, node, sqlite, r39, storage, ownership, mapping, provider, r5, sanitizers, threads, static]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+        with:
+          version: 10.26.1
+          run_install: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 26.13.0
+      - name: Install locked development dependencies without lifecycle scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Acquire and verify existing pinned public Node and SQLite inputs
+        run: python3 -B -m scripts.p212.verification.bootstrap --out generated-artifacts/p212-sdk
+      - name: Execute source-bound component checks without production credentials
+        run: >-
+          python3 -B -m scripts.p212.verification.run '${{ matrix.group }}'
+          --out 'generated-artifacts/p212-validation/${{ matrix.group }}'
+      - name: Retain raw engineering evidence, never application binaries
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: p212-${{ matrix.group }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            generated-artifacts/p212-validation/${{ matrix.group }}/**/*.json
+            generated-artifacts/p212-validation/${{ matrix.group }}/**/*.stdout
+            generated-artifacts/p212-validation/${{ matrix.group }}/**/*.stderr
+            generated-artifacts/p212-validation/${{ matrix.group }}/**/*.d
+            generated-artifacts/p212-validation/${{ matrix.group }}/**/*.su
+          if-no-files-found: error
+          retention-days: 7
+          include-hidden-files: false
+  aggregate:
+    name: P2.12 complete engineering evidence
+    if: always() && startsWith(github.ref, 'refs/heads/ci/p212-u2-validation-')
+    needs: validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: p212-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: generated-artifacts/p212-hosted-evidence
+      - name: Refuse missing, blocked, duplicated or failed groups
+        run: >-
+          python3 -B -m scripts.p212.verification.run aggregate
+          --inputs generated-artifacts/p212-hosted-evidence
+          --out generated-artifacts/p212-hosted-evidence/aggregate.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: p212-aggregate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: generated-artifacts/p212-hosted-evidence/aggregate.json
+          if-no-files-found: error
+          retention-days: 7
+          include-hidden-files: false

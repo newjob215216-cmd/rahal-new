@@ -1,0 +1,153 @@
+"""Canonical NON-PRODUCTION P2.12 component entrypoints and final aggregation."""
+import argparse,json,os,re,subprocess,sys
+from pathlib import Path
+from .engine import ROOT,P,Evidence,dependencies,source_binding,sha,save
+from .bootstrap import pins
+
+GROUPS=("source","guardian","reader","host-abi","types","node","sqlite","r39","storage",
+        "ownership","mapping","provider","r5","sanitizers","threads","static")
+S=ROOT/"scripts/p212"
+NATIVE={
+ "r39":[("local-core-boundary.test.c",False),("resource-callback-custody.test.c",False),
+        ("local-terminal-boundary.test.c",False)],
+ "storage":[("storage-authority-continuity.test.c",True),("local-category-root.test.c",True),
+            ("storage-site-policy.test.c",False),("local-shm-retirement.test.c",False)],
+ "ownership":[("guardian-holder-retainers.test.c",False),("recovered-holder-obligations.test.c",False),
+              ("provider-descriptor-custody.test.c",False)],
+ "provider":[("provider-file-journal.test.c",True),("cold-provider-integration.test.c",True)],
+}
+NODE={
+ "node":["observer-pre-effect-budget.test.mjs","producer-resource-scopes.test.mjs","receipt-custody.test.mjs"],
+ "mapping":["mapping-ownership-joins.test.mjs","native-loader-failure.test.mjs"],
+}
+
+def checked_paths(node,sdk,napi):
+    expected=pins()
+    for path,key in [(Path(node),"executable"),(Path(sdk)/"sqlite3.h","sqliteHeader"),
+                     (Path(sdk)/"sqlite3ext.h","sqliteExtensionHeader")]:
+        if not path.is_file() or sha(path)!=expected[key]:raise ValueError("PINNED_INPUT_UNAVAILABLE:"+str(path))
+    if not (Path(napi)/"node_api.h").is_file():raise ValueError("PINNED_NODE_HEADERS_UNAVAILABLE")
+
+def execute(group,out,node,sdk,napi,cache=None):
+    checked_paths(node,sdk,napi)
+    e=Evidence(out,node,cache);blocked=[]
+    binding=source_binding(e.out)
+    definition=Path(__file__)
+    common=[definition,Path(__file__).with_name("engine.py"),Path(__file__).with_name("bootstrap.py"),
+            P/"inspectionPins.node.ts",P/"sourcePolicyA40.node.h",binding]
+    def native(files,flags=()):
+        for name,directory in files:
+            suffix=("-threadsan" if "-fsanitize=thread" in flags else
+                    "-asan-ubsan" if "-fsanitize=address,undefined" in flags else "-pthread" if flags else "")
+            source=S/name;binary=e.compile(name.replace(".test.c","")+suffix,source,sdk,napi,binding,flags=flags)
+            if binary:e.run(name,[binary,*([e.out] if directory else [])],
+                            [*common,*dependencies([source]),binary],timeout=180)
+    def node_tests(names):
+        files=[S/name for name in names]
+        # These model/receipt suites read source dynamically; conservatively
+        # include the actual persistence inputs, not a guessed partial import graph.
+        dynamic=[p for p in P.iterdir() if p.suffix in {".ts",".c",".h"}]
+        e.run("node-tests",[node,"--experimental-strip-types","--test",*files],
+              [*common,*dependencies(files),*dynamic],timeout=240)
+    if group=="source":
+        e.run("diff-integrity",["git","--no-optional-locks","-c","core.fsmonitor=false",
+              "-c","core.untrackedCache=false","diff","--check",
+              *(["HEAD^","HEAD"] if os.environ.get("GITHUB_ACTIONS")=="true" else [])],common)
+        e.run("verification-engine-regressions",[sys.executable,"-B","-m","unittest",
+              "scripts.p212.verification.test_engine"],[*common,*Path(__file__).parent.glob("*.py")],timeout=180)
+    elif group in ("guardian","reader"):
+        e.compile(group,P/("inspectionGuardianA27.node.c" if group=="guardian" else "catalogCombinedA28.node.c"),
+                  sdk,napi,binding,shared=group=="reader")
+    elif group=="host-abi":
+        e.compile("native-host",P/"connectionHostA29.node.c",sdk,napi,binding,shared=True)
+        obj=e.compile("supplier-abi",S/"supplier-contract-link.test.cpp",sdk,napi,binding,flags=("-c",))
+        if obj:e.run("unmangled-strong-abi",["nm","-g","--defined-only",obj],[*common,obj])
+    elif group=="types":
+        files=[p for p in (ROOT/"artifacts/rahal/lib").rglob("*.ts")]
+        files+=[p for p in (ROOT/"artifacts/rahal/node_modules/@types").rglob("*.ts")]
+        files+=[ROOT/"node_modules/typescript/lib/typescript.js",ROOT/"pnpm-lock.yaml"]
+        script=Path(__file__).with_name("typecheck.mjs")
+        scan=e.run("typescript-dependencies",[node,script,"--dependencies"],
+              [*common,*files,script],timeout=180,reuse=False)
+        if scan["disposition"]=="PASSED":
+            actual=json.loads((e.out/"typescript-dependencies.json").read_text())["files"]
+            e.run("strict-typescript",[node,script],[*common,*map(Path,actual),script],timeout=180)
+    elif group in NODE:node_tests(NODE[group])
+    elif group in ("sqlite","r5"):
+        extension=e.compile("supported-sqlite",S/"supported-sqlite-lifecycle.fixture.c",
+                            sdk,napi,binding,shared=True)
+        if extension:
+            root=S/"supported-lifecycle.test.mjs"
+            e.run("file-backed-lifecycle",[node,"--experimental-strip-types","--test",
+                  "--test-name-pattern="+("file-backed|retained|SQLite|Backup|backup|interrupted|BUSY|terminal" if group=="sqlite"
+                                         else "catalog|snapshot|WAL|copy"),root],
+                  [*common,*dependencies([root]),extension],timeout=180,
+                  extra_env={"RAHAL_SUPPORTED_LIFECYCLE_EXTENSION":str(extension)})
+        if group=="r5":
+            root=S/"storage-catalog-recovery.node.test.ts"
+            e.run("retained-schema-recovery",[node,"--experimental-strip-types","--test",root],
+                  [*common,*dependencies([root]),S/"storage-crash-worker.mjs",*P.glob("*.ts")],timeout=240)
+    elif group in NATIVE:native(NATIVE[group])
+    elif group=="sanitizers":
+        native([("resource-callback-custody.test.c",False),("local-core-boundary.test.c",False)],
+               ("-O1","-g","-fno-omit-frame-pointer","-fsanitize=address,undefined"))
+    elif group=="threads":
+        native([("native-contract-concurrency.test.c",False)],("-pthread",))
+        native([("native-contract-concurrency.test.c",False)],("-pthread","-fsanitize=thread"))
+    elif group=="static":
+        e.run("python-static",[sys.executable,"-B","-c",
+              "import ast,pathlib,sys;[ast.parse(p.read_text(),filename=str(p)) for p in pathlib.Path(sys.argv[1]).glob('*.py')]",
+              Path(__file__).parent],
+              [*common,*Path(__file__).parent.glob("*.py")])
+        e.run("native-static-analyzer",["cc","-std=c11","-Wall","-Wextra","-Werror","-fanalyzer",
+              "-fsyntax-only","-I",sdk,"-I",napi,P/"connectionHostA29.node.c"],
+              [*common,*dependencies([P/"connectionHostA29.node.c"])],timeout=180)
+    if group=="source":
+        e.run("populated-source-model",[node,"--experimental-strip-types",Path(__file__).with_name("model.mjs")],
+              [*common,*P.glob("*.ts"),*P.glob("*.h"),*P.glob("*.c"),Path(__file__).with_name("model.mjs")])
+    return e.finish(group,blocked)
+
+def aggregate(inputs,out):
+    """Missing jobs, malformed receipts, skipped checks and blocked jobs are NOT green."""
+    rows=[];expected={k:os.environ[k] for k in ("GITHUB_SHA","GITHUB_RUN_ID","GITHUB_RUN_ATTEMPT")
+                      if k in os.environ}
+    for group in GROUPS:
+        matches=[p for p in Path(inputs).rglob("summary.json")
+                 if json.loads(p.read_text()).get("group")==group]
+        rows.append({"group":group,"disposition":"MISSING" if not matches else
+                     json.loads(matches[-1].read_text())["disposition"],
+                     "receipts":[{"path":str(p),"sha256":sha(p),"contents":json.loads(p.read_text())} for p in matches]})
+        for receipt in rows[-1]["receipts"]:
+            data=receipt["contents"]
+            if expected and any(data.get("hostedIdentity",{}).get(k)!=v for k,v in expected.items()):
+                rows[-1]["disposition"]="WRONG_HOSTED_SOURCE_OR_RUN"
+            if not data.get("records") or any(r.get("disposition") not in
+                    {"PASSED","REUSED_IDENTICAL_INPUTS"} for r in data.get("records",[])):
+                rows[-1]["disposition"]="INCONSISTENT_OR_EMPTY_EXECUTION"
+    passed=all(r["disposition"]=="PASSED" and len(r["receipts"])==1 for r in rows)
+    save(Path(out),{"groups":rows,"engineeringChecksComplete":passed,"U2":"OPEN",
+                    "formalAcceptance":"NOT_ESTABLISHED","qualification":False})
+    return 0 if passed else 1
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument("group",choices=(*GROUPS,"aggregate"))
+    parser.add_argument("--out",required=True)
+    parser.add_argument("--node",default=os.environ.get("RAHAL_P212_NODE","generated-artifacts/p212-sdk/runtime/node"))
+    parser.add_argument("--sdk",default=os.environ.get("RAHAL_P212_SDK","generated-artifacts/p212-sdk/sqlite"))
+    parser.add_argument("--napi",default=os.environ.get("RAHAL_P212_NAPI","generated-artifacts/p212-sdk/include/node"))
+    parser.add_argument("--cache");parser.add_argument("--inputs")
+    args=parser.parse_args()
+    if args.group=="aggregate":return aggregate(args.inputs,args.out)
+    try:return execute(args.group,args.out,Path(args.node).resolve(),Path(args.sdk).resolve(),
+                       Path(args.napi).resolve(),args.cache)
+    except Exception as error:
+        out=Path(args.out).resolve()
+        if out.is_relative_to(ROOT/"generated-artifacts"):
+            out.mkdir(parents=True,exist_ok=True)
+            save(out/("driver-failure-"+str(__import__("time").time_ns())+".json"),
+                 {"group":args.group,"disposition":"BLOCKED_OR_DRIVER_FAILURE",
+                  "type":type(error).__name__,"message":str(error),"qualification":False})
+        raise
+
+if __name__=="__main__":raise SystemExit(main())

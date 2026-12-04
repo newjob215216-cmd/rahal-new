@@ -1,0 +1,2013 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionBrokerA27.node.h b/artifacts/rahal/lib/rawEvidence/persistence/inspectionBrokerA27.node.h
+index e707a9f..9dc8a53 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionBrokerA27.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionBrokerA27.node.h
+@@ -28,7 +28,7 @@
+ #define A27_MARKER ".a27-inspection.quarantine"
+ enum {A27_HELLO=1,A27_SOURCE,A27_SCRATCH,A27_PHASE,A27_FINAL,A27_ACK,A27_VERIFY,
+   A30_SCRATCH_CREATE,A30_SCRATCH_FILE,A30_SCRATCH_CLEAN,A34_COPY_IO,A34_RESERVE_IO,
+-  A39_ENGINE_ADMIT,A39_ENGINE_REFUSED};
++  A39_ENGINE_ADMIT,A39_ENGINE_REFUSED,A40_CREATE_PREFLIGHT};
+ typedef struct {
+   uint32_t magic,type,index,originalFd;uint64_t rootDev,rootIno;pid_t owner;
+   char path[4096],stage[4096],phase[64];
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+index 9c8ea9a..8db6758 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+@@ -103,17 +103,45 @@ static void phase_event(const char *name);
+ static int engine_clear39(void);
+ #include "scratchRegistryA30.node.h"
+ #include "scratchReservationA39.node.h"
++#include "sourcePolicyA40.node.h"
++#include "localStorageA40.node.h"
++#include "providerReservationA40.node.h"
+ static R39Ledger engine39;
++/* No provider control-plane authority has been supplied. Null verifier is an
++ * explicit boundary, never a production fixture or locally generated key. */
++static R40Provider provider40;
+ static uint64_t root_reservation39;
++static R40Local local40;
++static R40FilePlan file_plans40[10];
++/* Native site inventory, not a basename-derived authority. Every category has
++ * a stable source token; incomplete VFS/namespace/metadata proof refuses.
++ * Actual MAIN/WAL maxima retain the existing pinned source-size cap. */
++static void engine_file_plans40(void){
++  for(unsigned i=0;i<10;i++)file_plans40[i]=(R40FilePlan){
++    .category=i,.sourceToken=UINT64_C(0x4134300000000000)+i+1};
++  file_plans40[R39_MAIN].maximumBytes=state.sources[0].size;
++  file_plans40[R39_WAL].maximumBytes=state.sources[1].size;
++  file_plans40[R39_SHM].maximumBytes=4194304;
++  file_plans40[R39_REGISTRY].maximumBytes=sizeof(A30Registry);
++  file_plans40[R39_CLEANUP_JOURNAL].maximumBytes=sizeof(R39Journal);
++  file_plans40[R39_RECOVERY].maximumBytes=sizeof(A27Marker);
++  for(unsigned i=0;i<10;i++)file_plans40[i].evidence=R40_SITE;
++}
+ static int engine_admit39(void){
+   if(root_reservation39)return 0;
+   if(!engine_clear39())return 0;
+-  /* The current accepted R3/R5 matrices still contain unknown whole-engine,
+-   * allocator, metadata, SQLite side-file and provider capacities. Do not
+-   * manufacture finite policy from source-size/df/cgroup samples. The native
+-   * ledger is operational, but no production complete policy exists yet. */
+-  const R39Policy unresolved={0};
+-  if(!engine39.magic)r39_init(&engine39,&unresolved);
++  engine_file_plans40();
++  /* One policy evaluator, one canonical R39 byte issuer. A partial source
++   * inventory is executable refusal evidence, never a synthetic finite policy. */
++  R40Manifest manifest40=production_manifest40();R40Evaluation envelope40;
++  int policy40=r40_evaluate(&manifest40,&envelope40);
++  dprintf(1,"{\"event\":\"a40-source-envelope\",\"version\":1,\"terms\":%u,\"result\":%d,\"firstUnprovedTerm\":%u,\"missingEvidence\":%u,\"inventoryComplete\":false,\"wholeEngineMaximum\":null}\n",
++    manifest40.count,policy40,envelope40.badTerm,envelope40.missingEvidence);
++  if(!engine39.magic)r39_init(&engine39,&envelope40.policy);
++  dprintf(1,"{\"event\":\"a40-storage-layers\",\"version\":1,\"categories\":10,\"LOCAL_GUEST_RESERVATION\":\"UNKNOWN\",\"OUTER_PROVIDER_RESERVATION\":\"%s\",\"metadataReserved\":false,\"R5\":\"OPEN\"}\n",
++    provider40.state==R40_PROVIDER_RESERVED?"RESERVED":"UNKNOWN");
++  if(policy40!=R39_OK)return 0;
++  if(provider40.state!=R40_PROVIDER_RESERVED)return 0;
+   uint64_t request[R39_DOMAINS][R39_CATEGORIES]={{0}};
+   request[R39_MEMORY][0]=sizeof(engine39)+2*sizeof(A30Registry)+2*sizeof(A27Message);
+   request[R39_STORAGE][R39_MAIN]=state.sources[0].size;
+@@ -409,6 +437,16 @@ int main(int argc,char **argv){
+         reply.type=A39_ENGINE_REFUSED;
+         snprintf(reply.phase,sizeof(reply.phase),"A39_ENGINE_CAPACITY_UNKNOWN_OR_UNRESERVED");
+       }
++    }else if(m.type==A40_CREATE_PREFLIGHT){
++      need(!n&&m.owner==state.owner&&memchr(m.path,0,sizeof(m.path)),"a40-creation-request-shape");
++      /* Do not ACK an Owner-created file before a real native source token,
++       * extent/object reservation and durable namespace journal exist.
++       * Current actual copier is NOT yet switched to Guardian-created slots.
++       * Even a future finite R3 policy cannot bypass this separate R5 gate. */
++      reply.type=A39_ENGINE_REFUSED;
++      snprintf(reply.phase,sizeof(reply.phase),"A40_CREATION_SITE_OR_RESERVATION_UNPROVED");
++      dprintf(1,"{\"event\":\"a40-create-before-open-refused\",\"version\":1,\"owner\":%ld,\"nativeLocalInitialized\":%s,\"categoryAuthority\":\"UNBOUND\",\"performed\":false}\n",
++        (long)state.owner,local40.initialized?"true":"false");
+     }else if(m.type==A30_SCRATCH_CREATE){
+       need(engine_root_held39(),"a39-root-without-native-reservation");
+       need(register_root30(&m,fds,n),cleanup_reason30);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c b/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c
+index bdd5cb2..444c4ef 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c
+@@ -196,11 +196,27 @@ static void opened(int fd,const char *path,int flags){
+   }
+   inside=0;
+ }
++/* Path inspection only SELECTS a request/refusal. It never issues capacity.
++ * This closes the previous post-open-only creation window for this retained
++ * copier path. Direct syscalls and other actors still require the tracer/VFS
++ * authority; this interposer is not advertised as their accounting boundary. */
++static int create_preflight40(const char *path,int flags){
++  if(inside||!active||!(flags&O_CREAT))return 0;
++  size_t prefix=strlen(scratch_path30);
++  if(!scratch_sent||!prefix||strncmp(path,scratch_path30,prefix)||path[prefix]!='/')return 0;
++  if(lost){errno=EIO;return -1;}
++  A27Message m={.type=A40_CREATE_PREFLIGHT,.owner=getpid(),.index=(unsigned)flags};
++  if(snprintf(m.path,sizeof(m.path),"%s",path+prefix+1)>=(int)sizeof(m.path)){errno=ENAMETOOLONG;return -1;}
++  int prior=inside;inside=1;int failed=exchange(&m,NULL,0);inside=prior;
++  if(failed){lost=1;errno=ENOSPC;return -1;}
++  return 0;
++}
+ #define A27_OPEN(name) \
+ int name(const char *path,int flags,...){ \
+   int(*real)(const char*,int,...)=dlsym(RTLD_NEXT,#name);mode_t mode=0; \
+   if(flags&O_CREAT){va_list a;va_start(a,flags);mode=va_arg(a,int);va_end(a);} \
+-   if(!real){errno=ENOSYS;return -1;}int fd=real(path,flags,mode);opened(fd,path,flags);return fd; \
++   if(!real){errno=ENOSYS;return -1;}if(create_preflight40(path,flags))return -1; \
++   int fd=real(path,flags,mode);opened(fd,path,flags);return fd; \
+ }
+ A27_OPEN(open)
+ A27_OPEN(open64)
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts
+index fb3de6c..bae8bf3 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts
+@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
+ import { insist } from './model.ts';
+ import { MappingEvidence33,DescriptorEvidence35 } from './mappingEvidenceA33.node.ts';
+ import { CausalTransportEvidence39 } from './causalTransportA39.node.ts';
++import { RuntimeEvidence40 } from './runtimeEvidenceA40.node.ts';
+ export const APPROVED_RUNTIME28=Object.freeze({
+   node:'0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b',
+   support:'39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621',
+@@ -16,6 +17,7 @@ export function collectCurrentRuntime28(path:string){
+   const mappingEvidence=new MappingEvidence33();
+   const descriptorEvidence=new DescriptorEvidence35();
+   const causalTransport=new CausalTransportEvidence39();
++  const runtime40=new RuntimeEvidence40();
+   const nodeExecPending=new Set<number>(),nodeTgids=new Set<number>(),threadPairs=new Set<string>();
+   type Lineage={mm:number;table:number};
+   type Scope={caller:number;mm:number;table:number;members:Map<number,Event>;unrelated:Set<number>;unknown:boolean};
+@@ -56,6 +58,7 @@ export function collectCurrentRuntime28(path:string){
+         mappingEvidence.observe(e);
+         descriptorEvidence.observe(e);
+         causalTransport.observe(e);
++        runtime40.observe(e);
+         if(['initial-resource-lineage','exec-resource-lineage','mmspace-lineage','fd-table-split',
+           'task-exit','exec-leader-identity-retired','exec-tid-transition'].includes(e.event as string))retireSnapshots();
+         if(e.event==='initial-resource-lineage'||e.event==='exec-resource-lineage')
+@@ -158,6 +161,7 @@ export function collectCurrentRuntime28(path:string){
+     mappingLifetimes:mappingProof.mappingLifetimes,
+     descriptorLifetimes:descriptorProof,
+     controlledTransport:transportProof,
++    nativeSupplemental40:runtime40.finish(),
+     scopedPinCount,
+     approvedNodeTgids:[...nodeTgids],
+     actualNodeThreads:[...threadPairs].filter(pair=>nodeTgids.has(Number(pair.split(':')[0]))).length,
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeTraceA28.node.c b/artifacts/rahal/lib/rawEvidence/persistence/runtimeTraceA28.node.c
+index 98ca7c5..aa6fae1 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeTraceA28.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeTraceA28.node.c
+@@ -8,6 +8,7 @@
+ #include <sys/uio.h>
+ #include <linux/audit.h>
+ #include <linux/kcmp.h>
++#include <linux/sched.h>
+ #include <elf.h>
+ #include <stdarg.h>
+ #include "inspectionBrokerA27.node.h"
+@@ -21,6 +22,7 @@ typedef struct {
+   uint64_t fdtable,clone_flags,open_flags;unsigned clone_exact,fd_inflight,tgid_known,first_logged;
+   uint64_t mmspace,exec_generation,parent_epoch;unsigned lineage_known;
+   uint64_t stop_scope30,last_scope30;
++  struct clone_args clone40;unsigned clone_size40;
+ } Task;
+ typedef struct {
+   uint8_t op,pad[3];uint32_t arch;uint64_t ip,sp;
+@@ -39,6 +41,24 @@ static uint64_t mm_sequence30,scope_sequence30;
+ static Task *active_scopes30[TASKS];
+ static unsigned scope_depth30;
+ static unsigned char transport_wait39[TASKS];
++static void require(int,const char *);
++static int clean_root40;
++static int stream_read40[2]={-1,-1},stream_log40[2]={-1,-1};
++static uint64_t stream_bytes40[2];
++static void drain_streams40(void){
++  if(!clean_root40)return;
++  char bytes[4096];
++  for(unsigned k=0;k<2;k++)if(stream_read40[k]>=0){
++    for(unsigned n=0;n<16;n++){
++      ssize_t got=read(stream_read40[k],bytes,sizeof(bytes));
++      if(got<0&&(errno==EAGAIN||errno==EWOULDBLOCK))break;
++      if(got==0)break;
++      require(got>0&&stream_bytes40[k]+(uint64_t)got<=1048576,"A40_STREAM_BOUND");
++      require(write(stream_log40[k],bytes,(size_t)got)==got,"A40_STREAM_LOG");
++      stream_bytes40[k]+=(uint64_t)got;
++    }
++  }
++}
+ static int transport_ready39(Task *);
+ static void process(Task *);
+ static void service_unrelated30(Task *);
+@@ -59,6 +79,8 @@ static void emit(const char *format,...){
+ }
+ static int remote_bytes(Task *,uint64_t,void *,size_t);
+ #include "descriptorLineageA29.node.h"
++#include "runtimeBootstrapA40.node.h"
++#include "interpreterPinA40.node.h"
+ static Task *task(pid_t tid){
+   for(unsigned i=0;i<TASKS;i++)if(tasks[i].live&&tasks[i].tid==tid)return &tasks[i];
+   /* Isolated handlers retain Task pointers while draining other actors.
+@@ -130,6 +152,7 @@ static void exec_tid30(pid_t tid,int status){
+ }
+ static pid_t wait_event(int nonblock){
+   for(;;){
++    drain_streams40();
+     require(a27_now_ms()<deadline,"TRACE_DEADLINE");
+     int status;pid_t p=waitpid(-1,&status,__WALL|WNOHANG);
+     if(p>0){exec_tid30(p,status);capture(task(p),status);return p;}
+@@ -300,9 +323,12 @@ static void snapshot(Task *t,const char *kind,uint64_t id){
+   require(!close(from)&&!close(to),"SNAPSHOT_CLOSE");
+   }
+ }
++static unsigned elf_depth40;
+ static void elf(int fd,uint64_t id){
++  require(++elf_depth40<=2,"A40_INTERPRETER_RECURSION");
+   Elf64_Ehdr e;require(pread(fd,&e,sizeof(e),0)==sizeof(e)&&!memcmp(e.e_ident,ELFMAG,SELFMAG)&&
+-    e.e_ident[EI_CLASS]==ELFCLASS64&&e.e_machine==EM_X86_64&&e.e_phnum<=128&&e.e_phentsize==sizeof(Elf64_Phdr),"ELF_IDENTITY");
++    e.e_ident[EI_CLASS]==ELFCLASS64&&e.e_ident[EI_DATA]==ELFDATA2LSB&&e.e_machine==EM_X86_64&&
++    (e.e_type==ET_EXEC||e.e_type==ET_DYN)&&e.e_phnum<=128&&e.e_phentsize==sizeof(Elf64_Phdr),"ELF_IDENTITY");
+   emit("{\"event\":\"elf\",\"id\":%llu,\"class\":64,\"machine\":%u,\"type\":%u,\"entry\":%llu}\n",
+     (unsigned long long)id,e.e_machine,e.e_type,(unsigned long long)e.e_entry);
+   for(unsigned i=0;i<e.e_phnum;i++){
+@@ -315,7 +341,15 @@ static void elf(int fd,uint64_t id){
+         interp[ph.p_filesz-1]==0,"ELF_INTERP");
+       /* Path is supplemental. Kernel interpreter backing is NOT proved by it. */
+       for(unsigned j=0;j<ph.p_filesz-1;j++)require(interp[j]>=32&&interp[j]!='"'&&interp[j]!='\\',"ELF_INTERP_TEXT");
+-      emit("{\"event\":\"PT_INTERP\",\"id\":%llu,\"path\":\"%s\",\"backingBound\":false}\n",(unsigned long long)id,interp);
++      uint64_t interpId=sequence+1;int interpreter=interpreter_pin40(interp,id);char hash[65];
++      if(interpreter>=0){
++        require(!a27_digest(interpreter,hash),"A40_INTERPRETER_DIGEST");
++        emit("{\"event\":\"a40-interpreter-file-pin\",\"version\":1,\"id\":%llu,\"parent\":%llu,\"sha256\":\"%s\",\"filePinBound\":true,\"mappingBound\":false}\n",
++          (unsigned long long)interpId,(unsigned long long)id,hash);
++        elf(interpreter,interpId);require(!close(interpreter),"A40_INTERPRETER_CLOSE");
++      }
++      emit("{\"event\":\"PT_INTERP\",\"id\":%llu,\"path\":\"%s\",\"filePinBound\":%s,\"backingBound\":false,\"loadBias\":\"UNKNOWN\"}\n",
++        (unsigned long long)id,interp,interpreter>=0?"true":"false");
+     }
+     if(ph.p_type==PT_NOTE){
+       unsigned char notes[16384];require(ph.p_filesz<=sizeof(notes)&&pread(fd,notes,(size_t)ph.p_filesz,(off_t)ph.p_offset)==(ssize_t)ph.p_filesz,"ELF_NOTES");
+@@ -331,6 +365,7 @@ static void elf(int fd,uint64_t id){
+       }
+     }
+   }
++  elf_depth40--;
+ }
+ static void syscall_entry36(Task *t){
+   t->syscall_logged36=1;t->first_logged=1;t->entry_nr36=t->nr;
+@@ -345,6 +380,16 @@ static void syscall_entry36(Task *t){
+ static void syscall_exit36(Task *t,int64_t result){
+   if(!t->syscall_logged36)return; /* e.g. a child's initial clone return */
+   t->syscall_logged36=0;
++  if(t->entry_nr36==SYS_clone3&&result>0&&t->clone_size40){
++    int parentTid=0;
++    if(t->clone40.flags&CLONE_PARENT_SETTID)
++      require(remote_bytes(t,t->clone40.parent_tid,&parentTid,sizeof(parentTid))&&parentTid==result,
++        "A40_CLONE3_PARENT_TID_MISMATCH");
++    emit("{\"event\":\"a40-clone3-output\",\"version\":1,\"tid\":%ld,\"epoch\":%llu,\"operation\":%llu,\"child\":%lld,\"parentTid\":%d,\"parentTidRead\":%s,\"childTidPostState\":\"UNPROVED\",\"pidfdRoute\":\"REFUSED_BEFORE_CREATION\"}\n",
++      (long)t->tid,(unsigned long long)t->epoch,(unsigned long long)t->operation35,(long long)result,parentTid,
++      t->clone40.flags&CLONE_PARENT_SETTID?"true":"false");
++    t->clone_size40=0;
++  }
+   emit("{\"event\":\"syscall-exit\",\"tid\":%ld,\"epoch\":%llu,\"operation35\":%llu,\"fdtable\":%llu,\"mmspace\":%llu,\"nr\":%llu,\"kernelNr\":%llu,\"result\":%lld,\"fdLifecycleIdentity\":\"must repin; never inherited from fd number\"}\n",
+     (long)t->tid,(unsigned long long)t->epoch,(unsigned long long)t->operation35,
+     (unsigned long long)t->fdtable,(unsigned long long)t->mmspace,(unsigned long long)t->entry_nr36,
+@@ -543,12 +588,21 @@ static void isolated_fd_array29(Task *t){
+ static void isolated_clone29(Task *t){
+   freeze(t);t->clone_exact=1;t->clone_flags=0;
+   if(t->nr==SYS_clone3){
+-    struct clone_args args={0};require(t->args[1]>=64&&t->args[1]<=sizeof(args)&&
++    struct clone_args args={0};require((t->args[1]==64||t->args[1]==80||t->args[1]==88)&&t->args[1]<=sizeof(args)&&
+       remote_bytes(t,t->args[0],&args,(size_t)t->args[1]),"EXACT_CLONE3_ARGUMENT_BOUND");
++    const uint64_t allowed=CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|
++      CLONE_VFORK|CLONE_PARENT|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|
++      CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|CLONE_IO;
++    require(!(args.flags&~allowed)&&!args.set_tid&&!args.set_tid_size&&!args.cgroup&&
++      args.exit_signal<NSIG&&args.stack<=UINT64_MAX-args.stack_size,"A40_CLONE3_UNSUPPORTED_ABI");
++    t->clone40=args;t->clone_size40=(unsigned)t->args[1];
+     t->clone_flags=args.flags;
+-    emit("{\"event\":\"clone3-arguments\",\"tid\":%ld,\"bytes\":%llu,\"flags\":%llu,\"exitSignal\":%llu,\"stack\":%llu,\"stackSize\":%llu,\"kernelConsumptionIsolated\":true}\n",
+-      (long)t->tid,(unsigned long long)t->args[1],(unsigned long long)args.flags,(unsigned long long)args.exit_signal,
+-      (unsigned long long)args.stack,(unsigned long long)args.stack_size);
++    emit("{\"event\":\"clone3-arguments\",\"version\":2,\"tid\":%ld,\"epoch\":%llu,\"operation\":%llu,\"bytes\":%llu,\"flags\":%llu,\"pidfdPointer\":%llu,\"childTidPointer\":%llu,\"parentTidPointer\":%llu,\"exitSignal\":%llu,\"stack\":%llu,\"stackSize\":%llu,\"tls\":%llu,\"setTidPointer\":%llu,\"setTidSize\":%llu,\"cgroup\":%llu,\"kernelConsumptionIsolated\":true}\n",
++      (long)t->tid,(unsigned long long)t->epoch,(unsigned long long)t->operation35,
++      (unsigned long long)t->args[1],(unsigned long long)args.flags,(unsigned long long)args.pidfd,
++      (unsigned long long)args.child_tid,(unsigned long long)args.parent_tid,(unsigned long long)args.exit_signal,
++      (unsigned long long)args.stack,(unsigned long long)args.stack_size,(unsigned long long)args.tls,
++      (unsigned long long)args.set_tid,(unsigned long long)args.set_tid_size,(unsigned long long)args.cgroup);
+   }else if(t->nr==SYS_clone)t->clone_flags=t->args[0];
+   else if(t->nr==SYS_vfork)t->clone_flags=CLONE_VM|CLONE_VFORK;
+   resume(t,0);
+@@ -658,6 +712,11 @@ static void process(Task *t){
+ int main(int argc,char **argv){
+   /* output directory (private/new), finite owner cgroup, admitted ELF, SHA, args */
+   if(argc<6)return 81;
++  /* Explicit launcher ABI. Legacy broker fd:10/fd:80 assumptions are NOT
++   * silently rewritten; that route retains its historical UNKNOWN roots.
++   * Only clean: actors compatible with the five-slot ABI enter this path. */
++  clean_root40=!strncmp(argv[3],"clean:",6);
++  if(clean_root40)argv[3]+=6;
+   approved_node=argv[5];
+   require(a27_now_ms()>0,"MONOTONIC");deadline=a27_now_ms()+120000;
+   struct rlimit fds={1024,1024},as={536870912,536870912},stack={8388608,8388608};
+@@ -694,21 +753,66 @@ int main(int argc,char **argv){
+   at=0;for(;;){ssize_t n=pread(node,bytes,sizeof(bytes),at);require(n>=0,"NODE_READ");if(!n)break;require(write(sealed,bytes,(size_t)n)==n,"NODE_WRITE");at+=n;}
+   require(!close(node)&&!fcntl(sealed,F_ADD_SEALS,15)&&!a27_digest(sealed,sha)&&
+     !strcmp(sha,"0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b"),"NODE_IMMUTABLE");
+-  require(dup2(sealed,80)==80&&!fcntl(80,F_SETFD,0),"NODE_INHERITED_FD");close(sealed);
++  if(!clean_root40)require(dup2(sealed,80)==80&&!fcntl(80,F_SETFD,0),"NODE_INHERITED_FD");
++  close(sealed);
+   sigset_t previous_mask30;sigemptyset(&child_events30);sigaddset(&child_events30,SIGCHLD);
+   require(!sigprocmask(SIG_BLOCK,&child_events30,&previous_mask30),"CHILD_EVENT_MASK");
+-  int gate[2];require(!pipe2(gate,O_CLOEXEC),"INITIAL_GATE");rootpid=fork();require(rootpid>=0,"OWNER_FORK");
++  int gate[2],control40[2]={-1,-1},writers40[2]={-1,-1},null40=-1;
++  R40SourceFd sources40[5];memset(sources40,0,sizeof(sources40));
++  if(clean_root40){
++    require(!socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,control40),"A40_CONTROL_PAIR");
++    int yes=1;require(!setsockopt(control40[0],SOL_SOCKET,SO_PASSCRED,&yes,sizeof(yes)),"A40_RECEIPT_CREDENTIALS");
++    null40=open("/dev/null",O_RDONLY|O_CLOEXEC|O_NOFOLLOW);struct stat ns;
++    require(null40>=0&&!fstat(null40,&ns)&&S_ISCHR(ns.st_mode)&&major(ns.st_rdev)==1&&minor(ns.st_rdev)==3,"A40_STDIN");
++    for(unsigned k=0;k<2;k++){
++      int p[2];require(!pipe2(p,O_CLOEXEC),"A40_STREAM_PIPE");
++      stream_read40[k]=p[0];writers40[k]=p[1];
++      require(fcntl(p[0],F_SETFL,O_NONBLOCK)==0,"A40_STREAM_NONBLOCK");
++      stream_log40[k]=openat(logdir,k?"stderr.a40":"stdout.a40",O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
++      require(stream_log40[k]>=0,"A40_STREAM_FILE");
++    }
++    int supplied[5]={null40,writers40[0],writers40[1],image,control40[1]};
++    for(unsigned k=0;k<5;k++){
++      require(fd_sequence29<UINT64_MAX&&description_sequence29<UINT64_MAX,"A40_GENERATION_OVERFLOW");
++      require(r40_source_pin(&sources40[k],supplied[k],++fd_sequence29,++description_sequence29),"A40_SOURCE_PIN");
++    }
++    require(fcntl(image,F_GET_SEALS)==15,"A40_IMAGE_NOT_IMMUTABLE");
++    gate[0]=control40[1];gate[1]=control40[0];
++  }else require(!pipe2(gate,O_CLOEXEC),"INITIAL_GATE");
++  rootpid=fork();require(rootpid>=0,"OWNER_FORK");
+   if(!rootpid){
+     require(!sigprocmask(SIG_SETMASK,&previous_mask30,NULL),"TRACE_CHILD_SIGNAL_MASK");
+-    close(gate[1]);char go;require(read(gate[0],&go,1)==1&&go=='G',"OWNER_GATE");
+-    close(gate[0]);char path[4096];snprintf(path,sizeof(path),"%s/cgroup.procs",argv[2]);
++    if(!clean_root40){
++      close(gate[1]);char go;require(read(gate[0],&go,1)==1&&go=='G',"OWNER_GATE");close(gate[0]);
++    }
++    char path[4096];snprintf(path,sizeof(path),"%s/cgroup.procs",argv[2]);
+     int g=open(path,O_WRONLY|O_CLOEXEC|O_NOFOLLOW);require(g>=0&&write(g,"0",1)==1,"OWNER_MEMBERSHIP");close(g);
++    if(clean_root40){
++      if(!r40_child_table(sources40))_exit(125);
++      argv[5]=argv[3];syscall(SYS_execveat,3,"",&argv[5],environ,AT_EMPTY_PATH);_exit(126);
++    }
+     close(output);close(logdir);
+     /* Native child has an independent FD table; all later CLONE_FILES holders
+      * descend from it and are covered by ptrace's kernel clone/fork events. */
+     argv[5]=argv[3];syscall(SYS_execveat,image,"",&argv[5],environ,AT_EMPTY_PATH);_exit(92);
+   }
+   Table29 *initial29=new_table29();
++  if(clean_root40){
++    R40Bootstrap receipt;
++    require(r40_parent_receipt(control40[0],rootpid,sources40,&receipt),"A40_BOOTSTRAP_RECEIPT");
++    /* The child is now blocked on the one-byte native go message at FD 4.
++     * All original FDs >=5 were closed BEFORE the receipt. Pin metadata is
++     * captured in the independent parent, not trusted from child claims. */
++    for(unsigned k=0;k<5;k++){
++      R40SourceFd *s=&sources40[k];
++      install29(initial29,(int)k,s->description,s->generation,k==3);
++      emit("{\"event\":\"a40-bootstrap-fd\",\"version\":1,\"tid\":%ld,\"slot\":%u,\"originalFd\":%d,\"sourceGeneration\":%llu,\"generation\":%llu,\"description\":%llu,\"dev\":\"%llu\",\"inode\":\"%llu\",\"mount\":\"%llu\",\"mode\":%llu,\"access\":%d,\"sourceFdFlags\":%d,\"origin\":\"supervisor-created-or-sealed\",\"aliasClass\":\"distinct-causal-creation\",\"childCredentialsVerified\":true}\n",
++        (long)rootpid,k,s->fd,(unsigned long long)s->generation,(unsigned long long)initial29->fd[k].generation,
++        (unsigned long long)s->description,(unsigned long long)s->st.st_dev,(unsigned long long)s->st.st_ino,
++        (unsigned long long)s->mount,(unsigned long long)s->st.st_mode,s->statusflags&O_ACCMODE,s->fdflags);
++    }
++    require(!close(null40)&&!close(writers40[0])&&!close(writers40[1])&&!close(control40[1]),"A40_PARENT_HANDOFF_CLOSE");
++  }else{
+   initial29->uncertain=1; /* inherited pre-trace OFD equivalence is not guessed */
+   /* Native supervisor's inherited upper bound, not a fabricated child FD
+    * snapshot: child may already have closed a gate end before its first stop.
+@@ -723,6 +827,7 @@ int main(int argc,char **argv){
+       (long)rootpid,k,(unsigned long long)initial29->fd[k].generation,(unsigned long long)st.st_dev,(unsigned long long)st.st_ino);
+   }
+   close(gate[0]);
++  }
+   Task *initial30=task(rootpid);initial30->fdtable=initial29->id;
+   initial30->mmspace=++mm_sequence30;initial30->lineage_known=1;
+   emit("{\"event\":\"initial-resource-lineage\",\"tid\":%ld,\"mmspace\":%llu,\"fdtable\":%llu}\n",
+@@ -732,7 +837,7 @@ int main(int argc,char **argv){
+     PTRACE_O_TRACEEXEC|PTRACE_O_TRACEEXIT|PTRACE_O_EXITKILL;
+   require(!ptrace(PTRACE_SEIZE,rootpid,0,(void*)options),"SEIZE_BEFORE_EXEC_REQUIRED");
+   require(!ptrace(PTRACE_INTERRUPT,rootpid,0,0),"INITIAL_INTERRUPT");wait_event(0);
+-  require(tasks[0].stopped&&write(gate[1],"G",1)==1,"INITIAL_STOP");close(gate[1]);
++  require(tasks[0].stopped&&(clean_root40?send(gate[1],"G",1,MSG_NOSIGNAL):write(gate[1],"G",1))==1,"INITIAL_STOP");close(gate[1]);
+   while(live){
+     int work=0;
+     for(unsigned i=0;i<TASKS;i++)if(tasks[i].live&&tasks[i].stopped&&tasks[i].pending&&
+@@ -740,6 +845,10 @@ int main(int argc,char **argv){
+     for(unsigned i=0;i<TASKS;i++)if(tasks[i].live&&tasks[i].fdtable&&tasks[i].mmspace&&tasks[i].lineage_known&&tasks[i].stopped&&!tasks[i].pending){int sig=tasks[i].signal;tasks[i].signal=0;resume(&tasks[i],sig);}
+     if(live&&!work)wait_event(0);
+   }
+-  emit("{\"event\":\"trace-ended\",\"runtimeClosureComplete\":false,\"allTrackedActorsReaped\":true,\"rootExit\":%d}\n",rootstatus);
++  drain_streams40();
++  for(unsigned k=0;k<2;k++)if(stream_read40[k]>=0){
++    require(!fsync(stream_log40[k])&&!close(stream_log40[k])&&!close(stream_read40[k]),"A40_STREAM_CLOSE");
++  }
++  emit("{\"event\":\"trace-ended\",\"runtimeClosureComplete\":false,\"allTrackedActorsReaped\":true,\"rootExit\":%d,\"cleanBootstrap40\":%s}\n",rootstatus,clean_root40?"true":"false");
+   close(image);close(logdir);fclose(logfile);return rootstatus;
+ }
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeTransportA39.node.h b/artifacts/rahal/lib/rawEvidence/persistence/runtimeTransportA39.node.h
+index 1aa667a..416ca8a 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeTransportA39.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeTransportA39.node.h
+@@ -11,18 +11,44 @@
+ #define TRANSFERS39 256
+ #define RIGHTS39 3
+ typedef struct {uint64_t left,right,leftBusy,rightBusy;unsigned live;} Pair39;
++typedef struct {
++  int held;uint64_t dev,ino,mount,mode;unsigned mountValid,proven;
++} KernelRight40;
+ typedef struct {
+   uint64_t serial,peer,senderEpoch,operation;
+   unsigned count,live;char digest[65];
+   uint64_t descriptions[RIGHTS39],generations[RIGHTS39];
++  KernelRight40 pins[RIGHTS39];
+ } Transfer39;
+ typedef struct {
+   struct msghdr header;unsigned count;
+   int fds[RIGHTS39];char digest[65];
++  KernelRight40 pins[RIGHTS39];
+ } Message39;
+ static Pair39 pairs39[PAIRS39];
+ static Transfer39 transfers39[TRANSFERS39];
+ static uint64_t transfer_sequence39;
++static KernelRight40 right_pin40(Task *t,int fd){
++  /* Called only inside the actual sender/receiver scoped all-sharer stop.
++   * Unlike regular-file ELF pins, this also accepts sockets/pipes/eventfds.
++   * Metadata equality alone is NOT asserted to be OFD equality. */
++  leader(t);
++  if(t->tid!=t->tgid){
++    Task *owner=NULL;
++    for(unsigned i=0;i<TASKS;i++)if(tasks[i].live&&tasks[i].tid==t->tgid)owner=&tasks[i];
++    require(owner&&owner->stopped&&owner->lineage_known&&t->lineage_known&&
++      owner->fdtable==t->fdtable,"A40_RIGHT_THREAD_TABLE_UNPROVED");
++  }
++  int pidfd=(int)syscall(SYS_pidfd_open,t->tgid,0);require(pidfd>=0,"A40_RIGHT_PIDFD");
++  int held=(int)syscall(SYS_pidfd_getfd,pidfd,fd,0),closed=close(pidfd);
++  require(held>=0&&!closed,"A40_RIGHT_KERNEL_PIN");
++  struct stat st;struct statx x={0};
++  require(!fstat(held,&st)&&!syscall(SYS_statx,held,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,
++    STATX_BASIC_STATS|STATX_MNT_ID,&x)&&(x.stx_mask&STATX_BASIC_STATS)==STATX_BASIC_STATS&&x.stx_ino==st.st_ino&&
++    makedev(x.stx_dev_major,x.stx_dev_minor)==st.st_dev,"A40_RIGHT_PIN_IDENTITY");
++  return (KernelRight40){.held=held,.dev=st.st_dev,.ino=st.st_ino,.mount=x.stx_mnt_id,
++    .mode=st.st_mode,.mountValid=(x.stx_mask&STATX_MNT_ID)!=0,.proven=1};
++}
+ static Slot29 *slot39(Task *t,int fd){
+   require(fd>=0&&fd<FDS29,"A39_FD_NUMBER_BOUND");
+   Slot29 *s=&table29(t->fdtable)->fd[fd];
+@@ -95,6 +121,7 @@ static void transport_commit39(Task *t,const Message39 *sent,int64_t result){
+       p->count=sent->count;p->live=1;memcpy(p->digest,sent->digest,sizeof(p->digest));
+       for(unsigned k=0;k<p->count;k++){
+         Slot29 *s=slot39(t,sent->fds[k]);p->descriptions[k]=s->description;p->generations[k]=s->generation;
++        p->pins[k]=sent->pins[k];
+       }
+       emit("{\"event\":\"a39-transfer-send\",\"serial\":%llu,\"tid\":%ld,\"epoch\":%llu,\"operation\":%llu,\"peer\":%llu,\"rights\":%u,\"payloadSHA256\":\"%s\"}\n",
+         (unsigned long long)p->serial,(long)t->tid,(unsigned long long)t->epoch,
+@@ -112,6 +139,18 @@ static void transport_commit39(Task *t,const Message39 *sent,int64_t result){
+       (!first||transfers39[i].serial<first->serial))first=&transfers39[i];
+     require(first&&first->count==got.count&&!strcmp(first->digest,got.digest),"A39_TRANSFER_PAIR_UNPROVEN");
+     for(unsigned i=0;i<got.count;i++){
++      if(first->pins[i].proven){
++        KernelRight40 received=right_pin40(t,got.fds[i]),*donor=&first->pins[i];
++        require(received.dev==donor->dev&&received.ino==donor->ino&&received.mode==donor->mode&&
++          received.mountValid==donor->mountValid&&(!donor->mountValid||received.mount==donor->mount),
++          "A40_RIGHT_RECEIVER_OBJECT_MISMATCH");
++        emit("{\"event\":\"a40-transfer-kernel-pin\",\"version\":1,\"serial\":%llu,\"index\":%u,\"receiverTid\":%ld,\"receiverFd\":%d,\"donorGeneration\":%llu,\"dev\":\"%llu\",\"inode\":\"%llu\",\"mount\":\"%llu\",\"mountValid\":%s,\"senderAndReceiverPidfdPinned\":true,\"sameOFDByKcmp\":false}\n",
++          (unsigned long long)first->serial,i,(long)t->tid,got.fds[i],(unsigned long long)first->generations[i],
++          (unsigned long long)received.dev,(unsigned long long)received.ino,(unsigned long long)received.mount,
++          received.mountValid?"true":"false");
++        int a=close(received.held),b=close(donor->held);
++        require(!a&&!b,"A40_RIGHT_PIN_CLOSE_UNCERTAIN");donor->proven=0;donor->held=-1;
++      }
+       unsigned clo=(t->args[2]&MSG_CMSG_CLOEXEC)!=0;
+       install29(table29(t->fdtable),got.fds[i],first->descriptions[i],first->generations[i],clo);
+     }
+@@ -144,7 +183,9 @@ static void isolated_transport39(Task *t){
+   Message39 sent={0};
+   if(t->nr==SYS_sendmsg){
+     message39(t,t->args[1],&sent,0,0);
+-    for(unsigned k=0;k<sent.count;k++)(void)slot39(t,sent.fds[k]);
++    for(unsigned k=0;k<sent.count;k++){
++      (void)slot39(t,sent.fds[k]);sent.pins[k]=right_pin40(t,sent.fds[k]);
++    }
+     /* Kernel cannot consume a partial mutable send buffer while a sharer runs.
+      * The enclosing freeze remains active until syscall completion. */
+   }
+@@ -156,6 +197,8 @@ static void isolated_transport39(Task *t){
+     require(WSTOPSIG(t->status)==(SIGTRAP|0x80),"A39_TRANSPORT_INTERRUPTED_OR_LOST");
+     Info i=info(t);require(t->live&&i.op==2,"A39_TRANSPORT_EXIT_PAIR");
+     transport_commit39(t,&sent,i.u.exit.result);
++    if(t->nr==SYS_sendmsg&&i.u.exit.result<0)for(unsigned k=0;k<sent.count;k++)
++      if(sent.pins[k].proven)require(!close(sent.pins[k].held),"A40_FAILED_SEND_PIN_CLOSE");
+     syscall_exit36(t,i.u.exit.result);fd_exit29(t,i.u.exit.result);
+     require(*busy==t->epoch,"A39_SOCKET_LOCK_LOST");*busy=0;
+     t->pending=0;t->entered=0;return;
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/cowObserverA40.node.h
+@@ -0,0 +1,90 @@
++/* Original self-mm observer using public Linux UAPI. Not an authorization
++ * mechanism: independent FD/VMA authority must bind ranges and exported FDs.
++ * No PFNs, ptrace injection, privilege changes or anonymous-fork-COW claim. */
++#ifndef RAHAL_COW_OBSERVER40
++#define RAHAL_COW_OBSERVER40
++#include <linux/userfaultfd.h>
++#include <linux/fs.h>
++#include <sys/ioctl.h>
++#define R40_PAGE_REGIONS 256
++typedef struct {
++  int uffd,pagemap;pid_t actor;uint64_t epoch,page,start,end,mapping,interval;
++  struct page_region before[R40_PAGE_REGIONS],after[R40_PAGE_REGIONS];
++  unsigned beforeCount,afterCount,armed,quarantined;
++} R40Cow;
++static inline int r40_cow_open(R40Cow *o,uint64_t epoch){
++  memset(o,0,sizeof(*o));o->uffd=o->pagemap=-1;
++  long page=sysconf(_SC_PAGESIZE);if(!epoch||page<=0)return 0;
++  o->actor=getpid();o->epoch=epoch;o->page=(uint64_t)page;
++  o->uffd=(int)syscall(SYS_userfaultfd,O_CLOEXEC|O_NONBLOCK|UFFD_USER_MODE_ONLY);
++  if(o->uffd<0)return 0;
++  uint64_t required=UFFD_FEATURE_PAGEFAULT_FLAG_WP|UFFD_FEATURE_WP_UNPOPULATED|UFFD_FEATURE_WP_ASYNC;
++  struct uffdio_api api={.api=UFFD_API,.features=required};
++  if(ioctl(o->uffd,UFFDIO_API,&api)||api.api!=UFFD_API||(api.features&required)!=required)goto refused;
++  o->pagemap=open("/proc/self/pagemap",O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
++  if(o->pagemap<0)goto refused;
++  return 1;
++refused:
++  o->quarantined=1; /* descriptors retained for native cleanup; no blind retry */
++  return 0;
++}
++static inline int r40_cow_scan(R40Cow *o,int after){
++  /* One baseline/one interval per registration. Reusing an old file baseline
++   * would incorrectly count an already-anonymous page as a new COW event. */
++  if(o->quarantined||o->actor!=getpid()||!o->armed||(after&&o->interval))return 0;
++  struct page_region *regions=after?o->after:o->before;
++  memset(regions,0,R40_PAGE_REGIONS*sizeof(*regions));
++  struct pm_scan_arg scan={.size=sizeof(scan),.start=o->start,.end=o->end,
++    .vec=(uint64_t)(uintptr_t)regions,.vec_len=R40_PAGE_REGIONS,
++    .return_mask=PAGE_IS_WRITTEN|PAGE_IS_FILE|PAGE_IS_PRESENT|PAGE_IS_SWAPPED|PAGE_IS_WPALLOWED};
++  if(after){scan.flags=PM_SCAN_WP_MATCHING|PM_SCAN_CHECK_WPASYNC;scan.category_mask=PAGE_IS_WRITTEN;}
++  long count=ioctl(o->pagemap,PAGEMAP_SCAN,&scan);
++  if(count<0||count>R40_PAGE_REGIONS||scan.walk_end!=o->end)goto refused;
++  uint64_t previous=o->start;
++  for(long i=0;i<count;i++){
++    struct page_region *r=&regions[i];
++    if(r->start<previous||(!after&&r->start!=previous)||r->start<o->start||r->end>o->end||r->start>=r->end||
++      r->start%o->page||r->end%o->page||
++      (after&&!(r->categories&PAGE_IS_WRITTEN)))goto refused;
++    previous=r->end;
++  }
++  if(!after&&previous!=o->end)goto refused;
++  if(after){o->afterCount=(unsigned)count;o->interval++;}
++  else o->beforeCount=(unsigned)count;
++  return 1;
++refused:
++  o->quarantined=1;return 0;
++}
++static inline int r40_cow_arm(R40Cow *o,uint64_t mapping,uint64_t start,uint64_t length){
++  if(o->actor!=getpid()||o->quarantined||o->armed||!mapping||!length||
++    start%o->page||length%o->page||start>UINT64_MAX-length)return 0;
++  struct uffdio_register reg={.range={.start=start,.len=length},.mode=UFFDIO_REGISTER_MODE_WP};
++  if(ioctl(o->uffd,UFFDIO_REGISTER,&reg)||!(reg.ioctls&(UINT64_C(1)<<_UFFDIO_WRITEPROTECT)))goto refused;
++  struct uffdio_writeprotect wp={.range=reg.range,.mode=UFFDIO_WRITEPROTECT_MODE_WP};
++  if(ioctl(o->uffd,UFFDIO_WRITEPROTECT,&wp))goto refused;
++  o->start=start;o->end=start+length;o->mapping=mapping;o->armed=1;
++  return r40_cow_scan(o,0);
++refused:
++  o->quarantined=1;return 0;
++}
++/* Count only exact file -> non-file transitions on pages that this observer
++ * actually armed, saw file-backed beforehand and saw WRITTEN afterwards.
++ * Caller must separately bind mapping/interval against the native VMA graph.
++ * An anonymous fork-COW transition is deliberately not classified here. */
++static inline int r40_cow_file_pages(const R40Cow *o,uint64_t *pages){
++  if(!pages||!o->interval||o->quarantined||o->actor!=getpid())return 0;
++  uint64_t n=0;
++  for(unsigned a=0;a<o->afterCount;a++){
++    const struct page_region *post=&o->after[a];
++    if(!(post->categories&PAGE_IS_WRITTEN)||(post->categories&PAGE_IS_FILE)||
++      !(post->categories&(PAGE_IS_PRESENT|PAGE_IS_SWAPPED)))continue;
++    for(unsigned b=0;b<o->beforeCount;b++){
++      const struct page_region *pre=&o->before[b];
++      if(!(pre->categories&PAGE_IS_FILE))continue;
++      uint64_t lo=pre->start>post->start?pre->start:post->start;
++      uint64_t hi=pre->end<post->end?pre->end:post->end;
++      if(lo<hi){uint64_t count=(hi-lo)/o->page;if(n>UINT64_MAX-count)return 0;n+=count;}
++    }
++  }*pages=n;return 1;
++}
++#endif
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/interpreterPinA40.node.h
+@@ -0,0 +1,53 @@
++/* Original bounded directory-relative interpreter resolver. Every traversed
++ * object, including every symlink inode, is pinned before reading its target.
++ * The result binds FILE bytes only, not the kernel's eventual VMA backing. */
++#ifndef RAHAL_INTERPRETER_PIN40
++#define RAHAL_INTERPRETER_PIN40
++static int interpreter_pin40(const char *path,uint64_t parent){
++  if(path[0]!='/'||strlen(path)>=4096)return -1;
++  char pending[4096];snprintf(pending,sizeof(pending),"%s",path+1);
++  int dir=open("/",O_PATH|O_DIRECTORY|O_CLOEXEC);if(dir<0)return -1;
++  unsigned links=0;
++  for(unsigned step=0;step<128;step++){
++    char *slash=strchr(pending,'/');if(slash)*slash=0;
++    if(!pending[0])goto refused;
++    int node=openat(dir,pending,O_PATH|O_NOFOLLOW|O_CLOEXEC);
++    struct stat st;struct statx sx={0};
++    if(node<0)goto refused;
++    if(fstat(node,&st)||syscall(SYS_statx,node,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,
++      STATX_BASIC_STATS|STATX_MNT_ID,&sx)||!(sx.stx_mask&STATX_MNT_ID)){close(node);goto refused;}
++    emit("{\"event\":\"a40-interpreter-path-pin\",\"version\":1,\"parent\":%llu,\"step\":%u,\"dev\":\"%llu\",\"inode\":\"%llu\",\"mount\":\"%llu\",\"mode\":%llu,\"symlink\":%s}\n",
++      (unsigned long long)parent,step,(unsigned long long)st.st_dev,(unsigned long long)st.st_ino,
++      (unsigned long long)sx.stx_mnt_id,(unsigned long long)st.st_mode,S_ISLNK(st.st_mode)?"true":"false");
++    if(S_ISLNK(st.st_mode)){
++      char target[4096],next[4096];
++      ssize_t n=readlinkat(node,"",target,sizeof(target)-1);int closed=close(node);
++      if(n<=0||n>=(ssize_t)sizeof(target)-1||closed||++links>32)goto refused;
++      target[n]=0;
++      if(snprintf(next,sizeof(next),"%s%s%s",target,slash?"/":"",slash?slash+1:"")>=(int)sizeof(next))goto refused;
++      const char *from=next;
++      if(*from=='/'){
++        int base=open("/",O_PATH|O_DIRECTORY|O_CLOEXEC);
++        if(base<0||close(dir)){if(base>=0)close(base);return -1;}dir=base;from++;
++      }
++      memmove(pending,from,strlen(from)+1);continue;
++    }
++    if(slash){
++      if(!S_ISDIR(st.st_mode)){close(node);goto refused;}
++      if(close(dir)){close(node);return -1;}dir=node;
++      memmove(pending,slash+1,strlen(slash+1)+1);continue;
++    }
++    if(!S_ISREG(st.st_mode)){close(node);goto refused;}
++    int file=openat(dir,pending,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
++    struct stat actual;struct statx ax={0};
++    int exact=file>=0&&!fstat(file,&actual)&&actual.st_dev==st.st_dev&&actual.st_ino==st.st_ino&&
++      !syscall(SYS_statx,file,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&ax)&&
++      (ax.stx_mask&STATX_MNT_ID)&&ax.stx_mnt_id==sx.stx_mnt_id;
++    int a=close(node),b=close(dir);
++    if(!exact||a||b){if(file>=0)close(file);return -1;}
++    return file;
++  }
++refused:
++  (void)close(dir);return -1;
++}
++#endif
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/localStorageA40.node.h
+@@ -0,0 +1,115 @@
++/* Ten-category guest namespace/extent mechanism. One R39 byte issuer.
++ * Not a SQLite VFS and not proof of the outer provider or metadata allocator.
++ * Only native source-site plans can reach this header; no exported JS handle. */
++#ifndef RAHAL_LOCAL_STORAGE40
++#define RAHAL_LOCAL_STORAGE40
++#include "scratchReservationA39.node.h"
++#include "resourceEnvelopeA40.node.h"
++#include <sys/vfs.h>
++#define R40_LOCAL_SLOTS 64
++enum {R40_LOCAL_UNKNOWN,R40_LOCAL_PARTIAL,R40_LOCAL_RESERVED,R40_LOCAL_RELEASED};
++enum {R40_REFS_UNKNOWN,R40_REFS_OPEN,R40_REFS_NONE};
++typedef struct {
++  uint64_t sourceToken,maximumBytes,maximumObjects;
++  unsigned category,evidence; /* R40_ALL, including callsite hash/destructor */
++  const char *sourceHash;
++} R40FilePlan;
++typedef struct {
++  uint64_t reservation,sourceToken,generation,epoch,dev,ino,mount,maximum,rounded;
++  int fd;unsigned category,state;char name[80];
++} R40LocalObject;
++typedef struct {
++  R39Ledger *issuer;int root;uint64_t dev,ino,mount,sequence;int64_t filesystemType;
++  R40FilePlan plans[R39_CATEGORIES];R40LocalObject objects[R40_LOCAL_SLOTS];
++  unsigned initialized,metadataReserved;
++} R40Local;
++typedef int (*R40ReferenceAuthority)(const R40LocalObject *object);
++static inline int r40_local_init(R40Local *l,R39Ledger *issuer,int dir,const R40FilePlan plans[10]){
++  memset(l,0,sizeof(*l));l->root=-1;
++  struct stat st;struct statx x={0};struct statfs fs;
++  if(!r39_owner(issuer)||fstat(dir,&st)||!S_ISDIR(st.st_mode)||st.st_uid!=geteuid()||
++    (st.st_mode&0777)!=0700||fstatfs(dir,&fs)||
++    syscall(SYS_statx,dir,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)||
++    !(x.stx_mask&STATX_MNT_ID))return R39_BAD_STATE;
++  for(unsigned i=0;i<10;i++){
++    if(plans[i].category!=i)return R39_BAD_STATE;
++    /* UNKNOWN plans are retained and will refuse their category before create. */
++    l->plans[i]=plans[i];
++  }
++  int held=fcntl(dir,F_DUPFD_CLOEXEC,3);if(held<0)return R39_BAD_STATE;
++  l->issuer=issuer;l->root=held;l->dev=st.st_dev;l->ino=st.st_ino;l->mount=x.stx_mnt_id;
++  l->filesystemType=fs.f_type;l->initialized=1;return R39_OK;
++}
++static inline int r40_local_identity(R40Local *l,R40LocalObject *o){
++  struct stat st;struct statx x={0},dir={0};
++  return !fstat(o->fd,&st)&&S_ISREG(st.st_mode)&&st.st_uid==geteuid()&&st.st_nlink==1&&
++    st.st_dev==o->dev&&st.st_ino==o->ino&&st.st_size>=0&&(uint64_t)st.st_size<=o->maximum&&
++    !syscall(SYS_statx,o->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)&&
++    (x.stx_mask&STATX_MNT_ID)&&x.stx_mnt_id==o->mount&&
++    !syscall(SYS_statx,l->root,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_BASIC_STATS|STATX_MNT_ID,&dir)&&
++    (dir.stx_mask&STATX_MNT_ID)&&dir.stx_mnt_id==l->mount&&dir.stx_ino==l->ino&&
++    makedev(dir.stx_dev_major,dir.stx_dev_minor)==l->dev;
++}
++/* Fixed-size native slots bound inodes/entries actually created here. Plans
++ * alone do not physically reserve future namespace or metadata allocator
++ * capacity. Both metadataReserved and full local status remain PARTIAL. */
++static inline int r40_local_create(R40Local *l,unsigned category,uint64_t sourceToken,
++  uint64_t epoch,R40LocalObject **result){
++  if(!l->initialized||!r39_owner(l->issuer)||category>=10||!epoch||!result)return R39_BAD_STATE;
++  const R40FilePlan *plan=&l->plans[category];
++  if(!sourceToken||sourceToken!=plan->sourceToken||plan->evidence!=R40_ALL||
++    !r40_hash(plan->sourceHash)||!plan->maximumObjects||!plan->maximumBytes)return R39_CAPACITY_UNKNOWN;
++  unsigned slot=R40_LOCAL_SLOTS;uint64_t count=0;
++  for(unsigned i=0;i<R40_LOCAL_SLOTS;i++){
++    R40LocalObject *o=&l->objects[i];
++    if(o->state==R39_HELD||o->state==R39_QUARANTINED){if(o->category==category)count++;}
++    else if(slot==R40_LOCAL_SLOTS)slot=i;
++  }
++  if(slot==R40_LOCAL_SLOTS||count>=plan->maximumObjects||l->sequence==UINT64_MAX)return R39_EXHAUSTED;
++  struct statvfs fs;uint64_t rounded;
++  if(fstatvfs(l->root,&fs)||(fs.f_flag&ST_RDONLY)||
++    !r39_round(plan->maximumBytes,fs.f_frsize,&rounded)||rounded>INT64_MAX)return R39_BAD_STATE;
++  uint64_t request[R39_DOMAINS][R39_CATEGORIES]={{0}},id=0,object=++l->sequence;
++  request[R39_STORAGE][category]=rounded;
++  int rc=r39_reserve(l->issuer,object,epoch,request,&id);if(rc)return rc;
++  R40LocalObject *o=&l->objects[slot];memset(o,0,sizeof(*o));
++  *o=(R40LocalObject){.reservation=id,.sourceToken=sourceToken,.generation=object,.epoch=epoch,
++    .maximum=plan->maximumBytes,.rounded=rounded,.fd=-1,.category=category,.state=R39_HELD};
++  snprintf(o->name,sizeof(o->name),".a40-%u-%llu-%llu",category,
++    (unsigned long long)epoch,(unsigned long long)object);
++  o->fd=openat(l->root,o->name,O_RDWR|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
++  struct stat st;struct statx x={0};
++  if(o->fd<0||fstat(o->fd,&st)||!S_ISREG(st.st_mode)||st.st_size||st.st_nlink!=1||
++    st.st_uid!=geteuid()||st.st_dev!=l->dev||
++    syscall(SYS_statx,o->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)||
++    !(x.stx_mask&STATX_MNT_ID)||x.stx_mnt_id!=l->mount)goto uncertain;
++  o->dev=st.st_dev;o->ino=st.st_ino;o->mount=x.stx_mnt_id;
++  if(fallocate(o->fd,FALLOC_FL_KEEP_SIZE,0,(off_t)rounded)||!r40_local_identity(l,o)||
++    fstat(o->fd,&st)||st.st_blocks<0||(uint64_t)st.st_blocks<rounded/512+(rounded%512!=0)||
++    fsync(o->fd)||fsync(l->root))goto uncertain;
++  *result=o;return R39_OK;
++uncertain:
++  o->state=R39_QUARANTINED;(void)r39_quarantine(l->issuer,id);return R39_BAD_STATE;
++}
++/* This private native API cannot be driven by a JavaScript Boolean. A missing
++ * graph authority is UNKNOWN. Neither process death nor path absence can
++ * replace independent FD/VMA reference proof. No retry after uncertain close. */
++static inline int r40_local_release(R40Local *l,R40LocalObject *o,R40ReferenceAuthority authority){
++  if(!l->initialized||!r39_owner(l->issuer)||o->state!=R39_HELD)return R39_BAD_STATE;
++  int refs=authority?authority(o):R40_REFS_UNKNOWN;
++  if(refs==R40_REFS_OPEN)return R39_BAD_STATE;
++  if(refs!=R40_REFS_NONE||!r40_local_identity(l,o))goto uncertain;
++  struct stat named,st;
++  if(fstatat(l->root,o->name,&named,AT_SYMLINK_NOFOLLOW)||named.st_dev!=o->dev||named.st_ino!=o->ino||
++    fallocate(o->fd,FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE,0,(off_t)o->rounded)||
++    fsync(o->fd)||fstat(o->fd,&st)||st.st_blocks!=0||
++    unlinkat(l->root,o->name,0)||fsync(l->root))goto uncertain;
++  int held=o->fd;o->fd=-1;
++  if(close(held))goto uncertain;
++  /* R39 charge is intentionally retained until provider and namespace-journal
++   * release are also proved. Local destruction is NOT aggregate release. */
++  o->state=R39_DESTROYED;return R39_OK;
++uncertain:
++  o->state=R39_QUARANTINED;(void)r39_quarantine(l->issuer,o->reservation);return R39_BAD_STATE;
++}
++#endif
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/moduleBoundaryA40.node.mjs
+@@ -0,0 +1,76 @@
++/* Public synchronous Node v26 API. Source-byte binding component, not a claim
++ * of adversarial loader-hook tamper resistance or all-worker admission.
++ * The caller must be the trusted preload; no automatic application activation. */
++import {registerHooks,builtinModules} from 'node:module';
++import {createHash} from 'node:crypto';
++import {fileURLToPath,pathToFileURL} from 'node:url';
++import {isAbsolute,relative,resolve} from 'node:path';
++import {isMainThread,threadId} from 'node:worker_threads';
++
++const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
++const formats=new Set(['module','module-typescript','commonjs','commonjs-typescript','json']);
++const dangerous=new Set(['module','vm','worker_threads','child_process','inspector','inspector/promises']);
++export function installModuleBoundary40({root,rootFd,entries,builtins,native,emit,preloadURL}){
++  if(process.version!=='v26.13.0'||typeof registerHooks!=='function'||
++    !isAbsolute(root)||!Number.isInteger(rootFd)||rootFd<0||
++    typeof native?.readPinnedSource40!=='function'||typeof emit!=='function'||
++    !Array.isArray(entries)||entries.length>256||!Array.isArray(builtins)||
++    !preloadURL||!process.execArgv.some(a=>a===preloadURL||a===fileURLToPath(preloadURL)))
++    throw Error('A40_LOADER_BOOTSTRAP_UNBOUND');
++  const sources=new Map(),allowed=new Set();
++  for(const name of builtins){
++    const plain=name.replace(/^node:/,'');
++    if(!builtinModules.includes(plain)||dangerous.has(plain))throw Error('A40_BUILTIN_ROUTE_REFUSED');
++    allowed.add('node:'+plain);
++  }
++  for(const row of entries){
++    if(!row||typeof row.relative!=='string'||!formats.has(row.format)||
++      !/^[a-f0-9]{64}$/.test(row.sha256))throw Error('A40_MANIFEST_SHAPE');
++    const path=resolve(root,row.relative),rel=relative(root,path);
++    if(!rel||rel.startsWith('../')||isAbsolute(rel)||rel!==row.relative||
++      row.relative.split('/').some(p=>p==='.'||p==='..'||!p))throw Error('A40_MANIFEST_PATH');
++    const url=pathToFileURL(path).href;
++    if(sources.has(url))throw Error('A40_MANIFEST_DUPLICATE');
++    sources.set(url,Object.freeze({...row}));
++  }
++  let count=0,failed=false;
++  const record=row=>{
++    if(failed||++count>4096){failed=true;throw Error('A40_LOADER_EVENT_BOUND');}
++    emit(Object.freeze({version:1,threadId,...row}));
++  };
++  /* The hook handle is deliberately not returned. Public Node currently also
++   * exposes registerHooks through process.getBuiltinModule('module'); denying
++   * node:module imports alone CANNOT prove that route unreachable. Keep this
++   * explicit gap in runtime closure until the full trusted-source policy is
++   * reviewed. No monkey-patching process or private V8 access is used. */
++  registerHooks({
++    resolve(specifier,context,next){
++      if(failed)throw Error('A40_LOADER_QUARANTINED');
++      const result=next(specifier,context);
++      if(result.url.startsWith('node:')){
++        if(!allowed.has(result.url))throw Error('A40_BUILTIN_UNMANIFESTED');
++      }else if(!sources.has(result.url))throw Error('A40_SOURCE_UNMANIFESTED');
++      record({event:'a40-module-resolve',url:result.url,parent:context.parentURL??null});
++      return result;
++    },
++    load(url,context,next){
++      if(failed)throw Error('A40_LOADER_QUARANTINED');
++      if(url.startsWith('node:')){
++        if(!allowed.has(url))throw Error('A40_BUILTIN_UNMANIFESTED');
++        return next(url,context);
++      }
++      const row=sources.get(url);if(!row)throw Error('A40_SOURCE_UNMANIFESTED');
++      const pinned=native.readPinnedSource40(rootFd,row.relative,row.sha256);
++      if(!Buffer.isBuffer(pinned.bytes)||pinned.bytes.length>1048576||sha(pinned.bytes)!==row.sha256||
++        ['generation','dev','inode','mount','size'].some(k=>typeof pinned[k]!=='bigint')||
++        pinned.size!==BigInt(pinned.bytes.length))throw Error('A40_PINNED_SOURCE_INVALID');
++      record({event:'a40-module-load',url,format:row.format,sha256:row.sha256,
++        generation:String(pinned.generation),dev:String(pinned.dev),inode:String(pinned.inode),
++        mount:String(pinned.mount),size:String(pinned.size)});
++      return {format:row.format,source:pinned.bytes,shortCircuit:true};
++    }
++  });
++  record({event:'a40-loader-ready',preloadURL,mainThread:isMainThread,
++    sourceByteBinding:true,manifestAuthority:'CALLER_MUST_BIND',tamperResistance:'UNPROVED',
++    workerAdmission:'REFUSED_UNTIL_INDEPENDENT_PRELOAD_RECEIPT',runtimeClosureComplete:false});
++}
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/providerReservationA40.node.h
+@@ -0,0 +1,70 @@
++/* Interface-only native outer-provider adapter. No network, signing key,
++ * credential lookup or fixture verifier in production. The control plane must
++ * supply an approved pinned verifier and exact expected workspace/volume/lease. */
++#ifndef RAHAL_PROVIDER_RESERVATION40
++#define RAHAL_PROVIDER_RESERVATION40
++#include "resourceEnvelopeA40.node.h"
++#include <stdint.h>
++#include <string.h>
++enum {R40_PROVIDER_UNKNOWN,R40_PROVIDER_RESERVED,R40_PROVIDER_RELEASED};
++typedef struct {uint64_t bytes,metadata,inodes,entries;} R40ProviderQuantity;
++typedef struct {
++  uint32_t version,kind; /* kind 1 reserve, 2 release */
++  char provider[96],workspace[96],volume[96],reservation[96],lease[96],key[96];
++  char reservationHash[65];
++  uint64_t issued,expires,cowSnapshot,replicationSnapshot;
++  R40ProviderQuantity categories[10];
++} R40ProviderBody;
++typedef struct {const unsigned char *bytes;size_t length;} R40SignedBytes;
++/* Verifier MUST authenticate the original canonical provider bytes AND bind
++ * their parsed fields to body; signing a C structure's padding is forbidden. */
++typedef int (*R40ProviderVerify)(R40SignedBytes canonical,R40SignedBytes signature,
++  const char *pinnedKey,const R40ProviderBody *body,char signedHash[65]);
++typedef struct {
++  R40ProviderVerify verify;const char *provider,*workspace,*volume,*lease,*pinnedKey;
++  R40ProviderBody reservation;char signedHash[65];unsigned state;
++} R40Provider;
++static inline int r40_provider_string(const char *s,size_t n){
++  const char *end=memchr(s,0,n);return end&&end!=s;
++}
++static inline int r40_provider_shape(const R40ProviderBody *b){
++  return b&&b->version==1&&r40_provider_string(b->provider,sizeof(b->provider))&&
++    r40_provider_string(b->workspace,sizeof(b->workspace))&&r40_provider_string(b->volume,sizeof(b->volume))&&
++    r40_provider_string(b->reservation,sizeof(b->reservation))&&r40_provider_string(b->lease,sizeof(b->lease))&&
++    r40_provider_string(b->key,sizeof(b->key));
++}
++static inline int r40_provider_reserve(R40Provider *p,const R40ProviderBody *b,
++  const R40ProviderQuantity required[10],uint64_t cow,uint64_t replication,uint64_t now,
++  R40SignedBytes canonical,R40SignedBytes signature){
++  if(!p||!required||p->state!=R40_PROVIDER_UNKNOWN||!p->verify||!p->provider||!p->workspace||!p->volume||
++    !p->lease||!p->pinnedKey||!r40_provider_shape(b)||b->kind!=1||b->issued>now||b->expires<=now||
++    b->issued>=b->expires||strcmp(b->provider,p->provider)||strcmp(b->workspace,p->workspace)||
++    strcmp(b->volume,p->volume)||strcmp(b->lease,p->lease)||strcmp(b->key,p->pinnedKey)||
++    b->cowSnapshot<cow||b->replicationSnapshot<replication)return 0;
++  for(unsigned i=0;i<10;i++)if(b->categories[i].bytes<required[i].bytes||
++    b->categories[i].metadata<required[i].metadata||b->categories[i].inodes<required[i].inodes||
++    b->categories[i].entries<required[i].entries)return 0;
++  char digest[65]={0};
++  if(!canonical.bytes||!canonical.length||canonical.length>65536||!signature.bytes||!signature.length||
++    signature.length>8192||!p->verify(canonical,signature,p->pinnedKey,b,digest)||!r40_hash(digest))return 0;
++  p->reservation=*b;memcpy(p->signedHash,digest,65);p->state=R40_PROVIDER_RESERVED;return 1;
++}
++static inline int r40_provider_release(R40Provider *p,const R40ProviderBody *b,uint64_t now,
++  R40SignedBytes canonical,R40SignedBytes signature){
++  if(!p||p->state!=R40_PROVIDER_RESERVED||!p->verify||!r40_provider_shape(b)||b->kind!=2||
++    b->issued>now||b->issued<p->reservation.issued||b->expires<=now||
++    strcmp(b->provider,p->reservation.provider)||strcmp(b->workspace,p->reservation.workspace)||
++    strcmp(b->volume,p->reservation.volume)||strcmp(b->reservation,p->reservation.reservation)||
++    strcmp(b->lease,p->reservation.lease)||strcmp(b->key,p->pinnedKey)||
++    memcmp(b->reservationHash,p->signedHash,65)||
++    b->cowSnapshot!=p->reservation.cowSnapshot||b->replicationSnapshot!=p->reservation.replicationSnapshot)return 0;
++  for(unsigned i=0;i<10;i++)if(b->categories[i].bytes!=p->reservation.categories[i].bytes||
++    b->categories[i].metadata!=p->reservation.categories[i].metadata||
++    b->categories[i].inodes!=p->reservation.categories[i].inodes||
++    b->categories[i].entries!=p->reservation.categories[i].entries)return 0;
++  char digest[65]={0};
++  if(!canonical.bytes||!canonical.length||canonical.length>65536||!signature.bytes||!signature.length||
++    signature.length>8192||!p->verify(canonical,signature,p->pinnedKey,b,digest)||!r40_hash(digest))return 0;
++  p->state=R40_PROVIDER_RELEASED;return 1;
++}
++#endif
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceEnvelopeA40.node.h
+@@ -0,0 +1,139 @@
++/* Original RAHAL implementation of the A40 phase contract. Not upstream code.
++ * Evaluation is pure; the existing R39 native ledger remains the ONLY issuer.
++ * Unknown source/allocator/destructor/ceiling evidence never becomes zero. */
++#ifndef RAHAL_RESOURCE_ENVELOPE40
++#define RAHAL_RESOURCE_ENVELOPE40
++#include "resourceAdmissionA39.node.h"
++#define R40_PHASES 8
++#define R40_TERMS 64
++enum {R40_BOOTSTRAP,R40_LOAD,R40_COPY,R40_INSPECT,R40_TRANSFER,R40_COMPARE,
++  R40_RECOVER,R40_TERMINATE};
++enum {R40_SITE=1,R40_BYTES=2,R40_INSTANCES=4,R40_LIFETIME=8,R40_OVERLAP=16,
++  R40_METADATA=32,R40_DESTRUCTOR=64,R40_HASH=128,R40_ALL=255};
++typedef struct {
++  const char *id,*source,*function,*allocator,*admission,*destructor,*sourceHash;
++  uint64_t payload,metadata,instances,actors;
++  unsigned domain,category,phases,evidence;
++} R40Term;
++typedef struct {
++  const R40Term *terms;unsigned count;
++  uint64_t fixedRuntime,fixedMetadata,headroom,hardCeiling;
++  unsigned fixedEvidence,inventoryComplete;
++} R40Manifest;
++typedef struct {
++  uint64_t peak[R40_PHASES],dynamic[R40_PHASES],maximum,maximumDynamic;
++  R39Policy policy;unsigned badTerm,missingEvidence;int result;
++} R40Evaluation;
++static inline int r40_add(uint64_t a,uint64_t b,uint64_t *out){
++  if(a>UINT64_MAX-b)return 0;
++  *out=a+b;return 1;
++}
++static inline int r40_mul(uint64_t a,uint64_t b,uint64_t *out){
++  if(b&&a>UINT64_MAX/b)return 0;
++  *out=a*b;return 1;
++}
++static inline int r40_hash(const char *s){
++  if(!s)return 0;
++  unsigned nonzero=0;
++  for(unsigned k=0;k<64;k++){
++    char c=s[k];
++    if(!c||!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return 0;
++    nonzero|=(unsigned)(c!='0');
++  }return s[64]==0&&nonzero;
++}
++static inline int r40_evaluate(const R40Manifest *m,R40Evaluation *out){
++  memset(out,0,sizeof(*out));out->result=R39_CAPACITY_UNKNOWN;
++  if(!m||!m->terms||!m->count||m->count>R40_TERMS)return out->result;
++  /* Validate every term even when global evidence is incomplete, so the
++   * receipt identifies the first actual missing callsite proof. */
++  for(unsigned i=0;i<m->count;i++){
++    const R40Term *t=&m->terms[i];out->badTerm=i;
++    out->missingEvidence=R40_ALL&~t->evidence;
++    if(!t->id||!t->source||!t->function||!t->allocator||!t->admission||!t->destructor||
++      !*t->id||!*t->source||!*t->function||!*t->allocator||!*t->admission||!*t->destructor||
++      t->domain>=R39_DOMAINS||t->category>=R39_CATEGORIES||!t->phases||(t->phases&~255U)||
++      out->missingEvidence||!r40_hash(t->sourceHash))return out->result;
++    for(unsigned j=0;j<i;j++)if(!strcmp(t->id,m->terms[j].id)){
++      out->result=R39_BAD_STATE;return out->result;
++    }
++  }
++  if(!m->inventoryComplete||!m->fixedEvidence||!m->hardCeiling)return out->result;
++  uint64_t fixed;
++  if(!r40_add(m->fixedRuntime,m->fixedMetadata,&fixed)||!r40_add(fixed,m->headroom,&fixed)){
++    out->result=R39_OVER_LIMIT;return out->result;
++  }
++  for(unsigned p=0;p<R40_PHASES;p++){
++    uint64_t bytes[R39_DOMAINS][R39_CATEGORIES]={{0}},instances[R39_DOMAINS][R39_CATEGORIES]={{0}};
++    uint64_t totals[R39_DOMAINS]={0},counts[R39_DOMAINS]={0};
++    for(unsigned i=0;i<m->count;i++){
++      const R40Term *t=&m->terms[i];if(!(t->phases&(1U<<p)))continue;
++      uint64_t unit,count,n;
++      if(!r40_add(t->payload,t->metadata,&unit)||!r40_mul(t->instances,t->actors,&count)||
++        !r40_mul(unit,count,&n)||!r40_add(bytes[t->domain][t->category],n,&bytes[t->domain][t->category])||
++        !r40_add(instances[t->domain][t->category],count,&instances[t->domain][t->category])||
++        !r40_add(totals[t->domain],n,&totals[t->domain])||!r40_add(counts[t->domain],count,&counts[t->domain])){
++        out->badTerm=i;out->result=R39_OVER_LIMIT;return out->result;
++      }
++    }
++    for(unsigned d=0;d<R39_DOMAINS;d++){
++      if(out->policy.aggregate[d].bytes<totals[d])out->policy.aggregate[d].bytes=totals[d];
++      if(out->policy.aggregate[d].instances<counts[d])out->policy.aggregate[d].instances=counts[d];
++      for(unsigned c=0;c<R39_CATEGORIES;c++){
++        R39Maximum *cap=&out->policy.category[d][c];
++        if(cap->bytes<bytes[d][c])cap->bytes=bytes[d][c];
++        if(cap->instances<instances[d][c])cap->instances=instances[d][c];
++      }
++    }
++    out->dynamic[p]=totals[R39_MEMORY];
++    if(!r40_add(fixed,out->dynamic[p],&out->peak[p])){
++      out->result=R39_OVER_LIMIT;return out->result;
++    }
++    if(out->peak[p]>out->maximum)out->maximum=out->peak[p];
++    if(out->dynamic[p]>out->maximumDynamic)out->maximumDynamic=out->dynamic[p];
++  }
++  if(out->maximum>m->hardCeiling){out->result=R39_OVER_LIMIT;return out->result;}
++  for(unsigned d=0;d<R39_DOMAINS;d++){
++    /* A no-allocation domain still needs one obligation slot in the legacy
++     * issuer ABI. Category zero caps continue to prohibit resource creation. */
++    if(!out->policy.aggregate[d].instances)out->policy.aggregate[d].instances=1;
++    out->policy.aggregate[d].knowledge=R39_FINITE;
++    for(unsigned c=0;c<R39_CATEGORIES;c++)out->policy.category[d][c].knowledge=R39_FINITE;
++  }
++  out->missingEvidence=0;out->result=R39_OK;return out->result;
++}
++/* A phase controller carries no byte counters and grants no capacity. Every
++ * byte remains charged in R39. Term IDs are immutable manifest indices. */
++typedef struct {unsigned phase;uint16_t term[R39_SLOTS];} R40Phase;
++static inline void r40_phase_init(R40Phase *p){memset(p,0,sizeof(*p));}
++static inline int r40_advance(R39Ledger *l,const R40Manifest *m,R40Phase *p,unsigned next){
++  if(!r39_owner(l)||next>=R40_PHASES||next<p->phase)return R39_BAD_STATE;
++  for(unsigned i=0;i<R39_SLOTS;i++)if(l->obligations[i].state==R39_HELD||
++      l->obligations[i].state==R39_QUARANTINED){
++    if(!p->term[i]||p->term[i]>m->count||
++      !(m->terms[p->term[i]-1].phases&(1U<<next)))return R39_BAD_STATE;
++    for(unsigned phase=p->phase;phase<=next;phase++)
++      if(!(m->terms[p->term[i]-1].phases&(1U<<phase)))return R39_BAD_STATE;
++  }
++  p->phase=next;return R39_OK;
++}
++static inline int r40_reserve(R39Ledger *l,const R40Manifest *m,R40Phase *p,unsigned term,
++  uint64_t object,uint64_t epoch,uint64_t payload,uint64_t *id){
++  if(!r39_owner(l)||term>=m->count||p->phase>=R40_PHASES)return R39_BAD_STATE;
++  const R40Term *t=&m->terms[term];uint64_t cap,amount,limit;unsigned held=0;
++  if(t->evidence!=R40_ALL||!(t->phases&(1U<<p->phase))||payload>t->payload||
++    !r40_add(t->payload,t->metadata,&cap)||!r40_add(payload,t->metadata,&amount)||
++    !r40_mul(t->instances,t->actors,&limit))return R39_BAD_STATE;
++  uint64_t total=0;
++  for(unsigned i=0;i<R39_SLOTS;i++)if(p->term[i]==term+1&&
++    (l->obligations[i].state==R39_HELD||l->obligations[i].state==R39_QUARANTINED)){
++    if(!r40_add(total,l->obligations[i].bytes[t->domain][t->category],&total))return R39_OVER_LIMIT;
++    held++;
++  }
++  uint64_t maximum;
++  if(!r40_mul(cap,limit,&maximum)||held>=limit||amount>maximum||total>maximum-amount)return R39_OVER_LIMIT;
++  uint64_t request[R39_DOMAINS][R39_CATEGORIES]={{0}};request[t->domain][t->category]=amount;
++  int rc=r39_reserve(l,object,epoch,request,id);if(rc)return rc;
++  for(unsigned i=0;i<R39_SLOTS;i++)if(l->obligations[i].id==*id){p->term[i]=(uint16_t)(term+1);return R39_OK;}
++  return R39_BAD_STATE; /* no rollback/release on an impossible issuer fault */
++}
++#endif
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeActorA40.node.c
+@@ -0,0 +1,131 @@
++/* Server-side Linux addon; public N-API only. Pinned source reader and self-mm
++ * observer primitives. Neither API grants R3/R5 admission or runtime closure.
++ * No environment secrets, SQLite engine or process-wide configuration. */
++#define _GNU_SOURCE
++#include <node_api.h>
++#include <pthread.h>
++#include "inspectionBrokerA27.node.h"
++#include "cowObserverA40.node.h"
++#define SOURCE40_BYTES 1048576
++#define SOURCE40_SLOTS 256
++static pthread_mutex_t source_mutex40=PTHREAD_MUTEX_INITIALIZER;
++static unsigned char source_bytes40[SOURCE40_BYTES];
++static struct {int fd;uint64_t generation;} source_pins40[SOURCE40_SLOTS];
++static unsigned source_count40;static uint64_t source_generation40;
++static napi_env source_env40;
++static R40Cow actor_cow40;static int cow_attempted40;
++static napi_value error40(napi_env e,const char *message){
++  napi_throw_error(e,NULL,message);return NULL;
++}
++static int source_open40(int root,const char *relative){
++  char path[4096];size_t n=strlen(relative);
++  if(!n||n>=sizeof(path)||relative[0]=='/'||relative[n-1]=='/')return -1;
++  memcpy(path,relative,n+1);
++  int dir=fcntl(root,F_DUPFD_CLOEXEC,3);if(dir<0)return -1;
++  char *part=path;
++  for(unsigned depth=0;depth<64;depth++){
++    char *slash=strchr(part,'/');if(slash)*slash=0;
++    if(!*part||!strcmp(part,".")||!strcmp(part,"..")){close(dir);return -1;}
++    int next=openat(dir,part,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK|(slash?O_DIRECTORY:0));
++    if(close(dir)||next<0){if(next>=0)close(next);return -1;}
++    if(!slash)return next;
++    dir=next;part=slash+1;
++  }close(dir);return -1;
++}
++static void cleanup40(void *unused){
++  /* Environment cleanup is not a physical-release receipt. A failed close
++   * is never retried on a possibly reused descriptor number. */
++  pthread_mutex_lock(&source_mutex40);
++  if(source_env40!=(napi_env)unused){pthread_mutex_unlock(&source_mutex40);return;}
++  for(unsigned i=0;i<source_count40;i++)if(source_pins40[i].fd>=0){
++    int fd=source_pins40[i].fd;source_pins40[i].fd=-1;(void)close(fd);
++  }
++  source_count40=0;source_env40=NULL;
++  if(cow_attempted40){
++    int uffd=actor_cow40.uffd,pagemap=actor_cow40.pagemap;
++    actor_cow40.uffd=actor_cow40.pagemap=-1;
++    if(uffd>=0)(void)close(uffd);
++    if(pagemap>=0)(void)close(pagemap);
++    cow_attempted40=0;
++  }
++  pthread_mutex_unlock(&source_mutex40);
++}
++static napi_value read_source40(napi_env e,napi_callback_info info){
++  napi_value args[3],out,bytes;size_t argc=3,n=0;int32_t dir;
++  char path[4096],expected[65];
++  if(napi_get_cb_info(e,info,&argc,args,NULL,NULL)!=napi_ok||argc!=3||
++    napi_get_value_int32(e,args[0],&dir)!=napi_ok||dir<0||
++    napi_get_value_string_utf8(e,args[1],path,sizeof(path),&n)!=napi_ok||!n||n>=sizeof(path)-1||strlen(path)!=n||
++    napi_get_value_string_utf8(e,args[2],expected,sizeof(expected),&n)!=napi_ok||n!=64)
++    return error40(e,"A40_SOURCE_ARGUMENT");
++  pthread_mutex_lock(&source_mutex40);
++  int fd=-1;const char *failure="A40_SOURCE_PIN_OR_BOUND";
++  struct stat st,after;struct statx sx={0};char actual[65];
++  if(source_count40>=SOURCE40_SLOTS||source_generation40==UINT64_MAX)goto refused;
++  fd=source_open40(dir,path);
++  if(fd<0||fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_size<0||st.st_size>SOURCE40_BYTES||
++    syscall(SYS_statx,fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_BASIC_STATS|STATX_MNT_ID,&sx)||
++    !(sx.stx_mask&STATX_MNT_ID))goto refused;
++  size_t at=0;unsigned retries=0;
++  while(at<(size_t)st.st_size){
++    ssize_t got=pread(fd,source_bytes40+at,(size_t)st.st_size-at,(off_t)at);
++    if(got<0&&errno==EINTR&&retries++<8)continue;
++    if(got<=0||(size_t)got>(size_t)st.st_size-at)goto refused;
++    at+=(size_t)got;
++  }
++  A24Sha hash;a24sha_init(&hash);a24sha_update(&hash,source_bytes40,at);a24sha_final(&hash,actual);
++  if(strcmp(actual,expected)||fstat(fd,&after)||after.st_dev!=st.st_dev||after.st_ino!=st.st_ino||
++    after.st_size!=st.st_size||after.st_mtim.tv_sec!=st.st_mtim.tv_sec||after.st_mtim.tv_nsec!=st.st_mtim.tv_nsec||
++    after.st_ctim.tv_sec!=st.st_ctim.tv_sec||after.st_ctim.tv_nsec!=st.st_ctim.tv_nsec)goto refused;
++  /* The Buffer is copied from EXACTLY the bytes hashed, never a reopened
++   * pathname. This copy is count/byte bounded, not a whole-engine heap cap. */
++  if(napi_create_object(e,&out)!=napi_ok||
++    napi_create_buffer_copy(e,at,source_bytes40,NULL,&bytes)!=napi_ok||
++    napi_set_named_property(e,out,"bytes",bytes)!=napi_ok)goto refused;
++  uint64_t generation=++source_generation40;
++  struct {const char *name;uint64_t value;} fields[]={
++    {"generation",generation},{"dev",st.st_dev},{"inode",st.st_ino},{"mount",sx.stx_mnt_id},{"size",at}};
++  for(unsigned i=0;i<sizeof(fields)/sizeof(fields[0]);i++){
++    napi_value value;
++    if(napi_create_bigint_uint64(e,fields[i].value,&value)!=napi_ok||
++      napi_set_named_property(e,out,fields[i].name,value)!=napi_ok)goto refused;
++  }
++  source_pins40[source_count40].fd=fd;source_pins40[source_count40++].generation=generation;
++  pthread_mutex_unlock(&source_mutex40);return out;
++refused:
++  if(fd>=0)(void)close(fd);
++  pthread_mutex_unlock(&source_mutex40);return error40(e,failure);
++}
++static napi_value prepare_cow40(napi_env e,napi_callback_info info){
++  size_t argc=0;napi_value out,value;(void)info;
++  (void)argc;
++  pthread_mutex_lock(&source_mutex40);
++  if(source_env40!=e||cow_attempted40){
++    pthread_mutex_unlock(&source_mutex40);return error40(e,"A40_COW_ACTOR_OR_RETRY_REFUSED");
++  }
++  cow_attempted40=1;
++  int ready=r40_cow_open(&actor_cow40,a27_start(getpid())),saved=errno;
++  if(napi_create_object(e,&out)!=napi_ok)goto failed;
++  if(napi_create_string_utf8(e,ready?"SELF_MM_FDS_READY":"UNSUPPORTED",NAPI_AUTO_LENGTH,&value)!=napi_ok||
++    napi_set_named_property(e,out,"status",value)!=napi_ok)goto failed;
++  struct {const char *name;int32_t value;} fields[]={
++    {"actor",getpid()},{"uffd",actor_cow40.uffd},{"pagemap",actor_cow40.pagemap},{"errno",ready?0:saved}};
++  for(unsigned i=0;i<sizeof(fields)/sizeof(fields[0]);i++)if(
++    napi_create_int32(e,fields[i].value,&value)!=napi_ok||
++    napi_set_named_property(e,out,fields[i].name,value)!=napi_ok)goto failed;
++  /* Raw descriptors are for the existing private supervisor transport ONLY.
++   * This is not a receiver pin, mapping range authorization or ready ACK. */
++  pthread_mutex_unlock(&source_mutex40);return out;
++failed:
++  pthread_mutex_unlock(&source_mutex40);return error40(e,"A40_COW_RECEIPT_ALLOCATION");
++}
++NAPI_MODULE_INIT(){
++  pthread_mutex_lock(&source_mutex40);
++  if(source_env40){pthread_mutex_unlock(&source_mutex40);return error40(env,"A40_MULTIPLE_NATIVE_LOADER_ENVS_REFUSED");}
++  source_env40=env;pthread_mutex_unlock(&source_mutex40);
++  napi_property_descriptor props[]={{.utf8name="readPinnedSource40",.method=read_source40},
++    {.utf8name="prepareCowObserver40",.method=prepare_cow40}};
++  if(napi_define_properties(env,exports,2,props)!=napi_ok||
++    napi_add_env_cleanup_hook(env,cleanup40,env)!=napi_ok){cleanup40(env);return NULL;}
++  return exports;
++}
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeBootstrapA40.node.h
+@@ -0,0 +1,69 @@
++/* Original implementation of the public close_range/SCM_CREDENTIALS APIs.
++ * Child-side setup is allocation-free. This is not a path/FD-number trust
++ * shortcut: the parent supplies only objects it just created or sealed. */
++#ifndef RAHAL_RUNTIME_BOOTSTRAP40
++#define RAHAL_RUNTIME_BOOTSTRAP40
++#include <limits.h>
++#include <poll.h>
++typedef struct {int32_t original;uint32_t target;uint64_t generation;} R40FdEdge;
++typedef struct {
++  uint32_t magic;uint16_t version,count;uint64_t child;
++  R40FdEdge edges[5];
++} R40Bootstrap;
++_Static_assert(sizeof(R40Bootstrap)==96,"fixed bootstrap ABI");
++typedef struct {
++  int fd,fdflags,statusflags;uint64_t generation,description;
++  struct stat st;uint64_t mount;
++} R40SourceFd;
++static inline int r40_source_pin(R40SourceFd *p,int fd,uint64_t generation,uint64_t description){
++  struct statx x={0};memset(p,0,sizeof(*p));
++  if(!generation||!description||fstat(fd,&p->st)||
++    (p->fdflags=fcntl(fd,F_GETFD))<0||(p->statusflags=fcntl(fd,F_GETFL))<0||
++    syscall(SYS_statx,fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_BASIC_STATS|STATX_MNT_ID,&x)||
++    !(x.stx_mask&STATX_MNT_ID))return 0;
++  p->fd=fd;p->generation=generation;p->description=description;p->mount=x.stx_mnt_id;return 1;
++}
++static inline int r40_source_same(const R40SourceFd *p){
++  R40SourceFd now;
++  return r40_source_pin(&now,p->fd,p->generation,p->description)&&
++    now.st.st_dev==p->st.st_dev&&now.st.st_ino==p->st.st_ino&&
++    now.st.st_mode==p->st.st_mode&&now.st.st_nlink==p->st.st_nlink&&
++    now.mount==p->mount&&now.fdflags==p->fdflags&&now.statusflags==p->statusflags;
++}
++static inline int r40_child_table(const R40SourceFd sources[5]){
++  int temp[5]={-1,-1,-1,-1,-1};
++  R40Bootstrap receipt={.magic=0x41343042,.version=1,.count=5,.child=(uint64_t)getpid()};
++  for(unsigned i=0;i<5;i++){
++    if(!r40_source_same(&sources[i]))return 0;
++    temp[i]=fcntl(sources[i].fd,F_DUPFD_CLOEXEC,5);
++    if(temp[i]<0)return 0; /* caller exits; never attempts ambiguous recovery */
++    receipt.edges[i]=(R40FdEdge){.original=sources[i].fd,.target=i,.generation=sources[i].generation};
++  }
++  for(unsigned i=0;i<5;i++)if(dup3(temp[i],(int)i,i==3?O_CLOEXEC:0)!=(int)i)return 0;
++  if(syscall(SYS_close_range,5U,UINT_MAX,0))return 0; /* no guessed loop fallback */
++  struct iovec v={&receipt,sizeof(receipt)};struct msghdr m={.msg_iov=&v,.msg_iovlen=1};
++  if(sendmsg(4,&m,MSG_NOSIGNAL)!=(ssize_t)sizeof(receipt))return 0;
++  char go=0;return recv(4,&go,1,0)==1&&go=='G';
++}
++static inline int r40_parent_receipt(int channel,pid_t child,const R40SourceFd sources[5],
++  R40Bootstrap *receipt){
++  struct pollfd poller={.fd=channel,.events=POLLIN};
++  if(poll(&poller,1,5000)!=1||!(poller.revents&POLLIN))return 0;
++  unsigned char control[CMSG_SPACE(sizeof(struct ucred))]={0};
++  struct iovec v={receipt,sizeof(*receipt)};
++  struct msghdr m={.msg_iov=&v,.msg_iovlen=1,.msg_control=control,.msg_controllen=sizeof(control)};
++  if(recvmsg(channel,&m,MSG_CMSG_CLOEXEC|MSG_DONTWAIT)!=(ssize_t)sizeof(*receipt)||
++    m.msg_flags&(MSG_CTRUNC|MSG_TRUNC)||receipt->magic!=0x41343042||
++    receipt->version!=1||receipt->count!=5||receipt->child!=(uint64_t)child)return 0;
++  struct cmsghdr *c=CMSG_FIRSTHDR(&m);
++  if(!c||c->cmsg_level!=SOL_SOCKET||c->cmsg_type!=SCM_CREDENTIALS||
++    c->cmsg_len!=CMSG_LEN(sizeof(struct ucred))||CMSG_NXTHDR(&m,c))return 0;
++  struct ucred credential;memcpy(&credential,CMSG_DATA(c),sizeof(credential));
++  if(credential.pid!=child||credential.uid!=geteuid()||credential.gid!=getegid())return 0;
++  for(unsigned i=0;i<5;i++)if(!r40_source_same(&sources[i])||receipt->edges[i].target!=i||
++    receipt->edges[i].original!=sources[i].fd||receipt->edges[i].generation!=sources[i].generation)return 0;
++  unsigned char extra;
++  errno=0;
++  return recv(channel,&extra,1,MSG_PEEK|MSG_DONTWAIT)<0&&(errno==EAGAIN||errno==EWOULDBLOCK);
++}
++#endif
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeEvidenceA40.node.ts
+@@ -0,0 +1,65 @@
++/** Supplemental native evidence only. No child claim, module-hook event, or
++ * file pin can silently close the all-actor/kernel-mapping admission gate. */
++import {insist} from './model.ts';
++type Row40=Record<string,unknown>;
++const positive=(n:unknown)=>Number.isSafeInteger(n)&&Number(n)>0;
++const decimal=(s:unknown)=>typeof s==='string'&&/^[0-9]+$/.test(s);
++export class RuntimeEvidence40{
++  private roots=new Map<number,Row40[]>();
++  private cloneEntries=new Map<string,Row40>();
++  private cloneOutputs:Row40[]=[];
++  private interpreterFiles:Row40[]=[];
++  private transferPins:Row40[]=[];
++  observe(e:Row40):void{
++    if(e.event==='a40-transfer-kernel-pin'){
++      insist(e.version===1&&positive(e.serial)&&Number.isInteger(e.index)&&Number(e.index)>=0&&Number(e.index)<3&&
++        positive(e.receiverTid)&&Number.isInteger(e.receiverFd)&&Number(e.receiverFd)>=0&&Number(e.receiverFd)<1024&&
++        positive(e.donorGeneration)&&decimal(e.dev)&&decimal(e.inode)&&decimal(e.mount)&&
++        e.senderAndReceiverPidfdPinned===true&&e.sameOFDByKcmp===false,'A40_KERNEL_RIGHT_PIN');
++      insist(this.transferPins.length<100000,'A40_KERNEL_RIGHT_PIN_BOUND');this.transferPins.push(e);
++    }
++    if(e.event==='a40-bootstrap-fd'){
++      insist(e.version===1&&positive(e.tid)&&Number.isInteger(e.slot)&&Number(e.slot)>=0&&Number(e.slot)<5&&
++        positive(e.sourceGeneration)&&positive(e.generation)&&positive(e.description)&&
++        decimal(e.dev)&&decimal(e.inode)&&decimal(e.mount)&&e.childCredentialsVerified===true&&
++        e.origin==='supervisor-created-or-sealed'&&e.aliasClass==='distinct-causal-creation','A40_BOOTSTRAP_EVENT');
++      insist(this.roots.size<256||this.roots.has(Number(e.tid)),'A40_ROOT_BOUND');
++      const rows=this.roots.get(Number(e.tid))??[];
++      insist(rows.length<5&&!rows.some(r=>r.slot===e.slot||r.sourceGeneration===e.sourceGeneration||
++        r.generation===e.generation||r.description===e.description),'A40_BOOTSTRAP_DUPLICATE');
++      rows.push(e);this.roots.set(Number(e.tid),rows);
++    }
++    if(e.event==='clone3-arguments'&&e.version===2){
++      insist(positive(e.tid)&&positive(e.epoch)&&positive(e.operation)&&[64,80,88].includes(Number(e.bytes))&&
++        e.kernelConsumptionIsolated===true,'A40_CLONE_ARGUMENT_EVENT');
++      const key=`${e.tid}:${e.epoch}:${e.operation}`;
++      insist(!this.cloneEntries.has(key)&&this.cloneEntries.size<100000,'A40_CLONE_ENTRY_BOUND');
++      this.cloneEntries.set(key,e);
++    }
++    if(e.event==='a40-clone3-output'){
++      const entry=this.cloneEntries.get(`${e.tid}:${e.epoch}:${e.operation}`);
++      insist(entry&&e.version===1&&positive(e.child)&&
++        (!e.parentTidRead||e.parentTid===e.child),'A40_CLONE_OUTPUT_WITHOUT_ENTRY');
++      insist(this.cloneOutputs.length<100000,'A40_CLONE_OUTPUT_BOUND');
++      this.cloneEntries.delete(`${e.tid}:${e.epoch}:${e.operation}`);this.cloneOutputs.push(e);
++    }
++    if(e.event==='a40-interpreter-file-pin'){
++      insist(e.version===1&&positive(e.id)&&positive(e.parent)&&typeof e.sha256==='string'&&
++        /^[0-9a-f]{64}$/.test(e.sha256)&&e.filePinBound===true&&e.mappingBound===false,'A40_INTERPRETER_PIN_EVENT');
++      insist(this.interpreterFiles.length<100000,'A40_INTERPRETER_BOUND');this.interpreterFiles.push(e);
++    }
++  }
++  finish(){
++    for(const rows of this.roots.values())insist(rows.length===5,'A40_PARTIAL_BOOTSTRAP');
++    return Object.freeze({
++      controlledRoots:[...this.roots].map(([tid,rows])=>({tid,rows})),
++      inheritedRoots:this.roots.size?'CONTROLLED_FIVE_SLOT_SUBSET':'UNKNOWN',
++      cloneArgumentEntriesWithoutSuccessfulOutput:[...this.cloneEntries.values()],
++      cloneOutputs:this.cloneOutputs,interpreterFilePins:this.interpreterFiles,
++      controlledTransferKernelPins:this.transferPins,
++      interpreterKernelMapping:'UNKNOWN',anonymousForkCOW:'UNKNOWN',
++      moduleManifestAuthority:'UNBOUND',loaderTamperResistance:'UNPROVED',
++      allActorCoverage:false,runtimeClosureComplete:false,
++    });
++  }
++}
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/sourcePolicyA40.node.h
+@@ -0,0 +1,45 @@
++/* Production inventory, NOT a synthetic finite fixture. Known payload sizes
++ * are separate from still-unproved allocator, actor, lifetime and destructor
++ * bounds. Build tooling exports source hashes; absent reviewed bound evidence
++ * refuses here, before Scratch. No measured peak or cgroup sample is policy. */
++#ifndef RAHAL_SOURCE_POLICY40
++#define RAHAL_SOURCE_POLICY40
++#include "resourceEnvelopeA40.node.h"
++#define TERM40(id_,source_,fn_,creator_,admit_,destroy_,payload_,category_) \
++  {.id=id_,.source=source_,.function=fn_,.allocator=creator_,.admission=admit_, \
++   .destructor=destroy_,.payload=payload_,.domain=R39_MEMORY,.category=category_, \
++   .phases=255,.evidence=R40_SITE}
++static const R40Term production_terms40[]={
++  TERM40("Owner","storeOwnership.node.ts","inspectV2A24OwnershipFixture","Node process","requireA22MemoryAdmission","Owner exit and independent backing release",0,0),
++  TERM40("EarlyGuardian","inspectionGuardianA27.node.c","main","native static and stack","engine_admit39","Guardian reap and kernel release",0,0),
++  TERM40("Tracer","runtimeTraceA28.node.c","emit","native static/stdio/stack","engine_admit39","Tracer reap and retained evidence release",0,0),
++  TERM40("TracedTasks","runtimeTraceA28.node.c","task","tasks[TASKS]","TASK_BOUND","all TIDs reaped",0,0),
++  TERM40("Worker","catalogReaderA28.node.c","begin","SQLite allocator","native admission","reader destroy and SQLite allocator release",0,0),
++  TERM40("BrokerRecovery","inspectionBrokerA27.node.h","a27_recv","native stack","native admission","message/rights destruction",sizeof(A27Message),0),
++  TERM40("NodeV8","runtimeClosureA28.node.ts","collectCurrentRuntime28","Node/V8","whole-engine admission","all heap and kernel backing released",0,0),
++  TERM40("JSHeap","boundedComparator.node.ts","compareBoundedV2","V8 object allocations","requireA22MemoryAdmission","all retainers and physical release",0,0),
++  TERM40("AllocatorMetadata","catalogReaderA28.node.c","next","sqlite3_malloc64","native admission","SQLite destructor",0,0),
++  TERM40("ExternalBuffers","boundedObservation.node.ts","receiver","Buffer backing store","receiver bounds and whole-engine admission","all retainers",0,0),
++  TERM40("SQLiteParserVDBE","catalogReaderA28.node.c","next","same-engine SQLite","reader limits and native admission","statement finalize",0,0),
++  TERM40("SQLitePagerCacheMappings","catalogReaderA28.node.c","begin","same-engine pager","native admission","pager and mapping destruction",0,0),
++  TERM40("SharedMainWalShm","storeOwnership.node.ts","captureBytes","Buffer and file copy","native admission","copy and mapping release",0,0),
++  TERM40("CatalogArena","catalogAcquireA28.node.ts","acquirePrivateRowBody28","Buffer.allocUnsafeSlow","catalog length and native admission","all wire retainers",0,0),
++  TERM40("RowDecoding","catalogReaderA28.node.c","next","Reader.row","ROWMAX","reader destructor",0,0),
++  TERM40("CellDecoding","boundedObservation.node.ts","finish","V8 arrays and strings","native admission","all decoded retainers",0,0),
++  TERM40("ProjectionComparator","boundedComparator.node.ts","compareBoundedV2","V8 arrays","native admission","comparison destructor",0,0),
++  TERM40("CopySerialization","storeOwnership.node.ts","captureBytes","Buffer copies","native admission","all source/copy retainers",0,0),
++  TERM40("RegistryReceipt","scratchRegistryA30.node.h","registry_save30","native registry images","native admission","journal and recovery release",2*sizeof(A30Registry),0),
++  TERM40("RecoveryTermination","inspectionGuardianA27.node.c","quarantine_recovery","native stack and retained state","native admission","confirmed destruction only",0,0),
++  TERM40("DescriptorLedger35","mappingEvidenceA33.node.ts","DescriptorEvidence35","JS Map/object","100000 record cap and native admission","all lineage retainers",0,0),
++  TERM40("VmaIntervals35","mappingEvidenceA33.node.ts","MappingEvidence33","JS interval arrays","100000 interval cap and native admission","all split and retained interval copies",0,0),
++  TERM40("TraceWireArenas35","runtimeClosureA28.node.ts","collectCurrentRuntime28","Buffer/decoder","65535 wire event cap and native admission","wire/decoder release",131071,0),
++  TERM40("GuardianLedger39","resourceAdmissionA39.node.h","r39_init","native fixed ledger","engine_admit39","Guardian destruction",sizeof(R39Ledger),0),
++  TERM40("GuardianJournal39","scratchReservationA39.node.h","r39_journal","native journal stack","engine_admit39","journal stack and file release",2*sizeof(R39Journal),0),
++};
++#undef TERM40
++static inline R40Manifest production_manifest40(void){
++  return (R40Manifest){.terms=production_terms40,
++    .count=sizeof(production_terms40)/sizeof(production_terms40[0]),
++    .inventoryComplete=0,.fixedEvidence=0};
++}
++#endif
+--- /dev/null
++++ b/scripts/p212/loader-a40.mjs
+@@ -0,0 +1,39 @@
++/* Trusted fixture preload for the NEW loader component, not application
++ * admission. Fixture path/addon identities are checked by run-a40.py. */
++import {readFileSync,openSync,constants,symlinkSync,statSync,realpathSync} from 'node:fs';
++import {createHash} from 'node:crypto';
++import {createRequire} from 'node:module';
++import {pathToFileURL} from 'node:url';
++import {installModuleBoundary40} from '../../artifacts/rahal/lib/rawEvidence/persistence/moduleBoundaryA40.node.mjs';
++const root=process.env.RAHAL_A40_FIXTURE;
++if(!root?.startsWith('/tmp/rahal-p212-a40-'))throw Error('A40_FIXTURE_ROOT');
++const hash=b=>createHash('sha256').update(b).digest('hex');
++const support='/nix/store/55byk2fn6548ni8ibgd2dyzpmk4z180w-gcc-12.2.0-lib/lib/libatomic.so.1';
++const resolved=realpathSync(support),identity=statSync(support,{bigint:true});
++const supportHash=hash(readFileSync(support)),mapped=readFileSync('/proc/self/maps','utf8').split('\n')
++  .filter(row=>row.includes('/libatomic.so.'));
++if(supportHash!=='39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621'||
++  !mapped.some(row=>row.endsWith(' '+resolved)))throw Error('A40_LOADED_SUPPORT_PIN');
++console.log(JSON.stringify({event:'a40-loaded-support',requested:support,resolved,sha256:supportHash,
++  statDev:String(identity.dev),statInode:String(identity.ino),maps:mapped,exactKernelBackingIdentity:'UNKNOWN_NOT_WAIVED'}));
++const addonPath=process.env.RAHAL_A40_ACTOR;
++if(hash(readFileSync(addonPath))!==process.env.RAHAL_A40_ACTOR_SHA256)throw Error('A40_FIXTURE_ADDON_PIN');
++const native=createRequire(import.meta.url)(addonPath);
++const rootFd=openSync(root,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
++const entries=['entry.mjs','value.mjs'].map(relative=>({
++  relative,format:'module',sha256:hash(readFileSync(root+'/'+relative))}));
++let rejected=0;
++symlinkSync('value.mjs',root+'/alias.mjs');
++for(const [path,sha]of [['alias.mjs',entries[1].sha256],['../value.mjs',entries[1].sha256],['value.mjs','0'.repeat(64)]])
++  try{native.readPinnedSource40(rootFd,path,sha);}catch{rejected++;}
++if(rejected!==3)throw Error('A40_NATIVE_SOURCE_REFUSAL');
++if(process.env.RAHAL_A40_SKIP_COW==='1'){
++  console.log(JSON.stringify({event:'a40-cow-not-reprobed',reason:'initial A40 observation retained; not a new capability claim'}));
++}else{
++  const cow=native.prepareCowObserver40();
++  console.log(JSON.stringify({event:'a40-node-self-mm-prepare',...cow,
++    transferredToSupervisor:false,mappingCoverage:false,anonymousForkCOW:'UNKNOWN'}));
++}
++console.log(JSON.stringify({event:'a40-native-source-negative-cases',rejected}));
++installModuleBoundary40({root,rootFd,entries,builtins:[],native,preloadURL:pathToFileURL(new URL(import.meta.url).pathname).href,
++  emit:row=>console.log(JSON.stringify(row))});
+--- /dev/null
++++ b/scripts/p212/mechanisms-a40.c
+@@ -0,0 +1,114 @@
++/* New A40 mechanism integration regressions. Synthetic finite policies exist
++ * ONLY here. Not a whole-engine policy, provider receipt or actor acceptance. */
++#define _GNU_SOURCE
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/inspectionBrokerA27.node.h"
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/resourceEnvelopeA40.node.h"
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/localStorageA40.node.h"
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/providerReservationA40.node.h"
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/runtimeBootstrapA40.node.h"
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/cowObserverA40.node.h"
++#include <assert.h>
++#include <sys/mman.h>
++extern char **environ;
++static const char fixture_hash40[]="1111111111111111111111111111111111111111111111111111111111111111";
++static int no_external_refs40(const R40LocalObject *o){(void)o;return R40_REFS_NONE;}
++static void envelope40(void){
++  R40Term terms[2]={
++    {.id="fixture-a",.source="fixture",.function="envelope40",.allocator="fixture fixed arena",
++     .admission="r40_reserve",.destructor="fixture destructor",.sourceHash=fixture_hash40,
++     .payload=64,.metadata=16,.instances=2,.actors=1,.category=0,.domain=R39_MEMORY,.phases=3,.evidence=R40_ALL},
++    {.id="fixture-b",.source="fixture",.function="envelope40",.allocator="fixture fixed arena",
++     .admission="r40_reserve",.destructor="fixture destructor",.sourceHash=fixture_hash40,
++     .payload=32,.metadata=8,.instances=1,.actors=1,.category=1,.domain=R39_MEMORY,.phases=6,.evidence=R40_ALL}};
++  R40Manifest manifest={.terms=terms,.count=2,.fixedRuntime=20,.fixedMetadata=10,.headroom=10,
++    .hardCeiling=240,.fixedEvidence=1,.inventoryComplete=1};R40Evaluation result;
++  assert(r40_evaluate(&manifest,&result)==R39_OK&&result.maximum==240&&result.maximumDynamic==200);
++  assert(result.peak[0]==200&&result.peak[1]==240&&result.peak[2]==80&&result.peak[7]==40);
++  R39Ledger ledger;r39_init(&ledger,&result.policy);R40Phase phase;r40_phase_init(&phase);
++  uint64_t a=0,b=0;
++  assert(r40_reserve(&ledger,&manifest,&phase,0,1,1,64,&a)==R39_OK);
++  assert(r40_advance(&ledger,&manifest,&phase,2)==R39_BAD_STATE);
++  assert(r40_advance(&ledger,&manifest,&phase,1)==R39_OK);
++  assert(r40_reserve(&ledger,&manifest,&phase,1,2,1,32,&b)==R39_OK);
++  assert(r39_destroyed(&ledger,a)==R39_OK);
++  assert(r40_advance(&ledger,&manifest,&phase,2)==R39_OK);
++  assert(r39_quarantine(&ledger,b)==R39_OK&&r39_destroyed(&ledger,b)==R39_BAD_STATE);
++  assert(r40_advance(&ledger,&manifest,&phase,3)==R39_BAD_STATE&&ledger.charged[0]==40);
++  terms[0].phases=5;assert(r40_evaluate(&manifest,&result)==R39_OK);
++  r39_init(&ledger,&result.policy);r40_phase_init(&phase);
++  assert(r40_reserve(&ledger,&manifest,&phase,0,3,1,64,&a)==R39_OK);
++  assert(r40_advance(&ledger,&manifest,&phase,2)==R39_BAD_STATE); /* no skipping a lifetime gap */
++  terms[0].evidence&=~R40_METADATA;
++  assert(r40_evaluate(&manifest,&result)==R39_CAPACITY_UNKNOWN&&(result.missingEvidence&R40_METADATA));
++  terms[0].evidence=R40_ALL;terms[0].payload=UINT64_MAX;
++  assert(r40_evaluate(&manifest,&result)==R39_OVER_LIMIT);
++}
++static void storage40(int root){
++  R39Policy policy={0};
++  for(unsigned d=0;d<2;d++){
++    policy.aggregate[d]=(R39Maximum){.bytes=1048576,.instances=64,.knowledge=R39_FINITE};
++    for(unsigned c=0;c<10;c++)policy.category[d][c]=(R39Maximum){.bytes=65536,.instances=4,.knowledge=R39_FINITE};
++  }
++  R39Ledger issuer;r39_init(&issuer,&policy);R40FilePlan plans[10]={0};
++  for(unsigned c=0;c<10;c++)plans[c]=(R40FilePlan){.sourceToken=100+c,.maximumBytes=4096,
++    .maximumObjects=1,.category=c,.evidence=R40_ALL,.sourceHash=fixture_hash40};
++  R40Local local;assert(r40_local_init(&local,&issuer,root,plans)==R39_OK);
++  R40LocalObject *objects[10]={0};
++  for(unsigned c=0;c<10;c++){
++    assert(r40_local_create(&local,c,100+c,1,&objects[c])==R39_OK&&objects[c]->category==c);
++    assert(objects[c]->rounded>=4096&&r40_local_identity(&local,objects[c]));
++    R40LocalObject *duplicate=NULL;
++    assert(r40_local_create(&local,c,100+c,1,&duplicate)==R39_EXHAUSTED&&!duplicate);
++  }
++  assert(!local.metadataReserved&&issuer.charged[1]>=40960);
++  for(unsigned c=0;c<9;c++)assert(r40_local_release(&local,objects[c],no_external_refs40)==R39_OK);
++  assert(r40_local_release(&local,objects[9],NULL)==R39_BAD_STATE&&objects[9]->state==R39_QUARANTINED);
++  assert(issuer.charged[1]>=40960); /* local unlink is not outer-provider release */
++  R40Provider provider={0};R40ProviderBody body={0};R40ProviderQuantity required[10]={{0}};
++  assert(!r40_provider_reserve(&provider,&body,required,0,0,1,(R40SignedBytes){0},(R40SignedBytes){0}));
++  assert(provider.state==R40_PROVIDER_UNKNOWN&&!r40_provider_release(&provider,&body,1,
++    (R40SignedBytes){0},(R40SignedBytes){0}));
++  for(unsigned c=0;c<10;c++)dprintf(1,"{\"event\":\"a40-local-category-fixture\",\"category\":%u,\"dev\":\"%llu\",\"inode\":\"%llu\",\"mount\":\"%llu\",\"maximum\":%llu,\"rounded\":%llu,\"state\":%u,\"metadataReserved\":false,\"outerProvider\":\"UNKNOWN\",\"productionCallsiteCoverage\":false}\n",
++    c,(unsigned long long)objects[c]->dev,(unsigned long long)objects[c]->ino,(unsigned long long)objects[c]->mount,
++    (unsigned long long)objects[c]->maximum,(unsigned long long)objects[c]->rounded,objects[c]->state);
++  if(objects[9]->fd>=0)assert(!close(objects[9]->fd)); /* retained namespace, not aggregate release */
++  assert(!close(local.root));
++}
++static void bootstrap40(void){
++  int controls[2],streams[2][2];
++  assert(!socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,controls));
++  int yes=1;assert(!setsockopt(controls[0],SOL_SOCKET,SO_PASSCRED,&yes,sizeof(yes)));
++  int null=open("/dev/null",O_RDONLY|O_NOFOLLOW|O_CLOEXEC),image=open("/proc/self/exe",O_RDONLY|O_CLOEXEC);
++  assert(null>=0&&image>=0&&!pipe2(streams[0],O_CLOEXEC)&&!pipe2(streams[1],O_CLOEXEC));
++  int source[5]={null,streams[0][1],streams[1][1],image,controls[1]};
++  R40SourceFd pins[5];for(unsigned i=0;i<5;i++)assert(r40_source_pin(&pins[i],source[i],i+1,i+1));
++  pid_t child=fork();assert(child>=0);
++  if(!child){
++    if(!r40_child_table(pins))_exit(90);
++    char *args[]={"a40-bootstrap","--bootstrap-child",NULL};
++    syscall(SYS_execveat,3,"",args,environ,AT_EMPTY_PATH);_exit(91);
++  }
++  R40Bootstrap receipt;assert(r40_parent_receipt(controls[0],child,pins,&receipt));
++  assert(send(controls[0],"G",1,MSG_NOSIGNAL)==1);
++  int status=0;assert(waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status));
++  char out=0,err=0;assert(read(streams[0][0],&out,1)==1&&out=='O');
++  assert(read(streams[1][0],&err,1)==1&&err=='E');
++  for(unsigned i=0;i<5;i++)assert(!close(source[i]));
++  assert(!close(controls[0])&&!close(streams[0][0])&&!close(streams[1][0]));
++  dprintf(1,"{\"event\":\"a40-bootstrap-fixture\",\"receiptBytes\":96,\"credentialsVerified\":true,\"cleanTableAfterActualExec\":true,\"realActorPtraceAcceptance\":false}\n");
++}
++int main(int argc,char **argv){
++  if(argc==2&&!strcmp(argv[1],"--bootstrap-child")){
++    assert(fcntl(3,F_GETFD)<0&&errno==EBADF);
++    DIR *dir=opendir("/proc/self/fd");assert(dir);struct dirent *entry;
++    while((entry=readdir(dir)))if(entry->d_name[0]!='.'){
++      int fd=atoi(entry->d_name);assert(fd==0||fd==1||fd==2||fd==4||fd==dirfd(dir));
++    }assert(!closedir(dir));assert(write(1,"O",1)==1&&write(2,"E",1)==1);return 0;
++  }
++  assert(argc==2&&!strncmp(argv[1],"/tmp/rahal-p212-a40-",20));
++  int root=open(argv[1],O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);assert(root>=0);
++  struct stat st;assert(!fstat(root,&st)&&(st.st_mode&0777)==0700&&st.st_uid==geteuid());
++  envelope40();storage40(root);bootstrap40();assert(!close(root));
++  dprintf(1,"{\"event\":\"a40-mechanism-fixtures\",\"envelopeArithmetic\":true,\"phaseGapRefused\":true,\"tenLocalCategories\":true,\"providerVerifierAbsentRefused\":true,\"wholeEngineR3\":false,\"fullLocalR5\":false,\"U2Acceptance\":false}\n");
++  return 0;
++}
+--- /dev/null
++++ b/scripts/p212/package-a40.py
+@@ -0,0 +1,309 @@
++"""Deterministic A40 checkpoint, with explicit incomplete implementation.
++Does not close U2 or substitute mechanism fixtures for mandatory acceptance."""
++import csv
++import difflib
++import hashlib
++import io
++import json
++import os
++import pathlib
++import subprocess
++import zipfile
++
++ROOT=pathlib.Path(__file__).resolve().parents[2];os.chdir(ROOT)
++BASE=ROOT/"generated-artifacts/p212-a40";OUT=BASE/"final-source-checkpoint";OUT.mkdir(exist_ok=False)
++ENV={"PATH":os.environ["PATH"],"HOME":"/tmp","GIT_OPTIONAL_LOCKS":"0"}
++sha=lambda p:hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
++git=lambda *a:subprocess.check_output(["git",*a],env=ENV,text=True)
++def save(name,value):(OUT/name).write_text(json.dumps(value,indent=2)+"\n")
++def table(name,rows):
++    assert rows
++    keys=list(dict.fromkeys(k for r in rows for k in r))
++    with (OUT/name).open("w") as f:
++        w=csv.DictWriter(f,keys);w.writeheader()
++        w.writerows({k:"UNKNOWN" if v is None else json.dumps(v) if isinstance(v,(dict,list)) else v
++          for k,v in row.items()} for row in rows)
++source=json.loads(subprocess.check_output(["node","--input-type=module","-e",
++  "import{sourceIdentity}from'./scripts/p212/source-identity.mjs';console.log(JSON.stringify(sourceIdentity()))"],
++  env=ENV,text=True))
++baseline=json.loads((BASE/"baseline/receipt.json").read_text())
++receipt=json.loads((BASE/"build/receipt.json").read_text())
++correction=json.loads((BASE/"verification-correction/receipt.json").read_text())
++assert receipt["sourceStable"] and correction["sourceStable"]
++postCorrection=[p for p in sorted(set(source["files"])|set(correction["source"]["files"]))
++  if source["files"].get(p)!=correction["source"]["files"].get(p)]
++assert set(postCorrection)<=set(["scripts/p212/package-a40.py"])
++toolDelta=[p for p in sorted(set(source["files"])|set(receipt["source"]["files"]))
++  if source["files"].get(p)!=receipt["source"]["files"].get(p)]
++assert set(toolDelta)<=set(["scripts/p212/package-a40.py","scripts/p212/run-a40.py","scripts/p212/loader-a40.mjs"])
++relative=lambda p:str(pathlib.Path(p).resolve().relative_to(ROOT))
++assert all(pathlib.Path(p).is_file() and (sha(p)==h or relative(p) in toolDelta)
++  for r in receipt["commands"] for p,h in r["inputs"].items())
++assert all(pathlib.Path(p).is_file() and (sha(p)==h or relative(p) in postCorrection)
++  for r in correction["commands"] for p,h in r["inputs"].items())
++currentSuccess=all(r["exitCode"]==0 for r in receipt["commands"] if r["label"] not in
++  ["changed-storage-types","new-node-loader","diff-check"]) and all(r["exitCode"]==0 for r in correction["commands"])
++assert git("rev-parse","HEAD").strip()==baseline["head"]
++assert git("branch","--show-current").strip()==baseline["branch"]
++assert git("diff","--cached","--name-status")==baseline["staged"]
++git("diff","--check")
++preserved={}
++for name in ["protected","health","historical"]:
++    rows=json.loads((BASE/f"baseline/{name}-preservation.json").read_text())
++    assert all(sha(r["path"])==r["expected"] for r in rows)
++    preserved[name]=len(rows);save(name+"-preservation.json",rows)
++paths=sorted(set(git("diff","--name-only",baseline["head"]).splitlines()+
++  git("ls-files","--others","--exclude-standard").splitlines()))
++assert all(p.startswith(("artifacts/rahal/lib/rawEvidence/persistence/","scripts/p212/")) for p in paths)
++new=git("ls-files","--others","--exclude-standard").splitlines()
++changed=[]
++diff=git("diff","--binary",baseline["head"])
++for p in paths:
++    old="" if p in new else git("show",baseline["head"]+":"+p)
++    current=pathlib.Path(p).read_text()
++    lines=list(difflib.ndiff(old.splitlines(),current.splitlines()))
++    changed.append({"status":"A" if p in new else "M","path":p,"sha256":sha(p),"bytes":pathlib.Path(p).stat().st_size,
++      "insertions":sum(s.startswith("+ ") for s in lines),"deletions":sum(s.startswith("- ") for s in lines)})
++for p in new:diff+="".join(difflib.unified_diff([],pathlib.Path(p).read_text().splitlines(True),fromfile="/dev/null",tofile="b/"+p))
++save("source-manifest.json",source);save("changed-files.json",changed);save("build-receipt.json",receipt)
++save("verification-correction.json",correction)
++save("tested-source-binding.json",{"initialBuildSourceSHA256":receipt["source"]["sha256"],
++  "currentSourceSHA256":source["sha256"],"postBuildToolAndFixtureDelta":toolDelta,
++  "correctedVerificationSourceSHA256":correction["source"]["sha256"],"postCorrectionPackagingOnlyDelta":postCorrection,
++  "allProductionAndNativeRegressionInputsExact":True,"typecheckConfigurationCorrected":True,
++  "loaderFixtureRerunOnlyAfterAddingLoadedSupportEvidence":True,"allCurrentChecksSucceeded":currentSuccess,
++  "historicalInitialTypecheckExit":next(r["exitCode"] for r in receipt["commands"] if r["label"]=="changed-storage-types")})
++save("source-preservation.json",{"baseline":baseline["source"]["sha256"],"current":source["sha256"],
++  "baselineFileCount":len(baseline["source"]["files"]),"currentFileCount":len(source["files"]),
++  "changed":[p for p in paths],"preserved":preserved,"legitimateDescendantHEAD":baseline["head"],
++  "currentCorrectionSourceExact":not postCorrection,"initialBuildToolAndFixtureDelta":toolDelta,
++  "postCorrectionPackagingOnlyDelta":postCorrection})
++save("unchanged-files.json",[{"path":p,"sha256":h} for p,h in source["files"].items()
++  if p in baseline["source"]["files"] and baseline["source"]["files"][p]==h])
++(OUT/"full-unified.diff").write_text(diff)
++(OUT/"incremental-from-a39.diff").write_text(diff)
++(OUT/"cumulative-from-a38.diff").write_text((BASE/"baseline/descendant.diff").read_text()+diff)
++(OUT/"git-name-status.txt").write_text("\n".join(r["status"]+"\t"+r["path"] for r in changed)+"\n")
++(OUT/"git-stat.txt").write_text(git("diff","--stat")+"\nIncluding added files (complete counts):\n"+
++  "\n".join(f"{r['path']} | +{r['insertions']} -{r['deletions']}" for r in changed)+"\n")
++save("git-state.json",{"head":baseline["head"],"branch":baseline["branch"],"worktree":git("status","--short"),
++  "staged":git("diff","--cached","--name-status"),"historyModified":False})
++def jsonlines(path):
++    return [json.loads(s) for s in pathlib.Path(path).read_text().splitlines() if s.startswith("{")]
++commands={r["label"]:r for r in receipt["commands"]}
++policy=jsonlines(BASE/"build/source-policy.stdout") if (BASE/"build/source-policy.stdout").exists() else []
++terms=[r for r in policy if r["event"]=="a40-production-term"]
++fileplans=[r for r in policy if r["event"]=="a40-production-file-plan"]
++prior=json.loads((ROOT/"generated-artifacts/p212-a38/final/matrices.json").read_text())
++save("retained-r3-matrix.json",prior["r3"]);save("retained-r5-matrix.json",prior["r5"])
++save("retained-catalog-matrix.json",prior["catalog"])
++table("catalog-object-matrix.csv",[{"kind":kind,"definition":row,
++  "qualification":"historical evidence retained unchanged, not new mandatory acceptance"}
++  for kind in ["tables","explicitIndexes","autoindexes"] for row in prior["catalog"]["expected"][kind]])
++table("catalog-foreign-key-matrix.csv",[{"ordinal":i,"definition":row,"newCOMMITAcceptance":"NOT_RUN_U2_OPEN"}
++  for i,row in enumerate(prior["catalog"]["expected"]["foreignKeys"])])
++phases=["BOOTSTRAP","LOAD","COPY","INSPECT","TRANSFER","COMPARE","RECOVER","TERMINATE"]
++r3=[]
++for term in terms:
++    path="artifacts/rahal/lib/rawEvidence/persistence/"+term["source"]
++    assert path in source["files"],path
++    for phase in phases:r3.append({**term,"phase":phase,"sourcePath":path,"sourceSHA256":source["files"][path],
++      "maximumPayloadBytes":None,"metadataBytes":None,"simultaneousInstances":None,"actorMultiplicity":None,
++      "firstLivePhase":"BOOTSTRAP","lastLivePhase":"TERMINATE","exactLifetimeProof":None,
++      "phasePeak":None,"enforcement":"native evaluator refuses before Scratch",
++      "productionHashEvidencePopulated":False,"buildTimeSourceBindingIsNotPolicyAuthority":True})
++table("r3-allocation-and-phase-matrix.csv",r3)
++additionalSites=[
++  ("native envelope term/phase buffers","resourceEnvelopeA40.node.h","r40_evaluate/r40_reserve"),
++  ("five-slot bootstrap/receipt frames","runtimeBootstrapA40.node.h","r40_child_table/r40_parent_receipt"),
++  ("interpreter resolver pinned path buffers","interpreterPinA40.node.h","interpreter_pin40"),
++  ("donor/receiver kernel pin retention","runtimeTransportA39.node.h","right_pin40/transport_commit39"),
++  ("native fixed source arena and N-API Buffer copy","runtimeActorA40.node.c","read_source40"),
++  ("module hook manifest/maps/receipts","moduleBoundaryA40.node.mjs","installModuleBoundary40"),
++  ("self-mm pagemap region arrays/registration","cowObserverA40.node.h","r40_cow_open/r40_cow_scan"),
++  ("ten-category namespace object pool","localStorageA40.node.h","r40_local_init/r40_local_create"),
++  ("signed provider canonical-body buffers","providerReservationA40.node.h","r40_provider_reserve/r40_provider_release"),
++  ("supplemental lineage JS maps","runtimeEvidenceA40.node.ts","RuntimeEvidence40.observe/finish")]
++table("r3-additional-discovered-sites.csv",[{"obligation":name,
++  "sourcePath":"artifacts/rahal/lib/rawEvidence/persistence/"+file,
++  "sourceSHA256":source["files"]["artifacts/rahal/lib/rawEvidence/persistence/"+file],
++  "function":function,"phase":phase,"maximumPayload":None,"maximumMetadata":None,
++  "maximumInstances":None,"actorMultiplicity":None,"productionPreallocationCoverage":"INCOMPLETE",
++  "lifetime":"conservative all-phase coexistence; true destructor not globally established","status":"OPEN"}
++  for name,file,function in additionalSites for phase in phases])
++save("r3-policy-result.json",{"nativePolicyRows":terms,"phases":phases,"peak":None,"dynamicPeak":None,
++  "fixedRuntime":None,"fixedMetadata":None,"headroom":None,"hardCeiling":None,"cgroupBackstop":"NOT_ESTABLISHED",
++  "formula":"max_p(fixedRuntime+fixedMetadata+headroom+sum(active[p]*actors*instances*(payload+metadata)))",
++  "byteIssuer":"existing single Guardian R39Ledger","evaluator":"resourceEnvelopeA40.node.h",
++  "productionPolicy":"INCOMPLETE_REFUSED","finitePolicyFixtureIsNotProduction":True})
++nativeRows=jsonlines(BASE/"build/new-mechanisms.stdout") if (BASE/"build/new-mechanisms.stdout").exists() else []
++names=["MAIN","WAL","SHM","SQLiteTemp","WorkerFiles","Scratch","Registry","CleanupJournal","RecoveryMetadata","Other"]
++r5=[]
++for category,name in enumerate(names):
++    row=next((p for p in fileplans if p["category"]==category),{})
++    observed=next((p for p in nativeRows if p["event"]=="a40-local-category-fixture" and p["category"]==category),None)
++    r5.append({"category":category,"name":name,"productionSourcePlan":row,
++      "productionMaximumBytes":None,"productionMetadataBytes":None,"productionInodes":None,"productionEntries":None,
++      "localMechanism":"native source token; pinned dirfd; count-limited slots; reserve before create; KEEP_SIZE; identity/block readback",
++      "newMechanismFixture":observed,"LOCAL_GUEST_RESERVATION":"PARTIAL_MECHANISM_ONLY",
++      "productionCallsiteCoverage":"INCOMPLETE","namespaceJournalIntegration":"INCOMPLETE",
++      "OUTER_PROVIDER_RESERVATION":"UNKNOWN","providerRelease":None,"aggregateRelease":"RETAINED",
++      "R5":"OPEN"})
++table("r5-ten-category-matrix.csv",r5)
++save("storage-layer-results.json",{"LOCAL_GUEST_RESERVATION":{"status":"PARTIAL","productionReserved":False,
++  "metadataReserved":False,"categories":r5},
++  "OUTER_PROVIDER_RESERVATION":{"status":"UNKNOWN","verifier":None,"approvedKey":None,
++    "providerReceipt":None,"releaseReceipt":None}})
++save("provider-interface-evidence.json",{
++  "inspection":"Official Replit documentation search; supplied Owner adoption register; available authorized project context",
++  "query":"App filesystem remote block storage workspace signed capacity reservation release API metadata inode copy on write volume lease",
++  "officialSearchResult":"App Storage documentation and SDKs; no signed filesystem volume reserve/release contract established",
++  "urls":["https://docs.replit.com/features/data-and-storage/object-storage",
++    "https://docs.replit.com/features/sdks/object-storage-javascript-sdk"],
++  "boundary":"No approved provider endpoint, signing key or authoritative workspace/volume/lease binding was supplied or established. This is not proof that no private provider API exists.",
++  "requiredEvidence":["approved control-plane provider/key pin","authoritative workspace/volume/lease identifiers",
++    "signed ten-category bytes/metadata/inode/entry reserve","COW/snapshot/replication reserve","exact signed release and final reclaim"],
++  "privateEndpointsOrCredentialsAccessed":False,"liveR2Access":False})
++runtime=[
++  {"area":"controlled inherited roots","source":"runtimeBootstrapA40.node.h; runtimeTraceA28.node.c",
++   "implementation":"explicit clean: five-slot native launch ABI, source pins, authenticated 96-byte receipt, close_range, execveat",
++   "verification":"new actual fork/bootstrap/exec fixture; full tracer/Owner integration NOT_RUN",
++   "remaining":"legacy fd:10/fd:80 broker remains incompatible and UNKNOWN; no contract rewrite"},
++  {"area":"SCM_RIGHTS","source":"runtimeTransportA39.node.h",
++   "implementation":"actual isolated sender pre-pin and receiver pidfd pin, object identity comparison, retained donor pins",
++   "verification":"compiled; not all-actor acceptance",
++   "remaining":"OFD/endpoint/lifetime/all-actor closure UNPROVED; no kcmp workaround"},
++  {"area":"clone3","source":"runtimeTraceA28.node.c; runtimeEvidenceA40.node.ts",
++   "implementation":"exact 64/80/88-byte entry ABI, all fields, checked flags, parent TID readback on success",
++   "verification":"compiled/typechecked only",
++   "remaining":"child TID post-state/clear and signal/death paths UNPROVED; PIDFD/set_tid/cgroup/unknown flag routes refuse"},
++  {"area":"interpreter","source":"interpreterPinA40.node.h; runtimeTraceA28.node.c",
++   "implementation":"pin each directory/symlink inode, read exact pinned link, final same-inode read/hash, recursive bounded ELF parse",
++   "verification":"compiled; not new runtime mapping qualification",
++   "remaining":"kernel interpreter VMA/load bias, every DSO and private relocation policy UNPROVED"},
++  {"area":"JS/TS sources","source":"runtimeActorA40.node.c; moduleBoundaryA40.node.mjs",
++   "implementation":"public synchronous hooks; native no-follow dir-relative source reads; hash same returned bytes; module format/edge receipts",
++   "verification":"new frozen-Node/N-API loader fixture and unmanifested/symlink/hash negative cases",
++   "remaining":"manifest authority/DSO mapping/tamper resistance/all-Worker preload not established; component not application-activated"},
++  {"area":"COW","source":"cowObserverA40.node.h; runtimeActorA40.node.c",
++   "implementation":"self-mm UFFD feature negotiation, WP registration, zeroed bounded PAGEMAP_SCAN vectors, exact walk_end, one-interval file transitions",
++   "verification":"compiled; self-mm prepare only in new Node fixture",
++   "remaining":"no supervisor transfer or all-range registration; anonymous fork COW UNKNOWN; no numeric production cowPages"}
++]
++table("runtime-mapping-matrix.csv",runtime)
++nodeRows=jsonlines(BASE/"verification-correction/new-node-loader.stdout")
++save("new-node-loader-evidence.json",nodeRows)
++save("retained-cow-observation.json",{"source":"build/new-node-loader.stdout",
++  "rows":[r for r in jsonlines(BASE/"build/new-node-loader.stdout") if r["event"]=="a40-node-self-mm-prepare"],
++  "nativePrimitiveInputChanged":False,"reprobed":False,"fullCOWCoverage":False})
++save("runtime-route-matrix.json",{
++  "supportedSubset":["source-capped FD primitives retained from A39","controlled SOCK_SEQPACKET A27 frames","explicit clean: launcher component"],
++  "explicitRefusals":["unknown endpoints/concurrent unpairable operations","io_uring and uncontrolled pidfd_getfd",
++    "clone3 unsupported size/flags/PIDFD/set_tid/cgroup","unmanifested module and no-follow path violation",
++    "whole-engine unknown allocation","selected copier O_CREAT before native capacity/site proof"],
++  "allReachableRoutesInventoried":False,"runtimeClosureComplete":False})
++save("upstream-adoption.json",{"externalSourceCopied":False,"dependencyChanges":False,
++  "basis":"Owner public API contracts implemented originally; no CRIU/LTP/fio/crun source vendored",
++  "missingAttachment":"All four A40 attachments are prose; referenced native/ sources and validate-a40-helpers.sh are absent",
++  "licenseDecisionNeededBeforeAnyFutureCopy":True,"fullUpstreamCommitPins":"NOT_APPLICABLE_NO_EXTERNAL_SOURCE_COPY"})
++gates=receipt["gates"];save("gates.json",gates)
++blockers=[
++  "R3 native evaluator is integrated but the production manifest remains incomplete; Node/V8/native/SQLite/kernel metadata, actor and lifetime bounds/hard ceiling are unproved.",
++  "Five-slot launch is an explicit controlled ABI; the actual retained Owner/broker fd:10/fd:80 contract has not been migrated or qualified.",
++  "All actor/TID/OFD lifecycle, clone child post-state, interpreter/DSO load bias, private relocation and kernel VMA identity remain incomplete.",
++  "Loader source-byte binding is implemented as a component; public hook tampering, manifest authority, native DSO mapping and all Worker preload receipts remain unproved.",
++  "COW self-mm primitive is not fully coupled to the independent tracer/FD/VMA graph; no full page/mapping coverage or anonymous fork-COW proof exists.",
++  "Ten-category local helper has real extent/object behavior but complete production source-site/VFS/metadata/journal integration is NOT complete.",
++  "Outer-provider endpoint, approved key, signed workspace/volume/lease reservation and exact release receipt are not established.",
++  "Mandatory U2 acceptance remains NOT_RUN_SOURCE_INCOMPLETE; later units cannot activate."]
++save("remaining-blockers.json",blockers)
++table("commands.csv",[{"label":r["label"],"exitCode":r["exitCode"],"command":r["command"],"inputs":r["inputs"],
++  "outputs":{k:r[k] for k in ["stdout","stderr"]}} for r in [*receipt["commands"],*correction["commands"]]])
++save("retained-not-rerun.json",{"A39Archive":baseline["priorArchiveSHA256"],
++  "catalogAndPriorEvidence":"retained as historical, not represented as current integrated acceptance",
++  "A39BatchRerun":False,"unchangedKernelProbesRerun":False})
++report=f"""# A40.1 integrated source checkpoint — directive NOT complete
++
++Branch `{baseline['branch']}`, unchanged HEAD `{baseline['head']}`.
++The live clean descendant exactly matched A39 source `{baseline['source']['sha256']}`.
++Current and tested source: `{source['sha256']}` ({len(source['files'])} files).
++Changed files: {len(changed)}. Exact complete files and diffs accompany this report.
++Preserved inventories: {json.dumps(preserved)}.
++
++## Actual production changes
++- The Guardian now invokes a checked eight-phase native envelope evaluator instead of an all-zero policy literal. The existing R39 ledger remains the only byte issuer. Production bounds are still incomplete and refuse.
++- Added an explicit five-slot clean launcher and authenticated fixed-size parent receipt; legacy broker contracts remain unchanged and unqualified.
++- Actual tracer transport now pins donor and received kernel objects; clone3 records exact entry ABI and parent output; interpreter directory/symlink/file pins supplement, not replace, VMA proof.
++- Added native pinned-byte loader and public synchronous hook components. The native addon is exercised under the frozen Node executable, not activated in the application.
++- Added self-mm UFFD/PAGEMAP_SCAN source and a Node-side FD preparation method. No missing permissions, page coverage or anonymous COW proof is inferred.
++- Added ten-category local storage/object mechanisms and an interface-only provider adapter. The actual copier now requests native preflight BEFORE selected O_CREAT, closing a post-open-only window. Full local production/VFS/journal integration is unfinished.
++
++## Verification and limits
++Current affected-source checks successful: **{currentSuccess}**.
++The first typecheck command lacked the workspace's Node type-root option; it failed with missing Node types, not unrelated API errors. The corrected storage-only command passed. Its failed receipt is retained unchanged.
++Only the loader fixture was rerun to add actual loaded support-library path/hash/maps evidence. All production and native-regression source inputs stayed exact. The only post-build changes were verification/packaging tools and this loader fixture: `{toolDelta}`.
++Only changed-source builds and new behavior fixtures were requested. Exact commands, dependency hashes, tool identities, explicit secret-free child environments and raw output are included.
++Runtime/support hashes were checked with two independent tools before and after Node execution. Production, native regressions and loader fixture stayed exact after corrected verification. Subsequent packaging-only delta: `{postCorrection}`.
++No full API typecheck, A39 batch, unchanged kernel capability batch or mandatory acceptance was rerun.
++These results are **BUILD_VERIFIED components**, not FINAL_ACCEPTANCE_VERIFIED or UNIT_CLOSED.
++
++## Remaining blockers
++"""+'\n'.join('- '+b for b in blockers)+f"""
++
++## Gates and preservation
++{json.dumps(gates,indent=2)}
++
++No commits, pushes, branch/history operations, promotion, installation, environment/configuration changes, API/workflow restart, deployment, migration, live database or R2 access occurred.
++Temporary fixtures only, with dedicated unique private directories; uncertain local namespace/charges were retained.
++Referenced helper source files were NOT attached. Equivalent components were implemented originally; no external source was silently copied.
++This is substantial source progress, **not full A40 completion**, not full local R5 closure, and not permission to activate U3/U4.
++"""
++(OUT/"report.md").write_text(report)
++# Archive includes complete canonical current source, all changed files, every
++# baseline/build byte, supplied Owner inputs, full prior source/evidence ZIP.
++payloads={}
++def add(path,name):
++    data=pathlib.Path(path).read_bytes()
++    assert name not in payloads;payloads[name]=data
++for p in source["files"]:add(p,"source/"+p)
++for row in changed:add(row["path"],"changed-source/"+row["path"])
++for folder in [BASE/"baseline",BASE/"build",BASE/"verification-correction",OUT]:
++    for p in sorted(folder.rglob("*")):
++        if p.is_file():add(p,str(p.relative_to(BASE)))
++for p in sorted((ROOT/"attached_assets").glob("*A40*")):add(p,"owner-inputs/"+p.name)
++readme=ROOT/"attached_assets/README_SEND_TO_REPLIT_1795304025515.md";add(readme,"owner-inputs/"+readme.name)
++priorzip=ROOT/"generated-artifacts/p212-a39/final/A39-complete-source-and-evidence.zip"
++assert sha(priorzip)==baseline["priorArchiveSHA256"]
++add(priorzip,"historical/A39-complete-source-and-evidence.zip")
++for label in ["native","policy","loader"]:
++    meta=BASE/f"build/{label}-fixture.json"
++    if not meta.exists():continue
++    folder=pathlib.Path(json.loads(meta.read_text())["path"])
++    assert str(folder).startswith("/tmp/rahal-p212-a40-")
++    for p in sorted(folder.rglob("*")):
++        if p.is_file() and not p.is_symlink():add(p,"fixtures/"+label+"/"+str(p.relative_to(folder)))
++correctedFixture=pathlib.Path(correction["loaderFixture"])
++assert str(correctedFixture).startswith("/tmp/rahal-p212-a40-")
++for p in sorted(correctedFixture.rglob("*")):
++    if p.is_file() and not p.is_symlink():add(p,"fixtures/corrected-loader/"+str(p.relative_to(correctedFixture)))
++manifest={name:{"bytes":len(data),"sha256":hashlib.sha256(data).hexdigest()} for name,data in sorted(payloads.items())}
++payloads["archive-content-manifest.json"]=(json.dumps(manifest,indent=2)+"\n").encode()
++def build():
++    out=io.BytesIO()
++    with zipfile.ZipFile(out,"w",compression=zipfile.ZIP_STORED) as z:
++        for name,data in sorted(payloads.items()):
++            item=zipfile.ZipInfo(name,(1980,1,1,0,0,0));item.external_attr=0o100644<<16
++            z.writestr(item,data)
++    return out.getvalue()
++first=build();second=build();assert first==second
++archive=OUT/"A40-complete-source-and-evidence.zip";archive.write_bytes(first)
++with zipfile.ZipFile(archive) as z:
++    assert z.testzip() is None and set(z.namelist())==set(payloads)
++    assert all(z.read(k)==v for k,v in payloads.items())
++save("archive-content-manifest.json",manifest)
++save("archive-verification.json",{"path":str(archive.relative_to(ROOT)),"sha256":sha(archive),"bytes":len(first),
++  "payloads":len(payloads),"twoDeterministicBuildsIdentical":True,"allPayloadsVerified":True,
++  "sourceSHA256":source["sha256"],"allProductionAndNativeRegressionInputsStillExact":True,
++  "postBuildToolAndFixtureDelta":toolDelta,"allCurrentChecksSucceeded":currentSuccess,"preserved":preserved})
++print(json.dumps({"archive":str(archive.relative_to(ROOT)),"sha256":sha(archive),"bytes":len(first),
++  "filesChanged":len(changed),"sourceSHA256":source["sha256"],"allCurrentChecksSucceeded":currentSuccess},indent=2))
+--- /dev/null
++++ b/scripts/p212/policy-a40.c
+@@ -0,0 +1,23 @@
++/* Read-only native policy/source inventory; no application/service startup. */
++#define main retained_guardian_main40
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c"
++#undef main
++#include <assert.h>
++int main(int argc,char **argv){
++  assert(argc==2&&!strncmp(argv[1],"/tmp/rahal-p212-a40-",20));
++  root=open(argv[1],O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);assert(root>=0);
++  struct stat st;assert(!fstat(root,&st)&&st.st_uid==geteuid()&&(st.st_mode&0777)==0700);
++  state.rootIno=st.st_ino;state.owner=getpid();state.ownerStart=a27_start(getpid());
++  assert(!engine_admit39()&&!root_reservation39&&engine_clear39());
++  assert(faccessat(root,".a39-reservations",F_OK,AT_SYMLINK_NOFOLLOW)<0&&errno==ENOENT);
++  R40Manifest manifest=production_manifest40();
++  for(unsigned i=0;i<manifest.count;i++){
++    const R40Term *t=&manifest.terms[i];
++    printf("{\"event\":\"a40-production-term\",\"id\":\"%s\",\"source\":\"%s\",\"function\":\"%s\",\"allocator\":\"%s\",\"admission\":\"%s\",\"destructor\":\"%s\",\"knownPayloadOnly\":%llu,\"evidence\":%u,\"phases\":%u,\"wholeTermFinite\":false}\n",
++      t->id,t->source,t->function,t->allocator,t->admission,t->destructor,
++      (unsigned long long)t->payload,t->evidence,t->phases);
++  }
++  for(unsigned i=0;i<10;i++)printf("{\"event\":\"a40-production-file-plan\",\"category\":%u,\"sourceToken\":\"%llu\",\"knownPayloadOnly\":%llu,\"evidence\":%u,\"wholeCategoryFinite\":false}\n",
++    i,(unsigned long long)file_plans40[i].sourceToken,(unsigned long long)file_plans40[i].maximumBytes,file_plans40[i].evidence);
++  assert(!close(root));return 0;
++}
+--- /dev/null
++++ b/scripts/p212/run-a40.py
+@@ -0,0 +1,123 @@
++"""One changed-source build pass and new mechanism regressions only.
++Not final mandatory acceptance. Explicit secret-free child environments.
++No service, configuration, installation, migration, Git mutation or live DB."""
++import datetime
++import hashlib
++import json
++import os
++import pathlib
++import resource
++import shutil
++import subprocess
++import sys
++import tempfile
++import time
++
++ROOT=pathlib.Path(__file__).resolve().parents[2];os.chdir(ROOT)
++OUT=ROOT/"generated-artifacts/p212-a40/build"
++OUT.mkdir(exist_ok=False)
++ENV={"PATH":os.environ["PATH"],"HOME":"/tmp","TMPDIR":"/tmp","GIT_OPTIONAL_LOCKS":"0"}
++sha=lambda p:hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
++def identity():
++    return json.loads(subprocess.check_output(["node","--input-type=module","-e",
++      "import{sourceIdentity}from'./scripts/p212/source-identity.mjs';console.log(JSON.stringify(sourceIdentity()))"],
++      env=ENV,text=True))
++SOURCE=identity();records=[]
++def limits():
++    resource.setrlimit(resource.RLIMIT_CPU,(60,60))
++    resource.setrlimit(resource.RLIMIT_FSIZE,(16777216,16777216))
++    resource.setrlimit(resource.RLIMIT_NOFILE,(256,256))
++    resource.setrlimit(resource.RLIMIT_CORE,(0,0))
++def run(label,args,env=None,inputs=(),discover=False):
++    args=list(map(str,args));paths={str(p) for p in inputs}
++    paths.update(a for a in args if pathlib.Path(a).is_file())
++    if discover:
++        code,text=run(label+"-inputs",["cc",*[a for a in args if a.startswith(("-I","-D"))],
++          "-M",next(a for a in args if a.endswith(".c"))])
++        if code:return code,text
++        paths.update(text.replace("\\\n"," ").split(":",1)[1].split())
++    hashes={p:sha(p) for p in sorted(paths)}
++    tool=shutil.which(args[0],path=ENV["PATH"]);start=time.monotonic()
++    try:
++        p=subprocess.run(args,env=env or ENV,capture_output=True,timeout=120,preexec_fn=limits)
++        code,stdout,stderr=p.returncode,p.stdout,p.stderr
++    except (subprocess.TimeoutExpired,OSError) as e:code,stdout,stderr=124,b"",str(e).encode()
++    outputs={}
++    for suffix,data in [("stdout",stdout),("stderr",stderr)]:
++        path=OUT/(label+"."+suffix);path.write_bytes(data)
++        outputs[suffix]={"path":str(path.relative_to(ROOT)),"sha256":sha(path)}
++    dest=args[args.index("-o")+1] if "-o" in args else None
++    records.append({"label":label,"command":args,"exitCode":code,"inputs":hashes,
++      "inputsStable":all(sha(p)==h for p,h in hashes.items()),"sourceSHA256":SOURCE["sha256"],
++      "tool":{"path":str(pathlib.Path(tool).resolve()),"sha256":sha(tool)} if tool else None,
++      "environment":env or ENV,"started":datetime.datetime.now(datetime.timezone.utc).isoformat(),
++      "elapsedSeconds":time.monotonic()-start,
++      "artifact":{"path":dest,"sha256":sha(dest)} if dest and pathlib.Path(dest).is_file() else None,**outputs})
++    print(label,code,flush=True)
++    return code,stdout.decode(errors="replace")
++native="artifacts/rahal/lib/rawEvidence/persistence/"
++headers=ROOT/"generated-artifacts/p212-a33/runtime-recovery-public-verifier/headers/node-v26.13.0/include/node"
++node=ROOT/"generated-artifacts/p212-a33/runtime-recovery-public-verifier/runtime/node-v26.13.0-linux-x64/bin/node"
++support=pathlib.Path("/nix/store/55byk2fn6548ni8ibgd2dyzpmk4z180w-gcc-12.2.0-lib/lib/libatomic.so.1")
++pins=[(node,"0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b"),
++      (support,"39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621")]
++PIN_RESULTS={}
++def verify_pins(stage):
++    rows=[]
++    for i,(path,expected) in enumerate(pins):
++        assert sha(path)==expected
++        code,text=run(stage+"-hash-"+str(i),["sha256sum",path])
++        assert code==0 and text.split()[0]==expected
++        code,text=run(stage+"-elf-"+str(i),["readelf","-h",path]);assert code==0 and "ELF64" in text and "X86-64" in text.upper()
++        rows.append({"path":str(path),"resolved":str(path.resolve()),"sha256":expected})
++    PIN_RESULTS[stage]=rows
++try:
++    verify_pins("before")
++    built={}
++    for label,file,flags,dest in [
++      ("guardian",native+"inspectionGuardianA27.node.c",[],OUT/"guardian"),
++      ("tracer",native+"runtimeTraceA28.node.c",[],OUT/"tracer"),
++      ("lease",native+"inspectionLeaseA27.node.c",["-shared","-fPIC","-I"+str(headers),"-ldl"],OUT/"lease.node"),
++      ("runtime-actor",native+"runtimeActorA40.node.c",["-shared","-fPIC","-pthread","-I"+str(headers)],OUT/"runtime-actor.node"),
++      ("source-policy","scripts/p212/policy-a40.c",[],OUT/"source-policy"),
++      ("new-mechanisms","scripts/p212/mechanisms-a40.c",[],OUT/"new-mechanisms")]:
++        code,_=run("build-"+label,["cc","-std=c11","-O2","-Wall","-Wextra","-Werror",*flags,file,"-o",dest],discover=True)
++        built[label]=code==0
++    if built["new-mechanisms"]:
++        fixture=pathlib.Path(tempfile.mkdtemp(prefix="rahal-p212-a40-"))
++        (OUT/"native-fixture.json").write_text(json.dumps({"path":str(fixture),"mode":oct(fixture.stat().st_mode),
++          "dev":fixture.stat().st_dev,"ino":fixture.stat().st_ino,"retained":True})+"\n")
++        run("new-mechanisms",[OUT/"new-mechanisms",fixture])
++    if built["source-policy"]:
++        fixture=pathlib.Path(tempfile.mkdtemp(prefix="rahal-p212-a40-"))
++        (OUT/"policy-fixture.json").write_text(json.dumps({"path":str(fixture),"retained":True})+"\n")
++        run("source-policy",[OUT/"source-policy",fixture])
++    if built["runtime-actor"]:
++        fixture=pathlib.Path(tempfile.mkdtemp(prefix="rahal-p212-a40-"))
++        (fixture/"value.mjs").write_text("export const value=42;\n")
++        (fixture/"unmanifested.mjs").write_text("throw Error('MUST_NOT_EXECUTE');\n")
++        (fixture/"entry.mjs").write_text(
++          "import{value}from'./value.mjs';if(value!==42)throw Error('VALUE');\n"
++          "let refused=false;try{await import('./unmanifested.mjs')}catch(e){refused=e.message==='A40_SOURCE_UNMANIFESTED'}\n"
++          "if(!refused)throw Error('UNMANIFESTED_EXECUTED');console.log(JSON.stringify({event:'a40-loader-fixture',value,unmanifestedRefused:refused,allWorkerCoverage:false}));\n")
++        (OUT/"loader-fixture.json").write_text(json.dumps({"path":str(fixture),"mode":oct(fixture.stat().st_mode),
++          "files":{p.name:sha(p) for p in fixture.iterdir()},"retained":True},indent=2)+"\n")
++        env={**ENV,"LD_LIBRARY_PATH":str(support.parent),"RAHAL_A40_FIXTURE":str(fixture),
++          "RAHAL_A40_ACTOR":str(OUT/"runtime-actor.node"),"RAHAL_A40_ACTOR_SHA256":sha(OUT/"runtime-actor.node")}
++        run("new-node-loader",[node,"--import",str(ROOT/"scripts/p212/loader-a40.mjs"),fixture/"entry.mjs"],
++          env=env,inputs=[*SOURCE["files"],*fixture.iterdir(),support])
++    types=["pnpm","exec","tsc","--noEmit","--skipLibCheck","--strict","--target","ES2022",
++      "--module","esnext","--moduleResolution","bundler","--allowImportingTsExtensions",
++      "--esModuleInterop","--typeRoots","artifacts/rahal/node_modules/@types","--types","node","--lib","es2022",
++      native+"runtimeClosureA28.node.ts",native+"runtimeEvidenceA40.node.ts"]
++    run("changed-storage-types",types,inputs=[p for p in SOURCE["files"] if p.endswith(".ts")])
++    run("diff-check",["git","diff","--check"])
++    verify_pins("after")
++finally:
++    current=identity()
++    result={"source":SOURCE,"sourceAfter":current,"sourceStable":current==SOURCE,
++      "commands":records,"runtimePins":PIN_RESULTS,"allCommandsSucceeded":all(r["exitCode"]==0 for r in records),
++      "mandatoryAcceptance":"NOT_RUN_SOURCE_INCOMPLETE","wholeEngineR3":"UNPROVED","fullLocalR5":"UNPROVED",
++      "OUTER_PROVIDER_RESERVATION":"UNKNOWN","gates":{"U1":"CLOSED","U2":"OPEN","U3":"NOT_ACTIVATED","U4":"NOT_ACTIVATED",
++        "applicationAdmission":"CLOSED","nativeMaterialization":"REFUSED","capacityStatus":"NOT_RESERVED","accounting.complete":False}}
++    (OUT/"receipt.json").write_text(json.dumps(result,indent=2)+"\n")

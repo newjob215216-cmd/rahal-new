@@ -1,0 +1,32 @@
+diff --git a/artifacts/api-server/src/routes/healthIntelligence.ts b/artifacts/api-server/src/routes/healthIntelligence.ts
+index 6a2cb97..1d3f526 100644
+--- a/artifacts/api-server/src/routes/healthIntelligence.ts
++++ b/artifacts/api-server/src/routes/healthIntelligence.ts
+@@ -273,23 +273,10 @@ router.get("/motorcycles/:motorcycleId/health/history", async (req, res) => {
+     // Legacy query parameters remain accepted and validated as view inputs.
+     // They neither select snapshots nor describe their original calculation.
+     // V9 has no persisted configuration tuple; absence must remain absence.
+-    const motorcycleId = Array.isArray(req.params.motorcycleId) ? req.params.motorcycleId[0] : req.params.motorcycleId;
+-    const t = await import("@workspace/db");
+-    await db.transaction(async (tx: any) => {
+-      await lockGarageOwner(tx, t, ownerId);
+-      await resolveAccessibleMotorcycle(tx, t, ownerId, motorcycleId);
+-    });
+-    const bike = (await db.execute(sql`select id from motorcycles where id=${motorcycleId} and owner_id=${ownerId} and deleted_at is null limit 1`)).rows[0];
+-    if (!bike) { res.status(404).json({ error: "Not found", code: "MOTORCYCLE_NOT_FOUND" }); return; }
+-    const ownership = (await db.execute(sql`select id from motorcycle_ownerships where motorcycle_id=${bike.id} and owner_id=${ownerId} and status='CURRENT' limit 1`)).rows[0];
+-    if (!ownership) { res.json({ motorcycleId: bike.id, snapshots: [] }); return; }
+-    const rows = (await db.execute(sql`select * from health_snapshots where motorcycle_id=${bike.id} and ownership_epoch=${ownership.id} order by calculated_at desc, id desc limit ${MAX_SNAPSHOTS}`)).rows;
+-    const snapshots = [];
+-    for (const row of rows) {
+-      const categories = (await db.execute(sql`select * from health_category_results where snapshot_id=${row.id} order by category_id limit 10`)).rows.map(healthCategoryDto);
+-      snapshots.push(healthSnapshotDto(row, categories));
+-    }
+-    res.json({ motorcycleId: bike.id, snapshots });
++    const motorcycleId = Array.isArray(req.params.motorcycleId) ? req.params.motorcycleId[0] : req.params.motorcyc    const {pool}=await import("@workspace/db");
++    const history=await readOwnedHealthHistory(pool,motorcycleId,ownerId);
++    if (!history) {res.status(404).json({error:"Not found",code:"MOTORCYCLE_NOT_FOUND"});return;}
++    res.json(history);napshots });
+   } catch (error: any) {
+     if (error instanceof GarageLockedError) { res.status(423).json({ error: error.message, code: error.code }); return; }
+     if (error?.code === "INVALID_APPLICABILITY_CONTEXT" || error?.code === "INVALID_SEVERE_USE_CONTEXT") {

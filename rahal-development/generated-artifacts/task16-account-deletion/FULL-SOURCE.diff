@@ -1,0 +1,2545 @@
+diff --git a/artifacts/api-server/package.json b/artifacts/api-server/package.json
+index 8c08ba3..83e0746 100644
+--- a/artifacts/api-server/package.json
++++ b/artifacts/api-server/package.json
+@@ -27,7 +27,7 @@
+     "test:phase16": "NODE_ENV=test API_SENSITIVE_RATE_LIMIT=2 vitest run --no-cache --testTimeout=120000 --hookTimeout=120000 src/test/phase16.integration.test.ts src/test/phase16.storage-data.test.ts",
+     "test:phase17": "NODE_ENV=test vitest run --no-cache --testTimeout=120000 --hookTimeout=120000 src/lib/phase17Ride.test.ts src/lib/privateHistory.test.ts src/test/phase17.integration.test.ts",
+     "test:phase18": "NODE_ENV=test vitest run --no-cache --testTimeout=120000 --hookTimeout=120000 src/test/phase18.integration.test.ts",
+-    "test:integration": "NODE_ENV=test vitest run --no-cache --testTimeout=120000 --hookTimeout=120000 src/test/phase1.integration.test.ts src/test/phase6.integration.test.ts src/test/phase7.integration.test.ts src/test/phase8.integration.test.ts src/test/phase9.integration.test.ts src/test/phase10.integration.test.ts src/test/phase11.integration.test.ts src/test/phase12.integration.test.ts src/test/phase13.integration.test.ts"
++    "test:integration": "NODE_ENV=test vitest run --no-cache --testTimeout=120000 --hookTimeout=120000 src/test/phase1.integration.test.ts src/test/phase6.integration.test.ts src/test/phase7.integration.test.ts src/test/phase8.integration.test.ts src/test/phase9.integration.test.ts src/test/phase10.integration.test.ts src/test/phase11.integration.test.ts src/test/phase12.integration.test.ts src/test/phase13.integration.test.ts src/test/accountDeletion.integration.test.ts src/test/accountDeletionCorrections.integration.test.ts src/test/accountDeletionSecondPass.integration.test.ts src/test/accountDeletionRecovery.integration.test.ts"
+   },
+   "dependencies": {
+     "@aws-sdk/client-s3": "^3.1145.0",
+diff --git a/artifacts/api-server/src/index.ts b/artifacts/api-server/src/index.ts
+index c170c2b..29dc45b 100644
+--- a/artifacts/api-server/src/index.ts
++++ b/artifacts/api-server/src/index.ts
+@@ -5,6 +5,7 @@ import { reconcileAiMediaCleanup } from "./lib/aiMediaCleanup";
+ import { reconcilePrivateObjectCleanup } from "./lib/privateObjectCleanup";
+ import { purgeExpiredDeletedRides, reconcileExpiredRideDiscards } from "./routes/ride";
+ import { recoverAbandonedCredits } from "./lib/creditRecovery";
++import { runAccountDeletionBatch } from "./lib/accountDeletionWorker";
+ 
+ const rawPort = process.env["PORT"];
+ 
+@@ -82,6 +83,15 @@ const reconcilePrivateObjects = async () => {
+ void reconcilePrivateObjects();
+ const privateCleanupTimer = setInterval(() => void reconcilePrivateObjects(), 60 * 1000);
+ privateCleanupTimer.unref();
++let sweepingAccountDeletion = false;
++const accountDeletionTimer = setInterval(async () => {
++  if (sweepingAccountDeletion) return;
++  sweepingAccountDeletion = true;
++  try { await runAccountDeletionBatch(await import("@workspace/db")); }
++  catch { logger.error({ category: "ACCOUNT_DELETION_WORKER_FAILED" }, "Account deletion worker failed"); }
++  finally { sweepingAccountDeletion = false; }
++}, 60_000);
++accountDeletionTimer.unref();
+ const recoverCredits = async () => {
+   try { await recoverAbandonedCredits(await import("@workspace/db")); }
+   catch { logger.error({ category: "CREDIT_RECOVERY_FAILED" }, "Credit recovery failed"); }
+diff --git a/artifacts/api-server/src/lib/accountDeletion.ts b/artifacts/api-server/src/lib/accountDeletion.ts
+index 0878f64..19543e5 100644
+--- a/artifacts/api-server/src/lib/accountDeletion.ts
++++ b/artifacts/api-server/src/lib/accountDeletion.ts
+@@ -5,7 +5,9 @@ import { isPrivateObjectPath } from "./objectStorage";
+ import { lockDeletionOwner } from "./accountDeletionState";
+ export { hasDeletionRequest } from "./accountDeletionState";
+ 
+-export const DELETION_DISCLOSURE_VERSION = "2026-10-26.1";
++// 0066 stores the original disclosure version. The current UI disclosure is
++// validated independently, and all recoverable requests have an attempt ID.
++export const DELETION_DISCLOSURE_VERSION = "2026-11-24.1";
+ export const DELETION_CONFIRMATION = "DELETE MY ACCOUNT";
+ type Executor = { execute: (query: any) => Promise<any> };
+ 
+@@ -13,7 +15,12 @@ type Executor = { execute: (query: any) => Promise<any> };
+  * are exposed. Only controlled category/reason identifiers and counts. */
+ export async function deletionStatus(db: Executor, userId: string) {
+   const result = await db.execute(sql`
+-    select r.id,r.status,r.disclosure_version,r.created_at,r.updated_at,r.last_error,
++    select coalesce(r.attempt_id,r.id) as id,r.status,
++      coalesce(r.lifecycle_disclosure_version,r.disclosure_version) as disclosure_version,
++      r.created_at,r.updated_at,r.last_error,r.lifecycle_state as "lifecycleState",
++      r.recovery_until as "recoveryUntil", clock_timestamp() as "serverTime",
++      r.attempt_id is null as "legacyReviewRequired",
++      (r.lifecycle_state='DELETION_PENDING' and r.recovery_until>clock_timestamp()) as "canCancel",
+       coalesce((select jsonb_agg(jsonb_build_object(
+         'category',o.category,'status',o.status,'reason',o.reason,
+         'evidence_count',o.evidence_count,'updated_at',o.updated_at) order by o.category)
+@@ -21,46 +28,112 @@ export async function deletionStatus(db: Executor, userId: string) {
+       coalesce((select jsonb_agg(jsonb_build_object('id',m.id,'revision',m.revision,'model',m.model))
+         from motorcycles m where m.owner_id=r.user_id and m.deleted_at is not null
+         and m.purge_at>now()),'[]'::jsonb) as "recoveryMotorcycles"
+-    from account_deletion_requests r where r.user_id=${userId}`);
++    from account_deletion_requests r where r.user_id=${userId} and r.lifecycle_state <> 'ACTIVE'`);
+   const request = result.rows[0];
+   if (!request) return null;
+-  return { ...request, deletionComplete: false };
++  return { ...request, deletionComplete: request.lifecycleState === "DELETED" };
+ }
+ 
+-async function ownerLock(tx: Executor, userId: string) {
++export async function deletionPurchaseChannels(db: Executor, userId: string) {
++  const result = await db.execute(sql`select distinct case provider
++    when 'apple' then 'APPLE' when 'google' then 'GOOGLE'
++    when 'web' then 'WEBSITE' when 'website' then 'WEBSITE' else 'UNKNOWN' end as channel
++    from billing_subscriptions where user_id=${userId}
++      and status in ('ACTIVE','GRACE_PERIOD','PAST_DUE') order by channel`);
++  return result.rows.map((row: { channel: string }) => row.channel);
++}
++
++export async function ownerLock(tx: Executor, userId: string) {
+   // Same account-row lock as consent/provider admission. Acknowledged
+   // acceptance cannot race a later GRANTED decision or scanner dispatch.
+   const result = await tx.execute(sql`select id from rahal_users where id=${userId} for no key update`);
+   if (!result.rows.length) throw new Error("ACCOUNT_REQUIRED");
+ }
+ 
++export function deletionRecoveryDays(configured = process.env.ACCOUNT_DELETION_RECOVERY_DAYS) {
++  if (configured === undefined) return 30;
++  if (!/^[1-9][0-9]{0,2}$/.test(configured) || Number(configured) > 365) {
++    throw new Error("INVALID_DELETION_RECOVERY_WINDOW");
++  }
++  return Number(configured);
++}
++
++export async function appendDeletionEvent(tx: Executor, attemptId: string, event: string) {
++  await tx.execute(sql`insert into account_deletion_transitions(attempt_id,event)
++    values (${attemptId},${event}) on conflict do nothing`);
++}
++
+ export async function acceptDeletion(t: any, userId: string) {
+-  await t.db.transaction(async (tx: Executor) => {
++  return t.db.transaction(async (tx: Executor) => {
+     await lockDeletionOwner(tx, userId);
+     await ownerLock(tx, userId);
+-    const prior = await tx.execute(sql`select id from account_deletion_requests where user_id=${userId}`);
+-    if (prior.rows.length) return;
++    const prior = await tx.execute(sql`select id,lifecycle_state,updated_at,attempt_id
++      from account_deletion_requests where user_id=${userId} for update`);
++    const previous = prior.rows[0];
++    if (previous && previous.lifecycle_state !== "ACTIVE") return previous.attempt_id as string | null;
++    // Persistent per-owner cooldown prevents accept/cancel churn from creating
++    // unbounded revocation work. Existing idempotent requests are unaffected.
++    const allowed = await tx.execute(sql`select not exists (
++      select 1 from account_deletion_requests where user_id=${userId}
++      and lifecycle_state='ACTIVE' and updated_at>clock_timestamp()-interval '1 minute') as allowed`);
++    if (!allowed.rows[0].allowed) {
++      throw Object.assign(new Error("DELETION_REQUEST_RATE_LIMITED"), { status: 429 });
++    }
++    const days = deletionRecoveryDays();
++    const attempt = randomUUID();
+     await tx.execute(sql`
+-      insert into account_deletion_requests(id,user_id,disclosure_version)
+-      values (${randomUUID()},${userId},${DELETION_DISCLOSURE_VERSION})`);
++      with stamp as (select clock_timestamp() as requested)
++      insert into account_deletion_requests(id,user_id,disclosure_version,attempt_id,lifecycle_disclosure_version,
++        created_at,updated_at,recovery_until,next_lifecycle_run_at)
++      select ${attempt},${userId},'2026-10-26.1',${attempt},${DELETION_DISCLOSURE_VERSION},requested,requested,
++        requested+(${days}::int * interval '24 hours'),requested from stamp
++      on conflict(user_id) do update set attempt_id=excluded.attempt_id,
++        lifecycle_disclosure_version=excluded.lifecycle_disclosure_version,
++        lifecycle_state='DELETION_REQUESTED', status='REQUESTED', last_error=null,
++        created_at=excluded.created_at, updated_at=excluded.updated_at,
++        recovery_until=excluded.recovery_until, next_lifecycle_run_at=excluded.next_lifecycle_run_at,
++        lifecycle_attempts=0,sessions_revoked_at=null,lifecycle_claim=null,lifecycle_lease_until=null`);
++    await appendDeletionEvent(tx, attempt, "REQUESTED");
+     // This revokes future admission, not already transmitted data. It remains
+     // an append-only decision receipt, not an erasure/completion receipt.
+     await tx.execute(sql`
+       insert into scanner_consent_decisions(user_id,purpose,version,state)
+       values (${userId},'smart_scanner_external_ai_processing','2026-10-25.1','WITHDRAWN')`);
++    return attempt;
+   });
+ }
+ 
+-/** An authenticated explicit retry is the bounded coordinator in this slice.
+- * No startup worker or automatic provider/Clerk deletion is introduced. */
++export async function cancelDeletion(t: any, userId: string, attemptId: string) {
++  return t.db.transaction(async (tx: Executor) => {
++    await lockDeletionOwner(tx, userId);
++    await ownerLock(tx, userId);
++    const result = await tx.execute(sql`update account_deletion_requests
++      set lifecycle_state='ACTIVE',updated_at=clock_timestamp(),next_lifecycle_run_at=null,
++        lifecycle_claim=null,lifecycle_lease_until=null
++      where user_id=${userId} and attempt_id=${attemptId}
++        and lifecycle_state='DELETION_PENDING' and recovery_until>clock_timestamp()
++      returning attempt_id`);
++    if (!result.rows.length) return false;
++    // The prior withdrawal is an immutable privacy decision. A canceled
++    // deletion never silently grants optional processing consent again.
++    await appendDeletionEvent(tx, attemptId, "CANCELED");
++    return true;
++  });
++}
++
++/** Only performs historically approved personal cleanup after the deadline.
++ * Shared, financial and identity disposition cannot be inferred from it. */
+ export async function resumeDeletion(t: any, userId: string) {
+     return t.db.transaction(async (tx: Executor) => {
+       await lockDeletionOwner(tx, userId);
+       await ownerLock(tx, userId);
+       const result = await tx.execute(sql`
+-        select id from account_deletion_requests where user_id=${userId} for update`);
++        select id,attempt_id,lifecycle_attempts from account_deletion_requests
++        where user_id=${userId} and lifecycle_state='DELETION_PENDING'
++        and recovery_until<=clock_timestamp() and next_lifecycle_run_at<=clock_timestamp()
++        and lifecycle_attempts<5 for update`);
+       const request = result.rows[0];
+-      if (!request) throw new Error("DELETION_REQUEST_REQUIRED");
++      if (!request) return deletionStatus(tx, userId);
+       await tx.execute(sql`savepoint deletion_work`);
+       try {
+       await tx.execute(sql`update account_deletion_requests set status='PROCESSING',
+@@ -82,6 +155,21 @@ export async function resumeDeletion(t: any, userId: string) {
+       if (remaining.rows[0].n !== 0) throw new Error("DELETION_STEP_FAILED");
+       await record("personal_conversations", "COMPLETED", "DATABASE_ABSENCE_VERIFIED");
+ 
++      // Remove direct presentation/contact data from the primary profile.
++      // The opaque, non-deliverable address satisfies the existing NOT NULL
++      // contract without changing the immutable FK anchor or scope of any
++      // ownership, audit or financial record. Pending bootstrap cannot refill it.
++      const erased = await tx.execute(sql`
++        update rahal_users set email=case when email like '%@account-deletion.invalid' then email
++          else ${`erased-${randomUUID()}@account-deletion.invalid`} end,
++          display_name=null,username=null,username_canonical=null,
++          username_last_changed_at=null,username_change_window_started_at=null,
++          username_change_window_count=0,preferred_locale='en'
++        where id=${userId}
++        returning id`);
++      if (erased.rows.length !== 1) throw new Error("DELETION_STEP_FAILED");
++      await record("personal_profile", "COMPLETED", "CONTACT_AND_DISPLAY_FIELDS_REMOVED");
++
+       // Only expired, unused private claims are safe candidates here. Other
+       // media may be shared evidence: no blanket deletion or detach permission.
+       await tx.execute(sql`insert into account_deletion_cleanup_candidates(request_id,object_path)
+@@ -136,18 +224,36 @@ export async function resumeDeletion(t: any, userId: string) {
+         counts.historical ? "HISTORICAL_PERSONAL_DATA_DISPOSITION_REQUIRED" : "NO_HISTORICAL_OWNERSHIP", counts.historical);
+       for (const [category, reason] of [
+         ["shared_history_and_media", "SHARED_PERSONAL_DATA_CLASSIFICATION_REQUIRED"],
+-        ["profile_audit_consent_billing", "NARROW_RETENTION_AND_IDENTITY_DISPOSITION_REQUIRED"],
+-        ["external_processors_and_backups", "EXTERNAL_DELETION_OBLIGATIONS_UNRESOLVED"],
+-        ["clerk_identity", "WAIT_FOR_APPLICATION_AND_PROVIDER_DISPOSITIONS"],
++        ["profile_audit_consent_billing", "AUDIT_CONSENT_AND_BILLING_JURISDICTION_REQUIRED"],
+         ["device_local_state", "DEVICE_ERASURE_NOT_VERIFIED"],
+       ]) await record(category, "BLOCKED", reason);
++      const external = [
++        ["CLERK", "DELETE_OR_RETURN", "clerk_identity", "WAIT_FOR_ACCOUNT_LINK_DISPOSITION"],
++        ["OTHER_PROCESSORS", "DELETE_OR_RETURN", "processor_cleanup", "PROCESSOR_INVENTORY_AND_CONTRACT_REQUIRED"],
++        ["DATABASE_BACKUPS", "BACKUP_EXPIRATION", "backup_expiration", "BACKUP_EXPIRATION_AND_RESTORE_CONTROL_UNVERIFIED"],
++      ] as const;
++      for (const [provider, operation, category, missing] of external) {
++        await tx.execute(sql`insert into account_deletion_external_obligations
++          (attempt_id,provider,operation,status,blocked_reason)
++          values (${request.attempt_id},${provider},${operation},'BLOCKED',${missing}) on conflict do nothing`);
++        await record(category, "BLOCKED", missing);
++      }
++      // Preserve the aggregated legacy category for clients and records
++      // alongside explicit processor and backup dispositions.
++      await record("external_processors_and_backups", "BLOCKED", "EXTERNAL_DELETION_OBLIGATIONS_UNRESOLVED");
++      await appendDeletionEvent(tx, request.attempt_id, "CLEANUP_DEFERRED");
+       await tx.execute(sql`update account_deletion_requests set status=${current ? "ACTION_REQUIRED" : "BLOCKED"},
+-        updated_at=now(),last_error=null where id=${request.id}`);
++        lifecycle_attempts=0,updated_at=now(),last_error=null,
++        next_lifecycle_run_at=case when ${!blocked && cleanup.pending > 0}
++          then clock_timestamp()+interval '5 minutes' else null end where id=${request.id}`);
+       } catch {
+         // Keep the original owner/request locks while rolling back only work.
+         // A failed attempt cannot overwrite a later successful retry.
+         await tx.execute(sql`rollback to savepoint deletion_work`);
+         await tx.execute(sql`update account_deletion_requests set status='FAILED',
++          lifecycle_attempts=lifecycle_attempts+1,
++          next_lifecycle_run_at=case when lifecycle_attempts+1>=5 then null
++            else clock_timestamp()+((1 << lifecycle_attempts)*interval '1 minute') end,
+           last_error='DELETION_STEP_FAILED',updated_at=now() where id=${request.id}`);
+       }
+       await tx.execute(sql`release savepoint deletion_work`);
+diff --git a/artifacts/api-server/src/lib/accountDeletionIdentity.ts b/artifacts/api-server/src/lib/accountDeletionIdentity.ts
+index 2e22cca..ea83aa6 100644
+--- a/artifacts/api-server/src/lib/accountDeletionIdentity.ts
++++ b/artifacts/api-server/src/lib/accountDeletionIdentity.ts
+@@ -1,13 +1,69 @@
+-import { getAuth } from "@clerk/express";
++import { clerkClient, getAuth } from "@clerk/express";
+ import type { Request } from "express";
+ 
+ // Clerk's verified first-factor age (minutes), never client-submitted time.
+ export function freshDeletionSession(auth: { sessionId?: string | null; sessionClaims?: unknown }) {
+-  const age = (auth.sessionClaims as { fva?: unknown } | undefined)?.fva;
+-  return Boolean(typeof auth.sessionId === "string" && auth.sessionId.length && Array.isArray(age) && age.length === 2 &&
++  const claims = auth.sessionClaims as { fva?: unknown; act?: unknown } | undefined;
++  const age = claims?.fva;
++  return Boolean(!claims?.act && typeof auth.sessionId === "string" && auth.sessionId.length && Array.isArray(age) && age.length === 2 &&
+     typeof age[0] === "number" && Number.isFinite(age[0]) && age[0] >= 0 && age[0] <= 10 &&
+     typeof age[1] === "number" && Number.isFinite(age[1]) && age[1] >= -1);
+ }
++function verifiedDeletionAuth(req: Request) {
++  try {
++    const auth = getAuth(req);
++    return freshDeletionSession(auth) ? auth : null;
++  } catch {
++    // Some non-Clerk request contexts can authenticate for ordinary fixture
++    // routes. Missing Clerk middleware evidence never supplies fresh identity.
++    return null;
++  }
++}
++
+ export const deletionIdentity = {
+-  verify(req: Request) { return freshDeletionSession(getAuth(req)); },
++  verify(req: Request) { return verifiedDeletionAuth(req) !== null; },
++
++  async verifyRecovery(req: Request, userId: string, requestedAt: Date) {
++    const auth = verifiedDeletionAuth(req);
++    if (auth?.userId !== userId || !auth.sessionId) return false;
++    const session = await clerkClient.sessions.getSession(auth.sessionId);
++    // A refreshed JWT from a session created before the request is not a
++    // recovery sign-in. Check the provider's session rather than token iat.
++    return session.userId === userId && session.status === "active" && !session.actor &&
++      session.createdAt > requestedAt.getTime();
++  },
++
++  async revokeBefore(userId: string, cutoff: Date) {
++    // Enumerate before selectively revoking. Mutating the list while paging
++    // by offset would skip some pre-request sessions. A bounded snapshot is
++    // deliberately not a receipt when the provider inventory is incomplete.
++    const revoke = await collectPreRequestSessions(userId, cutoff);
++    for (const id of revoke) await clerkClient.sessions.revokeSession(id);
++    // New recovery sessions are intentionally not revoked by this lifecycle.
++    if ((await collectPreRequestSessions(userId, cutoff)).length) {
++      throw new Error("SESSION_REVOCATION_UNVERIFIED");
++    }
++  },
+ };
++
++async function collectPreRequestSessions(userId: string, cutoff: Date) {
++  const ids = new Set<string>();
++  const revoke: string[] = [];
++  let total: number | undefined;
++  for (let offset = 0; offset < Math.max(1, total ?? 1); offset += 100) {
++    const page = await clerkClient.sessions.getSessionList({ userId, status: "active", limit: 100, offset });
++    total ??= page.totalCount;
++    if (!Number.isSafeInteger(total) || total < 0 || total > 1_000 ||
++        page.totalCount !== total || page.data.length !== Math.min(100, total - offset)) {
++      throw new Error("SESSION_INVENTORY_INCOMPLETE");
++    }
++    for (const s of page.data) {
++      if (ids.has(s.id) || s.userId !== userId || s.status !== "active" || !Number.isFinite(s.createdAt)) {
++        throw new Error("SESSION_SCOPE_UNVERIFIED");
++      }
++      ids.add(s.id);
++      if (s.createdAt <= cutoff.getTime()) revoke.push(s.id);
++    }
++  }
++  return revoke;
++}
+diff --git a/artifacts/api-server/src/lib/accountDeletionState.ts b/artifacts/api-server/src/lib/accountDeletionState.ts
+index 9adfeaf..d7a8afd 100644
+--- a/artifacts/api-server/src/lib/accountDeletionState.ts
++++ b/artifacts/api-server/src/lib/accountDeletionState.ts
+@@ -2,7 +2,11 @@ import { sql } from "drizzle-orm";
+ 
+ type Executor = { execute: (query: any) => Promise<any> };
+ export async function hasDeletionRequest(tx: Executor, userId: string): Promise<boolean> {
+-  const result = await tx.execute(sql`select 1 from account_deletion_requests where user_id=${userId} limit 1`);
++  // Pre-0068 rows have no lifecycle_state and still block writes. A deployment
++  // without the new migration must not turn every existing account into 503.
++  const result = await tx.execute(sql`
++    select 1 from account_deletion_requests r where user_id=${userId}
++    and to_jsonb(r)->>'lifecycle_state' is distinct from 'ACTIVE' limit 1`);
+   return result.rows.length > 0;
+ }
+ export function deletionPendingError() {
+diff --git a/artifacts/api-server/src/middlewares/accountDeletion.ts b/artifacts/api-server/src/middlewares/accountDeletion.ts
+index ec397cb..82f61ec 100644
+--- a/artifacts/api-server/src/middlewares/accountDeletion.ts
++++ b/artifacts/api-server/src/middlewares/accountDeletion.ts
+@@ -9,7 +9,7 @@ export const accountDeletionBoundary: RequestHandler = async (req, res, next) =>
+   // Express routes are case insensitive and non-strict about trailing slashes.
+   // req.path excludes the query; never lowercase resource identifiers in use.
+   const path = req.path.toLowerCase().replace(/\/+$/, "") || "/";
+-  if (path === "/account/deletion" || path === "/account/bootstrap") { next(); return; }
++  if (path === "/account/deletion" || path === "/account/deletion/cancel" || path === "/account/bootstrap") { next(); return; }
+   const optional = /^\/(?:ai|storage|map)(?:\/|$)/.test(path);
+   const transfer = /^\/motorcycles\/[^/]+\/(?:transfer-credentials(?:\/|$)|ownership-transfer\/qr\/prepare$)/.test(path);
+   const recovery = req.method === "POST" && /^\/motorcycles\/[^/]+\/restore$/.test(path) &&
+diff --git a/artifacts/api-server/src/routes/accountDeletion.ts b/artifacts/api-server/src/routes/accountDeletion.ts
+index ae6a319..5ea8299 100644
+--- a/artifacts/api-server/src/routes/accountDeletion.ts
++++ b/artifacts/api-server/src/routes/accountDeletion.ts
+@@ -1,20 +1,27 @@
+ import { Router, type IRouter } from "express";
+ import { authenticatedUserId } from "../lib/authenticatedUser";
+-import { acceptDeletion, deletionStatus, resumeDeletion, DELETION_CONFIRMATION, DELETION_DISCLOSURE_VERSION } from "../lib/accountDeletion";
++import { acceptDeletion, cancelDeletion, deletionPurchaseChannels, deletionStatus, DELETION_CONFIRMATION, DELETION_DISCLOSURE_VERSION } from "../lib/accountDeletion";
+ import { deletionIdentity } from "../lib/accountDeletionIdentity";
++import { revokeDeletionSessions } from "../lib/accountDeletionWorker";
++import { readPersonalExport } from "../lib/accountDeletionExport";
+ 
+ const router: IRouter = Router();
+ router.get("/account/deletion", async (req, res) => {
++  res.set("Cache-Control", "no-store");
+   const userId = authenticatedUserId(req);
+   if (!userId) { res.status(401).json({ code: "AUTHENTICATION_REQUIRED" }); return; }
+   try {
+     const t = await import("@workspace/db");
+-    res.json({ request: await deletionStatus(t.db, userId) });
++    const [request, purchaseChannels] = await Promise.all([
++      deletionStatus(t.db, userId), deletionPurchaseChannels(t.db, userId),
++    ]);
++    res.json({ request, purchaseChannels });
+   } catch {
+     res.status(503).json({ code: "DELETION_STATUS_UNAVAILABLE" });
+   }
+ });
+ router.post("/account/deletion", async (req, res) => {
++  res.set("Cache-Control", "no-store");
+   const userId = authenticatedUserId(req);
+   if (!userId) { res.status(401).json({ code: "AUTHENTICATION_REQUIRED" }); return; }
+   if (req.body?.confirmation !== DELETION_CONFIRMATION ||
+@@ -27,14 +34,19 @@ router.post("/account/deletion", async (req, res) => {
+       res.status(403).json({ code: "RECENT_SIGN_IN_REQUIRED" }); return;
+     }
+     const t = await import("@workspace/db");
+-    await acceptDeletion(t, userId);
++    const attemptId = await acceptDeletion(t, userId);
+     accepted = true;
+-    res.status(202).json({ accepted: true, statusAvailable: true, request: await resumeDeletion(t, userId) });
+-  } catch {
++    if (attemptId) await revokeDeletionSessions(t, userId);
++    const request = await deletionStatus(t.db, userId);
++    if (request) res.status(202).json({ accepted: true, statusAvailable: true, request });
++    else res.status(202).json({ accepted: true, statusAvailable: false, request: null, code: "DELETION_STATUS_UNAVAILABLE" });
++  } catch (error) {
+     // No raw DB/provider exception, user profile or private path in logs/errors.
+     if (accepted) {
+       res.status(202).json({ accepted: true, statusAvailable: false, request: null,
+         code: "DELETION_STATUS_UNAVAILABLE" });
++    } else if ((error as { status?: number }).status === 429) {
++      res.set("Retry-After", "60").status(429).json({ code: "DELETION_REQUEST_RATE_LIMITED" });
+     } else {
+       // Includes lost COMMIT acknowledgement. Neither success nor rollback is
+       // asserted: use GET/retry to establish the durable request identity.
+@@ -42,4 +54,49 @@ router.post("/account/deletion", async (req, res) => {
+     }
+   }
+ });
++
++router.post("/account/deletion/cancel", async (req, res) => {
++  res.set("Cache-Control", "no-store");
++  const userId = authenticatedUserId(req);
++  if (!userId) { res.status(401).json({ code: "AUTHENTICATION_REQUIRED" }); return; }
++  if (typeof req.body?.requestId !== "string" || !/^[a-f\d-]{36}$/.test(req.body.requestId)) {
++    res.status(400).json({ code: "DELETION_REQUEST_ID_REQUIRED" }); return;
++  }
++  try {
++    const t = await import("@workspace/db");
++    const current = await deletionStatus(t.db, userId);
++    if (!current?.canCancel || current.id !== req.body.requestId) {
++      res.status(409).json({ code: "DELETION_NOT_CANCELABLE" }); return;
++    }
++    if (!await deletionIdentity.verifyRecovery(req, userId, new Date(current.created_at))) {
++      res.status(403).json({ code: "RECOVERY_SIGN_IN_REQUIRED" }); return;
++    }
++    if (!await cancelDeletion(t, userId, current.id)) {
++      res.status(409).json({ code: "DELETION_NOT_CANCELABLE" }); return;
++    }
++    res.json({ lifecycleState: "ACTIVE" });
++  } catch {
++    res.status(503).json({ code: "DELETION_CANCELLATION_UNCONFIRMED" });
++  }
++});
++
++router.get("/account/deletion/export", async (req, res) => {
++  res.set("Cache-Control", "no-store");
++  const userId = authenticatedUserId(req);
++  if (!userId) { res.status(401).json({ code: "AUTHENTICATION_REQUIRED" }); return; }
++  const cursor = req.query.after;
++  if (cursor !== undefined && (typeof cursor !== "string" || cursor.length > 256 || !cursor)) {
++    res.status(400).json({ code: "INVALID_EXPORT_CURSOR" }); return;
++  }
++  try {
++    if (!deletionIdentity.verify(req)) {
++      res.status(403).json({ code: "RECENT_SIGN_IN_REQUIRED" }); return;
++    }
++    const page = await readPersonalExport(await import("@workspace/db"), userId, cursor ?? null);
++    if (!page) { res.status(409).json({ code: "PERSONAL_EXPORT_UNAVAILABLE" }); return; }
++    res.json(page);
++  } catch {
++    res.status(503).json({ code: "PERSONAL_EXPORT_UNAVAILABLE" });
++  }
++});
+ export default router;
+diff --git a/artifacts/api-server/src/test/accountDeletion.integration.test.ts b/artifacts/api-server/src/test/accountDeletion.integration.test.ts
+index b60cd4b..2512872 100644
+--- a/artifacts/api-server/src/test/accountDeletion.integration.test.ts
++++ b/artifacts/api-server/src/test/accountDeletion.integration.test.ts
+@@ -6,6 +6,7 @@ import { createPhase1Database, catalogMotorcycle } from "./phase1Harness";
+ import { deletionIdentity, freshDeletionSession } from "../lib/accountDeletionIdentity";
+ import { reconcilePrivateObjectCleanup } from "../lib/privateObjectCleanup";
+ import { DELETION_CONFIRMATION, DELETION_DISCLOSURE_VERSION } from "../lib/accountDeletion";
++import { expireAccountDeletionFixture } from "./expireAccountDeletionFixture";
+ 
+ describe("account deletion lifecycle, authenticated HTTP and disposable PostgreSQL", () => {
+   let fixture: Awaited<ReturnType<typeof createPhase1Database>>;
+@@ -22,12 +23,19 @@ describe("account deletion lifecycle, authenticated HTTP and disposable PostgreS
+     return { status: response.status, body: await response.json() };
+   }
+   const boot = (user: string) => call("POST", "/account/bootstrap", { email: `${user}@test.invalid` }, user);
+-  const request = (user: string) => call("POST", "/account/deletion", confirm, user);
++  const request = async (user: string) => {
++    const result = await call("POST", "/account/deletion", confirm, user);
++    if (result.status === 202 && result.body.statusAvailable) {
++      result.body.request = await expireAccountDeletionFixture(t, user);
++    }
++    return result;
++  };
+   const status = (user: string) => call("GET", "/account/deletion", undefined, user);
+   const operation = (body: any, category: string) =>
+     body.request.operations.find((entry: { category: string }) => entry.category === category);
+   beforeAll(async () => {
+     fixture = await createPhase1Database();
++    vi.spyOn(deletionIdentity, "revokeBefore").mockResolvedValue();
+     t = await import("@workspace/db");
+     const { default: app } = await import("../app");
+     server = createServer(app).listen(0);
+@@ -83,8 +91,10 @@ describe("account deletion lifecycle, authenticated HTTP and disposable PostgreS
+     expect((await t.pool.query(`select count(*)::int as n from ai_conversations where owner_id=$1`, [user])).rows[0].n).toBe(0);
+     expect((await t.pool.query(`select count(*)::int as n from motorcycles where id=$1 and owner_id=$2`, [`${user}-bike`, user])).rows[0].n).toBe(1);
+     expect((await t.pool.query(`select count(*)::int as n from rahal_users where id=$1`, [user])).rows[0].n).toBe(1);
++    const erasedEmail = (await t.pool.query(`select email from rahal_users where id=$1`, [user])).rows[0].email;
++    expect(erasedEmail).toMatch(/^erased-[0-9a-f-]{36}@account-deletion\.invalid$/);
+     expect((await call("POST", "/account/bootstrap", { email: "overwrite@test.invalid" }, user)).status).toBe(200);
+-    expect((await t.pool.query(`select email from rahal_users where id=$1`, [user])).rows[0].email).toBe(`${user}@test.invalid`);
++    expect((await t.pool.query(`select email from rahal_users where id=$1`, [user])).rows[0].email).toBe(erasedEmail);
+     expect((await status(other)).body.request).toBeNull();
+     expect((await call("GET", "/account/consents/smart-scanner", undefined, user)).body.allowed).toBe(false);
+     for (const [method, path, body] of [
+diff --git a/artifacts/api-server/src/test/accountDeletionCorrections.integration.test.ts b/artifacts/api-server/src/test/accountDeletionCorrections.integration.test.ts
+index 5ea896f..04dd616 100644
+--- a/artifacts/api-server/src/test/accountDeletionCorrections.integration.test.ts
++++ b/artifacts/api-server/src/test/accountDeletionCorrections.integration.test.ts
+@@ -3,7 +3,9 @@ import { createServer, type Server } from "node:http";
+ import { once } from "node:events";
+ import { createPhase1Database, catalogMotorcycle } from "./phase1Harness";
+ import { deletionIdentity, freshDeletionSession } from "../lib/accountDeletionIdentity";
+-import { acceptDeletion, resumeDeletion, deletionStatus } from "../lib/accountDeletion";
++import { acceptDeletion, resumeDeletion, deletionStatus, DELETION_DISCLOSURE_VERSION } from "../lib/accountDeletion";
++import { revokeDeletionSessions } from "../lib/accountDeletionWorker";
++import { expireAccountDeletionFixture } from "./expireAccountDeletionFixture";
+ import { startAccountDispatch } from "../lib/accountDeletionState";
+ import { ObjectStorageService } from "../lib/objectStorage";
+ import { reconcilePrivateObjectCleanup } from "../lib/privateObjectCleanup";
+@@ -25,7 +27,7 @@ describe("account deletion corrections — real PostgreSQL schedules", () => {
+   let fixture: Awaited<ReturnType<typeof createPhase1Database>>;
+   let t: typeof import("@workspace/db"), server: Server, base: string;
+   let ai: typeof import("../routes/ai");
+-  const confirmation = { confirmation: "DELETE MY ACCOUNT", disclosureVersion: "2026-10-26.1" };
++  const confirmation = { confirmation: "DELETE MY ACCOUNT", disclosureVersion: DELETION_DISCLOSURE_VERSION };
+   async function call(u: string, method: string, path: string, body?: unknown) {
+     const res = await fetch(`${base}/api${path}`, {
+       method, headers: { ...fixture.auth(u), "content-type": "application/json" },
+@@ -34,7 +36,13 @@ describe("account deletion corrections — real PostgreSQL schedules", () => {
+     return { status: res.status, body: method === "HEAD" ? null : await res.json() };
+   }
+   const boot = (u: string) => call(u, "POST", "/account/bootstrap", { email: `${u}@correction.invalid` });
+-  const request = (u: string) => call(u, "POST", "/account/deletion", confirmation);
++  const request = async (u: string) => {
++    const result = await call(u, "POST", "/account/deletion", confirmation);
++    if (result.status === 202 && result.body.statusAvailable) {
++      result.body.request = await expireAccountDeletionFixture(t, u);
++    }
++    return result;
++  };
+   const operation = (r: any, category: string) => r.operations.find((o: any) => o.category === category);
+   async function bike(u: string, suffix = "bike") {
+     const result = await call(u, "POST", "/motorcycles", { ...catalogMotorcycle(), id: `${u}-${suffix}` });
+@@ -60,6 +68,7 @@ describe("account deletion corrections — real PostgreSQL schedules", () => {
+     await once(server, "listening");
+     base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+     vi.spyOn(deletionIdentity, "verify").mockReturnValue(true);
++    vi.spyOn(deletionIdentity, "revokeBefore").mockResolvedValue();
+   }, 120000);
+   afterAll(async () => {
+     ai?.resetAiSafetyStateForTests();
+@@ -330,6 +339,9 @@ describe("account deletion corrections — real PostgreSQL schedules", () => {
+     await boot(u);
+     await t.pool.query(`insert into ai_conversations(id,owner_id,motorcycle_context) values('correction-fail',$1,'{}')`, [u]);
+     await acceptDeletion(t, u);
++    await revokeDeletionSessions(t, u);
++    await t.pool.query(`update account_deletion_requests set recovery_until=now()-interval '1 second',
++      next_lifecycle_run_at=now()-interval '1 second' where user_id=$1`, [u]);
+     await t.pool.query(`create sequence correction_fail_once;
+       create function correction_fail_once() returns trigger language plpgsql as $$
+       begin if nextval('correction_fail_once')=1 then raise exception 'controlled failure'; end if; return old; end $$;
+@@ -338,6 +350,8 @@ describe("account deletion corrections — real PostgreSQL schedules", () => {
+     try {
+       const outcomes = await Promise.all([resumeDeletion(t, u), resumeDeletion(t, u)]);
+       expect(outcomes.every(r => r.deletionComplete === false)).toBe(true);
++      expect((await deletionStatus(t.db, u)).status).toBe("FAILED");
++      await expireAccountDeletionFixture(t, u);
+       const status = await deletionStatus(t.db, u);
+       expect(status.status).toBe("BLOCKED");
+       expect(status.last_error).toBeNull();
+diff --git a/artifacts/api-server/src/test/accountDeletionSecondPass.integration.test.ts b/artifacts/api-server/src/test/accountDeletionSecondPass.integration.test.ts
+index 4766053..10627d0 100644
+--- a/artifacts/api-server/src/test/accountDeletionSecondPass.integration.test.ts
++++ b/artifacts/api-server/src/test/accountDeletionSecondPass.integration.test.ts
+@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
+ import { Readable } from "node:stream";
+ import { catalogMotorcycle, createPhase1Database } from "./phase1Harness";
+ import { deletionIdentity } from "../lib/accountDeletionIdentity";
+-import { acceptDeletion } from "../lib/accountDeletion";
++import { acceptDeletion, DELETION_DISCLOSURE_VERSION } from "../lib/accountDeletion";
+ import * as credits from "../lib/aiCredits";
+ import { ObjectStorageService } from "../lib/objectStorage";
+ import { setReceiptExtractorForTests } from "../routes/aiReceipt";
+@@ -17,7 +17,7 @@ const barrier = () => {
+   const promise = new Promise<void>(r => { release = r; });
+   return { promise, release };
+ };
+-const confirmation = { confirmation: "DELETE MY ACCOUNT", disclosureVersion: "2026-10-26.1" };
++const confirmation = { confirmation: "DELETE MY ACCOUNT", disclosureVersion: DELETION_DISCLOSURE_VERSION };
+ const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z1S8AAAAASUVORK5CYII=", "base64");
+ const syntheticOcr = () => parseReceiptOcr({
+   issuer: "Synthetic private workshop", invoiceNumber: "private-invoice", receiptDate: "2026-10-26",
+@@ -71,6 +71,7 @@ describe("account deletion second pass — disposable PostgreSQL", () => {
+     server = createServer(app).listen(0); await once(server, "listening");
+     base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+     vi.spyOn(deletionIdentity, "verify").mockReturnValue(true);
++    vi.spyOn(deletionIdentity, "revokeBefore").mockResolvedValue();
+   }, 120000);
+   afterEach(() => {
+     ai.resetAiSafetyStateForTests();
+@@ -226,19 +227,15 @@ describe("account deletion second pass — disposable PostgreSQL", () => {
+     });
+   }
+ 
+-  it("returns its transaction snapshot without the old post-commit status query; GET and duplicate keep identity", async () => {
++  it("normal acceptance, a status read, and a repeated request keep the same durable identity", async () => {
+     const u = "second-status"; await boot(u);
+-    const oldPoint = vi.spyOn(t.db, "execute").mockRejectedValue(new Error("Old post-commit query unavailable"));
+-    let r: Awaited<ReturnType<typeof call>>;
+-    try {
+-      r = await request(u);
+-      expect(r.status).toBe(202); expect(r.body.statusAvailable).toBe(true);
+-      expect(oldPoint).not.toHaveBeenCalled();
+-    } finally { oldPoint.mockRestore(); }
++    const r = await request(u);
++    expect(r.status).toBe(202); expect(r.body.statusAvailable).toBe(true);
++    expect(r.body.request.lifecycleState).toBe("DELETION_PENDING");
+     const get = await call(u, "GET", "/account/deletion");
+     const dup = await request(u);
+-    expect(get.body.request.id).toBe(r!.body.request.id);
+-    expect(dup.body.request.id).toBe(r!.body.request.id);
++    expect(get.body.request.id).toBe(r.body.request.id);
++    expect(dup.body.request.id).toBe(r.body.request.id);
+     expect(dup.body.request.deletionComplete).toBe(false);
+   });
+ 
+@@ -258,6 +255,7 @@ describe("account deletion second pass — disposable PostgreSQL", () => {
+     } finally { fault.mockRestore(); }
+     const get = await call(u, "GET", "/account/deletion");
+     expect(get.body.request.status).toBe("REQUESTED");
++    expect(get.body.request.lifecycleState).toBe("DELETION_REQUESTED");
+     expect((await request(u)).body.request.id).toBe(get.body.request.id);
+   });
+ 
+diff --git a/artifacts/api-server/src/test/phase12.integration.test.ts b/artifacts/api-server/src/test/phase12.integration.test.ts
+index 50c7e05..22aad2c 100644
+--- a/artifacts/api-server/src/test/phase12.integration.test.ts
++++ b/artifacts/api-server/src/test/phase12.integration.test.ts
+@@ -1,4 +1,7 @@
+-import { afterAll, beforeAll, describe, expect, it } from "vitest";
++import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
++import { DELETION_CONFIRMATION, DELETION_DISCLOSURE_VERSION } from "../lib/accountDeletion";
++import { deletionIdentity } from "../lib/accountDeletionIdentity";
++import { expireAccountDeletionFixture } from "./expireAccountDeletionFixture";
+ import type { Server } from "node:http";
+ import { createHash, randomUUID } from "node:crypto";
+ import { catalogMotorcycle, createPhase1Database } from "./phase1Harness";
+@@ -481,7 +484,7 @@ describe("Phase 12 real PostgreSQL Workshop Network security contract", () => {
+     expect((await call("POST", `/motorcycles/${rotatedTarget.id}/maintenance/complete`, rotatedCompletion)).status).toBe(400);
+   });
+ 
+-  it("deletes a workshop admin and QR creator without deleting workshop evidence", async () => {
++  it("restricts a pending workshop admin and retains workshop evidence until approved disposition", async () => {
+     const before = await sql(`select
+       (select count(*)::int from workshop_admins where user_id=$1) as admins,
+       (select count(*)::int from workshop_qr_credentials where created_by=$1) as created,
+@@ -492,10 +495,26 @@ describe("Phase 12 real PostgreSQL Workshop Network security contract", () => {
+     expect(before[0].credentials).toBeGreaterThan(0);
+     expect(before[0].evidence).toBeGreaterThan(0);
+ 
+-    expect((await call("DELETE", "/account", undefined, operator)).status).toBe(204);
+-    expect((await sql("select count(*)::int as n from rahal_users where id=$1", [operator]))[0].n).toBe(0);
+-    expect((await sql("select count(*)::int as n from workshop_admins where user_id=$1", [operator]))[0].n).toBe(0);
+-    expect((await sql("select count(*)::int as n from workshop_qr_credentials where created_by=$1", [operator]))[0].n).toBe(0);
++    const verify = vi.spyOn(deletionIdentity, "verify").mockReturnValue(true);
++    const revoke = vi.spyOn(deletionIdentity, "revokeBefore").mockResolvedValue();
++    try {
++      const accepted = await call("POST", "/account/deletion", {
++        confirmation: DELETION_CONFIRMATION, disclosureVersion: DELETION_DISCLOSURE_VERSION,
++      }, operator);
++      expect(accepted).toMatchObject({ status: 202, body: { request: {
++        lifecycleState: "DELETION_PENDING", canCancel: true, deletionComplete: false,
++      } } });
++      expect(await call("POST", `/workshops/${workshop.workshopId}/qr/rotate`, undefined, operator))
++        .toMatchObject({ status: 423, body: { code: "ACCOUNT_DELETION_PENDING" } });
++      const expired = await expireAccountDeletionFixture(await import("@workspace/db"), operator);
++      expect(expired).toMatchObject({ deletionComplete: false, canCancel: false });
++      expect(expired.operations).toEqual(expect.arrayContaining([
++        expect.objectContaining({ category: "shared_history_and_media", status: "BLOCKED" }),
++      ]));
++    } finally { verify.mockRestore(); revoke.mockRestore(); }
++    expect((await sql("select count(*)::int as n from rahal_users where id=$1", [operator]))[0].n).toBe(1);
++    expect((await sql("select count(*)::int as n from workshop_admins where user_id=$1", [operator]))[0].n).toBe(before[0].admins);
++    expect((await sql("select count(*)::int as n from workshop_qr_credentials where created_by=$1", [operator]))[0].n).toBe(before[0].created);
+     expect((await sql("select count(*)::int as n from workshop_qr_credentials where workshop_id=$1", [workshopPrivateId]))[0].n)
+       .toBe(before[0].credentials);
+     expect((await sql("select count(*)::int as n from maintenance_records where workshop_id=$1", [workshopPrivateId]))[0].n)
+diff --git a/artifacts/api-server/src/test/phase8.integration.test.ts b/artifacts/api-server/src/test/phase8.integration.test.ts
+index 3dc2450..e6b2a07 100644
+--- a/artifacts/api-server/src/test/phase8.integration.test.ts
++++ b/artifacts/api-server/src/test/phase8.integration.test.ts
+@@ -1,7 +1,9 @@
+-import { afterAll, beforeAll, describe, expect, it } from "vitest";
++import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+ import type { Server } from "node:http";
+ import { createHash, randomUUID } from "node:crypto";
+ import { catalogMotorcycle, createPhase1Database } from "./phase1Harness";
++import { DELETION_CONFIRMATION, DELETION_DISCLOSURE_VERSION } from "../lib/accountDeletion";
++import { deletionIdentity } from "../lib/accountDeletionIdentity";
+ 
+ type Response = { status: number; body: any };
+ let fixture: Awaited<ReturnType<typeof createPhase1Database>>;
+@@ -279,8 +281,17 @@ describe("Phase 8 real PostgreSQL complete motorcycle history A-AJ", () => {
+     expect(cleared.status).toBe(200);
+     expect((await call("GET", `/motorcycles/${id}/history`, undefined, "phase8-delete-owner")).status).toBe(404);
+     expect((await sql("select deleted_at from sync_entities where owner_id=$1 and entity_id=$2", ["phase8-delete-owner", retainedId]))[0].deleted_at).not.toBeNull();
+-    const deletion = await call("DELETE", "/account", undefined, "phase8-delete-owner");
+-    expect(deletion).toMatchObject({ status: 409, body: { code: "OWNERSHIP_HISTORY_RETAINED" } });
++    const verify = vi.spyOn(deletionIdentity, "verify").mockReturnValue(true);
++    const revoke = vi.spyOn(deletionIdentity, "revokeBefore").mockResolvedValue();
++    try {
++      const deletion = await call("POST", "/account/deletion", {
++        confirmation: DELETION_CONFIRMATION, disclosureVersion: DELETION_DISCLOSURE_VERSION,
++      }, "phase8-delete-owner");
++      expect(deletion).toMatchObject({ status: 202, body: { request: {
++        lifecycleState: "DELETION_PENDING", deletionComplete: false, canCancel: true,
++      } } });
++    } finally { verify.mockRestore(); revoke.mockRestore(); }
++    expect(await sql("select id from motorcycle_history_events where id=$1", [retainedId])).toEqual([{ id: retainedId }]);
+     expect(source.eventId).toBeTruthy();
+     const audit = await sql("select action, user_id, motorcycle_id from audit_logs where motorcycle_id=$1", [id]);
+     expect(audit.some((row) => row.action === "history.created" && row.user_id === "phase8-delete-owner")).toBe(true);
+diff --git a/artifacts/rahal/app/account.tsx b/artifacts/rahal/app/account.tsx
+index 2cfc9a6..29fa5ba 100644
+--- a/artifacts/rahal/app/account.tsx
++++ b/artifacts/rahal/app/account.tsx
+@@ -4,6 +4,8 @@ import { useAuth, useClerk, useUser } from "@clerk/expo";
+ import { router } from "expo-router";
+ import React, { useEffect, useMemo, useRef, useState } from "react";
+ import { Alert, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
++import { File, Paths } from "expo-file-system";
++import * as Sharing from "expo-sharing";
+ import { KeyboardAwareScrollViewCompat } from "@/components/KeyboardAwareScrollViewCompat";
+ import { useGarage } from "@/context/GarageContext";
+ import { useMaintenance } from "@/context/MaintenanceContext";
+@@ -27,7 +29,7 @@ import {
+ import { uploadPrivateMotorcycleFile } from "@/lib/privateUpload";
+ import { billingSummary } from "@/lib/billingPhase14";
+ import { PENDING_DISPLAY_NAME_KEY, parsePendingDisplayName, splitDisplayName } from "@/lib/pendingDisplayName";
+-import { accountDeletionMessages, deletionAcknowledgementState, getAccountDeletion, requestAccountDeletion, recoverDeletionMotorcycle, type AccountDeletionStatus } from "@/lib/accountDeletion";
++import { accountDeletionMessages, cancelAccountDeletion, collectPersonalExport, deletionAcknowledgementState, deletionOperationLabel, getAccountDeletion, recoveryRemaining, requestAccountDeletion, recoverDeletionMotorcycle, type AccountDeletionStatus, type PurchaseChannel } from "@/lib/accountDeletion";
+ 
+ function friendlyError(error: unknown, fallback: string) {
+   if (error && typeof error === "object") {
+@@ -62,22 +64,48 @@ export default function AccountScreen() {
+   const deleteGuard = useRef(false);
+   const [deletePanelOpen, setDeletePanelOpen] = useState(false);
+   const [deleteConfirmation, setDeleteConfirmation] = useState("");
+-  const [deletionStatus, setDeletionStatus] = useState<AccountDeletionStatus | null>(null);
++  const [deletionSnapshot, setDeletionSnapshot] = useState<{
++    owner: string; receivedAt: number; status: AccountDeletionStatus | null;
++  } | null>(null);
++  const deletionOwner = isSignedIn ? user?.id ?? null : null;
++  const deletionScope = useRef({ owner: deletionOwner });
++  if (deletionScope.current.owner !== deletionOwner) deletionScope.current = { owner: deletionOwner };
++  const deletionStatus = deletionOwner && deletionSnapshot?.owner === deletionOwner ? deletionSnapshot.status : null;
++  const [purchaseChannels, setPurchaseChannels] = useState<{ owner: string; values: PurchaseChannel[] } | null>(null);
++  const [now, setNow] = useState(() => Date.now());
+   const [deletionMessage, setDeletionMessage] = useState("");
+   const deletionText = accountDeletionMessages(language.code);
+   const refreshDeletion = async () => {
++    const scope = deletionScope.current;
++    if (!scope.owner) return;
+     try {
+       const response = await getAccountDeletion();
+-      setDeletionStatus(response.request);
++      if (deletionScope.current !== scope) return;
++      const receivedAt = Date.now();
++      setDeletionSnapshot({ owner: scope.owner, receivedAt, status: response.request });
++      setPurchaseChannels({ owner: scope.owner, values: response.purchaseChannels });
++      setNow(receivedAt);
+       setDeletionMessage("");
+     } catch {
+-      setDeletionMessage(deletionText.unavailable);
++      if (deletionScope.current === scope) setDeletionMessage(deletionText.unavailable);
+     }
+   };
+   useEffect(() => {
+-    if (isSignedIn) void refreshDeletion();
++    setDeletionMessage("");
++    setDeleteConfirmation("");
++    setDeletePanelOpen(false);
++    setDeleteBusy(false);
++    deleteGuard.current = false;
++    if (deletionOwner) void refreshDeletion();
+   // Intentionally load for a signed-in account; no cached state is authority.
+-  }, [isSignedIn]);
++  }, [deletionOwner]);
++  useEffect(() => {
++    if (!deletionStatus?.canCancel) return;
++    const tick = setInterval(() => setNow(Date.now()), 1_000);
++    return () => clearInterval(tick);
++  }, [deletionStatus?.canCancel]);
++  const remaining = deletionStatus ? recoveryRemaining(deletionStatus, deletionSnapshot!.receivedAt, now) : null;
++  const remainingMinutes = remaining === null ? null : Math.ceil(remaining / 60_000);
+   const [signingOut, setSigningOut] = useState(false);
+   const [signOutMessage, setSignOutMessage] = useState("");
+   const [currentPassword, setCurrentPassword] = useState("");
+@@ -300,22 +328,74 @@ export default function AccountScreen() {
+   };
+ 
+   const performDelete = async () => {
+-    if (!user || deleteGuard.current || deleteConfirmation !== "DELETE MY ACCOUNT") return;
++    const scope = deletionScope.current;
++    if (!scope.owner || deletionStatus || deleteGuard.current || deleteConfirmation !== "DELETE MY ACCOUNT") return;
+     deleteGuard.current = true;
+     setDeleteBusy(true);
+     try {
+       const response = await requestAccountDeletion();
++      if (deletionScope.current !== scope) return;
+       const acknowledgement = deletionAcknowledgementState(response, deletionStatus, language.code);
+-      setDeletionStatus(acknowledgement.status);
++      const receivedAt = Date.now();
++      setDeletionSnapshot({ owner: scope.owner, receivedAt, status: acknowledgement.status });
++      setNow(receivedAt);
+       setDeleteConfirmation("");
+       setDeletionMessage(acknowledgement.message);
+     } catch (error) {
+       await refreshDeletion();
+-      setDeletionMessage((error as { status?: number }).status === 403
++      if (deletionScope.current === scope) setDeletionMessage((error as { status?: number }).status === 403
+         ? deletionText.reauth : deletionText.error);
+     } finally {
+-      setDeleteBusy(false);
+-      deleteGuard.current = false;
++      if (deletionScope.current === scope) { setDeleteBusy(false); deleteGuard.current = false; }
++    }
++  };
++
++  const performCancelDeletion = async () => {
++    const scope = deletionScope.current;
++    if (!scope.owner || !deletionStatus?.canCancel || !remaining || deleteGuard.current) return;
++    deleteGuard.current = true;
++    setDeleteBusy(true);
++    try {
++      await cancelAccountDeletion(deletionStatus.id);
++      if (deletionScope.current !== scope) return;
++      setDeletionSnapshot({ owner: scope.owner, receivedAt: Date.now(), status: null });
++      setDeletionMessage(deletionText.canceled);
++    } catch (error) {
++      await refreshDeletion();
++      if (deletionScope.current === scope) setDeletionMessage(
++        (error as { status?: number }).status === 403 ? deletionText.reauth : deletionText.cancelError);
++    } finally {
++      if (deletionScope.current === scope) { setDeleteBusy(false); deleteGuard.current = false; }
++    }
++  };
++
++  const performPersonalExport = async () => {
++    const scope = deletionScope.current;
++    if (!scope.owner || deletionStatus || deleteGuard.current) return;
++    deleteGuard.current = true;
++    setDeleteBusy(true);
++    try {
++      const body = await collectPersonalExport(() => deletionScope.current === scope);
++      if (deletionScope.current !== scope) return;
++      if (Platform.OS === "web") {
++        const url = URL.createObjectURL(new Blob([body], { type: "application/json" }));
++        const anchor = document.createElement("a");
++        anchor.href = url;
++        anchor.download = "rahal-personal-data.json";
++        anchor.click();
++        setTimeout(() => URL.revokeObjectURL(url), 1_000);
++      } else {
++        if (!await Sharing.isAvailableAsync() || deletionScope.current !== scope) throw new Error("EXPORT_SHARE_UNAVAILABLE");
++        const file = new File(Paths.cache, `rahal-personal-data-${Date.now()}.json`);
++        file.create();
++        try { file.write(body); await Sharing.shareAsync(file.uri, { mimeType: "application/json" }); }
++        finally { file.delete(); }
++      }
++    } catch (error) {
++      if (deletionScope.current === scope) setDeletionMessage(
++        (error as { status?: number }).status === 403 ? deletionText.reauth : deletionText.exportError);
++    } finally {
++      if (deletionScope.current === scope) { setDeleteBusy(false); deleteGuard.current = false; }
+     }
+   };
+ 
+@@ -566,15 +646,40 @@ export default function AccountScreen() {
+         {(deletePanelOpen || deletionStatus) && (
+           <View testID="account-deletion-panel" style={[styles.syncCard, { backgroundColor: colors.secondary, gap: 12 }]}>
+             <Text style={[styles.cardBody, { color: colors.foreground, textAlign: rtl ? "right" : "left" }]}>{deletionText.disclosure}</Text>
++            <Text testID="account-deletion-billing" style={[styles.cardBody, { color: colors.foreground }]}>{deletionText.billing}</Text>
++            {(purchaseChannels?.owner === deletionOwner && purchaseChannels?.values?.length
++              ? purchaseChannels.values : ["UNKNOWN"] as const).map(channel => (
++              <Text key={channel} style={[styles.sectionNote, { color: colors.foreground }]}>{deletionText.channels[channel]}</Text>
++            ))}
++            <Pressable accessibilityRole="button" testID="account-deletion-verify" disabled={deleteBusy || signingOut}
++              onPress={() => void performSignOut()}>
++              <Text style={[styles.smallButtonText, { color: colors.primary }]}>{deletionText.signIn}</Text>
++            </Pressable>
+             {deletionStatus ? (
+               <>
+                 <Text testID="account-deletion-status" accessibilityRole="alert" accessibilityLiveRegion="polite"
+                   style={[styles.cardBody, { color: colors.destructive, textAlign: rtl ? "right" : "left" }]}>
+-                  {deletionText.incomplete} ({deletionStatus.status})
++                  {deletionStatus.deletionComplete ? deletionText.deleted
++                    : deletionStatus.legacyReviewRequired ? deletionText.legacy
++                    : deletionStatus.lifecycleState === "DELETION_REQUESTED" ? deletionText.requested
++                    : remaining === 0 ? deletionText.blocked : deletionText.pending}
+                 </Text>
++                {remainingMinutes !== null ? (
++                  <Text testID="account-deletion-countdown" style={[styles.sectionNote, { color: colors.foreground }]}>
++                    {deletionText.recovery}: {Math.floor(remainingMinutes / 1440)} {deletionText.day}{" "}
++                    {Math.floor(remainingMinutes / 60) % 24} {deletionText.hour}{" "}
++                    {remainingMinutes % 60} {deletionText.minute}
++                  </Text>
++                ) : null}
++                {deletionStatus.canCancel && Boolean(remaining) ? (
++                  <Pressable accessibilityRole="button" testID="cancel-account-deletion" disabled={deleteBusy}
++                    onPress={() => void performCancelDeletion()}>
++                    <Text style={[styles.smallButtonText, { color: colors.primary }]}>{deletionText.cancel}</Text>
++                  </Pressable>
++                ) : null}
+                 {deletionStatus.operations.map((operation) => (
+                   <Text key={operation.category} style={[styles.sectionNote, { color: colors.foreground, textAlign: rtl ? "right" : "left" }]}>
+-                    {operation.category}: {operation.status} — {operation.reason} ({operation.evidence_count})
++                    {deletionOperationLabel(language.code, operation.category, operation.status)}
+                   </Text>
+                 ))}
+                 {deletionStatus.recoveryMotorcycles?.map((bike) => (
+@@ -594,7 +699,12 @@ export default function AccountScreen() {
+                   </Pressable>
+                 ))}
+               </>
+-            ) : <Text style={[styles.sectionNote, { color: colors.foreground, textAlign: rtl ? "right" : "left" }]}>{deletionText.confirm}</Text>}
++            ) : <>
++            <Pressable testID="export-account-data" accessibilityRole="button" disabled={deleteBusy}
++              onPress={() => void performPersonalExport()}>
++              <Text style={[styles.smallButtonText, { color: colors.primary }]}>{deletionText.export}</Text>
++            </Pressable>
++            <Text style={[styles.sectionNote, { color: colors.foreground, textAlign: rtl ? "right" : "left" }]}>{deletionText.confirm}</Text>
+             <TextInput testID="account-deletion-confirmation" accessibilityLabel={deletionText.confirm}
+               placeholder="DELETE MY ACCOUNT" autoCapitalize="characters" autoCorrect={false}
+               value={deleteConfirmation} onChangeText={setDeleteConfirmation}
+@@ -605,6 +715,7 @@ export default function AccountScreen() {
+               onPress={() => void performDelete()} style={styles.deleteButton}>
+               <Text style={[styles.deleteText, { color: colors.destructive }]}>{deletionText.submit}</Text>
+             </Pressable>
++            </>}
+             <Pressable accessibilityRole="button" accessibilityLabel={deletionText.inspect}
+               onPress={() => void refreshDeletion()}><Text style={[styles.smallButtonText, { color: colors.primary }]}>{deletionText.inspect}</Text></Pressable>
+             {!!deletionMessage && <Text accessibilityRole="alert" style={[styles.sectionNote, { color: colors.destructive }]}>{deletionMessage}</Text>}
+diff --git a/artifacts/rahal/lib/accountDeletion.ts b/artifacts/rahal/lib/accountDeletion.ts
+index fcc0c5c..75a3fdb 100644
+--- a/artifacts/rahal/lib/accountDeletion.ts
++++ b/artifacts/rahal/lib/accountDeletion.ts
+@@ -1,14 +1,51 @@
+ import { customFetch } from "@workspace/api-client-react";
+ 
++/** User-facing milestones are not provider receipts or internal worker codes. */
++export function deletionOperationLabel(locale: string, category: string, status: string) {
++  const language = locale.split("-")[0];
++  const labels: Record<string, [string, string, string]> = {
++    personal_conversations: ["Private conversations", "المحادثات الخاصة", "Özel konuşmalar"],
++    personal_profile: ["Profile contact and display details", "بيانات الاتصال والعرض في الملف الشخصي", "Profil iletişim ve görünüm bilgileri"],
++    expired_private_objects: ["Eligible expired private uploads", "الملفات الخاصة المنتهية المؤهلة", "Süresi dolan uygun özel yüklemeler"],
++    clerk_identity: ["Sign-in account", "حساب تسجيل الدخول", "Oturum açma hesabı"],
++    processor_cleanup: ["Copies held by service providers", "النسخ لدى مزوّدي الخدمة", "Hizmet sağlayıcılarındaki kopyalar"],
++    backup_expiration: ["Backup expiration", "انتهاء مدة الاحتفاظ بالنسخ الاحتياطية", "Yedeklerin saklama süresinin dolması"],
++    profile_audit_consent_billing: ["Audit, consent and financial retention", "الاحتفاظ بسجلات التدقيق والموافقة والفوترة", "Denetim, onay ve mali kayıtların saklanması"],
++    shared_history_and_media: ["Independent motorcycle history and media", "سجل الدراجة المستقل ووسائطه", "Bağımsız motosiklet geçmişi ve medyası"],
++    current_ownership: ["Current motorcycle ownership", "ملكية الدراجة الحالية", "Mevcut motosiklet sahipliği"],
++    historical_ownership: ["Historical ownership records", "سجلات الملكية السابقة", "Geçmiş sahiplik kayıtları"],
++    device_local_state: ["Copies on your devices", "النسخ على أجهزتك", "Cihazlarınızdaki kopyalar"],
++    optional_processing: ["Optional data processing", "معالجة البيانات الاختيارية", "İsteğe bağlı veri işleme"],
++    external_processors_and_backups: ["External copies and backups", "النسخ الخارجية والنسخ الاحتياطية", "Harici kopyalar ve yedekler"],
++  };
++  const state: Record<string, [string, string, string]> = {
++    COMPLETED: ["Complete", "مكتمل", "Tamamlandı"],
++    WAITING: ["Awaiting confirmation", "بانتظار التأكيد", "Onay bekleniyor"],
++    BLOCKED: ["Not yet verified", "لم يتم التحقق بعد", "Henüz doğrulanmadı"],
++    ACTION_REQUIRED: ["Action required", "يلزم اتخاذ إجراء", "İşlem gerekli"],
++    NOT_APPLICABLE: ["Not applicable", "لا ينطبق", "Geçerli değil"],
++  };
++  const i = language === "ar" ? 1 : language === "tr" ? 2 : 0;
++  return `${(labels[category] ?? ["Other account records", "سجلات حساب أخرى", "Diğer hesap kayıtları"])[i]}: ${
++    (state[status] ?? state.BLOCKED)[i]}`;
++}
++
+ export type AccountDeletionStatus = {
+   id: string;
+   status: "REQUESTED" | "PROCESSING" | "ACTION_REQUIRED" | "BLOCKED" | "FAILED";
+-  deletionComplete: false;
++  deletionComplete: boolean;
++  lifecycleState: "DELETION_REQUESTED" | "DELETION_PENDING" | "DELETED";
++  recoveryUntil: string | null;
++  serverTime: string;
++  canCancel: boolean;
++  legacyReviewRequired: boolean;
+   operations: Array<{ category: string; status: string; reason: string; evidence_count: number }>;
+   recoveryMotorcycles?: Array<{ id: string; revision: number; model: string }>;
+ };
++export type PurchaseChannel = "APPLE" | "GOOGLE" | "WEBSITE" | "UNKNOWN";
+ export const getAccountDeletion = () =>
+-  customFetch<{ request: AccountDeletionStatus | null }>("/api/account/deletion", { method: "GET" });
++  customFetch<{ request: AccountDeletionStatus | null; purchaseChannels: PurchaseChannel[] }>(
++    "/api/account/deletion", { method: "GET" });
+ export type DeletionAcknowledgement = { accepted: true } & (
+   | { statusAvailable: true; request: AccountDeletionStatus }
+   | { statusAvailable: false; request: null; code: "DELETION_STATUS_UNAVAILABLE" }
+@@ -16,8 +53,46 @@ export type DeletionAcknowledgement = { accepted: true } & (
+ export const requestAccountDeletion = () =>
+   customFetch<DeletionAcknowledgement>("/api/account/deletion", {
+     method: "POST", headers: { "Content-Type": "application/json" },
+-    body: JSON.stringify({ confirmation: "DELETE MY ACCOUNT", disclosureVersion: "2026-10-26.1" }),
++    body: JSON.stringify({ confirmation: "DELETE MY ACCOUNT", disclosureVersion: "2026-11-24.1" }),
++  });
++export const cancelAccountDeletion = (requestId: string) =>
++  customFetch<{ lifecycleState: "ACTIVE" }>("/api/account/deletion/cancel", {
++    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ requestId }),
+   });
++
++type ExportPage = {
++  profile: { email: string; username: string | null; displayName: string | null };
++  messages: Array<{ id: string; content: string }>;
++  nextCursor: string | null;
++};
++export async function collectPersonalExport(stillCurrent: () => boolean) {
++  let cursor: string | null = null;
++  let profile: ExportPage["profile"] | undefined;
++  const messages: ExportPage["messages"] = [];
++  const seen = new Set<string>();
++  for (let pages = 0, size = 0; pages < 250; pages++) {
++    if (!stillCurrent()) throw new Error("EXPORT_IDENTITY_CHANGED");
++    const page: ExportPage = await customFetch<ExportPage>(
++      `/api/account/deletion/export${cursor ? `?after=${encodeURIComponent(cursor)}` : ""}`, { method: "GET" });
++    if (!stillCurrent()) throw new Error("EXPORT_IDENTITY_CHANGED");
++    profile ??= page.profile;
++    messages.push(...page.messages);
++    size += JSON.stringify(page.messages).length;
++    if (size > 4_000_000) throw new Error("EXPORT_TOO_LARGE");
++    if (!page.nextCursor) return JSON.stringify({ profile, privateChatMessages: messages }, null, 2);
++    if (seen.has(page.nextCursor)) throw new Error("EXPORT_PAGINATION_INVALID");
++    seen.add(page.nextCursor);
++    cursor = page.nextCursor;
++  }
++  throw new Error("EXPORT_TOO_LARGE");
++}
++
++export function recoveryRemaining(status: AccountDeletionStatus, receivedAt: number, now: number) {
++  if (!status.recoveryUntil || status.lifecycleState !== "DELETION_PENDING") return null;
++  const serverWindow = Date.parse(status.recoveryUntil) - Date.parse(status.serverTime);
++  if (!Number.isFinite(serverWindow)) return null;
++  return Math.max(0, serverWindow - Math.max(0, now - receivedAt));
++}
+ export const recoverDeletionMotorcycle = (id: string, revision: number) =>
+   customFetch(`/api/motorcycles/${encodeURIComponent(id)}/restore`, {
+     method: "POST", headers: { "Content-Type": "application/json" },
+@@ -26,37 +101,79 @@ export const recoverDeletionMotorcycle = (id: string, revision: number) =>
+ 
+ const messages = {
+   en: {
+-    disclosure: "This requests account deletion and immediately blocks new AI, media uploads and offline writes. Private chat is deleted; eligible expired private uploads enter verified cleanup. Current motorcycles must use the existing ownership-transfer process. Shared history and personal media, profile/audit/consent/payment records, identity, device copies, processors and backups require further disposition. This release cannot complete all categories and will report blockers—not claim full deletion. Store subscriptions are not automatically cancelled. Sign out and sign in again within 10 minutes before confirming.",
+-    confirm: "Type DELETE MY ACCOUNT, then confirm once. This can permanently delete your private chats.",
+-    submit: "Confirm deletion request / retry processing",
++    disclosure: "Requesting deletion restricts your account and signs out existing sessions. Sign in again to check status or cancel before the recovery deadline. After the deadline, private chats and eligible expired private uploads enter cleanup. Motorcycle identity, Passport, verified maintenance, workshop evidence and lawful ownership history stay intact. Deletion does not transfer a motorcycle or cancel a subscription. Other data is not marked deleted while required cleanup is blocked.",
++    confirm: "Type DELETE MY ACCOUNT to confirm the request.",
++    submit: "Confirm deletion request",
+     inspect: "Refresh deletion status",
+-    incomplete: "Deletion is not complete. New optional processing remains blocked. Review the categories below. For current motorcycles, use the existing transfer action in the garage; then retry processing.",
++    incomplete: "Deletion is not complete. Check the status and any remaining cleanup below.",
+     error: "Unable to confirm the request. Refresh server status before trying again. A pending request may already exist.",
+     reauth: "Recent identity verification is required. Sign out, sign in again, then return here and confirm within 10 minutes.",
+     unavailable: "Deletion status could not be loaded. Do not assume deletion has completed.",
+-    acceptedUnavailable: "Your deletion request is accepted and new optional processing is blocked. Detailed status is temporarily unavailable. Refresh status or retry processing; deletion is not complete.",
++    acceptedUnavailable: "Your deletion request was accepted. Status is temporarily unavailable. Sign in again and refresh to see the current state.",
++    accepted: "Deletion requested. Sign in again to check status or recover the account.",
++    requested: "Deletion requested. Existing sessions are being signed out.",
++    pending: "Deletion pending",
++    blocked: "The cancellation deadline passed. Required cleanup is not complete.",
++    legacy: "This earlier request has no verified recovery deadline. Automatic processing is paused.",
++    deleted: "Account deletion complete.",
++    cancel: "Cancel deletion",
++    canceled: "Deletion canceled. Account access is restored. Optional consent was not re-enabled.",
++    cancelError: "Cancellation was not confirmed. Refresh the current status.",
++    signIn: "Sign out and verify identity again",
++    export: "Export profile and private chat messages",
++    exportError: "The private export could not be completed. Nothing was partially shared.",
++    recovery: "Time to cancel",
++    day: "d",
++    hour: "h",
++    minute: "m",
++    billing: "Deleting your account does not cancel subscriptions. Manage them where you originally purchased them.",
++    channels: { APPLE: "Apple: Settings → Apple Account → Subscriptions.", GOOGLE: "Google Play: Payments & subscriptions → Subscriptions.", WEBSITE: "Website: Cancel through the account or billing portal where you bought it.", UNKNOWN: "Check your original purchase receipt for cancellation instructions." },
+   },
+   ar: {
+-    disclosure: "يبدأ هذا طلب حذف الحساب ويحظر فوراً الذكاء الاصطناعي ورفع الوسائط والكتابة غير المتصلة الجديدة. تُحذف المحادثات الخاصة وتدخل الملفات الخاصة المنتهية المؤهلة مسار التنظيف المتحقق منه. يجب استخدام نقل الملكية الحالي للدراجات المملوكة. يتطلب السجل المشترك والوسائط الشخصية وبيانات الملف والتدقيق والموافقة والدفع والهوية ونسخ الجهاز والمعالجين والنسخ الاحتياطية قرارات إضافية. لا يستطيع هذا الإصدار إكمال جميع الفئات وسيعرض العوائق بدلاً من ادعاء الحذف الكامل. لا تُلغى اشتراكات المتجر تلقائياً. سجّل الخروج ثم الدخول مجدداً خلال 10 دقائق قبل التأكيد.",
++    disclosure: "يقيّد طلب الحذف نشاط الحساب وينهي الجلسات الحالية. سجّل الدخول مرة أخرى للتحقق من الحالة أو الإلغاء قبل الموعد النهائي. بعده يبدأ تنظيف المحادثات الخاصة والملفات الخاصة المنتهية المؤهلة. تبقى هوية الدراجة وجوازها وسجل الصيانة الموثق وأدلة الورش وتاريخ الملكية. الحذف لا ينقل ملكية الدراجة ولا يلغي اشتراكاً. لن نعرض الحذف على أنه مكتمل ما دامت هناك عمليات لازمة لم تنتهِ.",
+     confirm: "اكتب DELETE MY ACCOUNT ثم أكّد مرة واحدة. قد يؤدي ذلك إلى حذف محادثاتك الخاصة نهائياً.",
+-    submit: "تأكيد طلب الحذف / إعادة المعالجة",
++    submit: "تأكيد طلب الحذف",
+     inspect: "تحديث حالة الحذف",
+     incomplete: "الحذف غير مكتمل. تظل المعالجة الاختيارية الجديدة محظورة. راجع الفئات أدناه. للدراجات الحالية، استخدم نقل الملكية الموجود في المرآب ثم أعد المعالجة.",
+     error: "تعذر تأكيد الطلب. حدّث حالة الخادم قبل المحاولة مجدداً؛ ربما يوجد طلب معلّق بالفعل.",
+     reauth: "يلزم التحقق الحديث من الهوية. سجّل الخروج ثم الدخول مجدداً، وعد إلى هنا وأكّد خلال 10 دقائق.",
+     unavailable: "تعذر تحميل حالة الحذف. لا تفترض اكتمال الحذف.",
+-    acceptedUnavailable: "تم قبول طلب الحذف وحظر المعالجة الاختيارية الجديدة. الحالة التفصيلية غير متاحة مؤقتاً. حدّث الحالة أو أعد المعالجة؛ الحذف غير مكتمل.",
++    acceptedUnavailable: "تم قبول طلب الحذف. الحالة غير متاحة مؤقتاً. سجّل الدخول مجدداً وحدّث الحالة.",
++    accepted: "تم طلب الحذف. سجّل الدخول مجدداً للتحقق من الحالة أو استعادة الحساب.",
++    requested: "تم طلب الحذف. يجري إنهاء الجلسات الحالية.",
++    pending: "الحذف قيد الانتظار", blocked: "انتهت مهلة الإلغاء ولم يكتمل التنظيف.",
++    legacy: "لا توجد مهلة استرداد مؤكدة لهذا الطلب السابق. المعالجة التلقائية متوقفة.",
++    deleted: "اكتمل حذف الحساب.", cancel: "إلغاء الحذف",
++    canceled: "أُلغي الحذف وعاد الوصول إلى الحساب. لم تُفعّل الموافقات الاختيارية مجدداً.",
++    cancelError: "لم يتأكد الإلغاء. حدّث الحالة.",
++    signIn: "تسجيل الخروج والتحقق من الهوية مجدداً", export: "تصدير الملف الشخصي والرسائل الخاصة",
++    exportError: "تعذر إكمال التصدير. لم تُشارك بيانات جزئية.",
++    recovery: "الوقت المتبقي للإلغاء", day: "يوم", hour: "س", minute: "د",
++    billing: "لا يلغي حذف الحساب الاشتراكات. أدرها من مكان الشراء الأصلي.",
++    channels: { APPLE: "Apple: الإعدادات ← حساب Apple ← الاشتراكات.", GOOGLE: "Google Play: الدفعات والاشتراكات ← الاشتراكات.", WEBSITE: "الموقع: ألغِ الاشتراك من بوابة الدفع التي اشتريت منها.", UNKNOWN: "راجع إيصال الشراء الأصلي لمعرفة طريقة الإلغاء." },
+   },
+   tr: {
+-    disclosure: "Bu işlem hesap silme talebi oluşturur ve yeni yapay zekâ, medya yükleme ve çevrimdışı yazmaları hemen engeller. Özel sohbetler silinir; uygun süresi dolmuş özel yüklemeler doğrulanmış temizliğe alınır. Mevcut motosikletler için var olan sahiplik devri kullanılmalıdır. Ortak geçmiş/kişisel medya, profil/denetim/izin/ödeme, kimlik, cihaz kopyaları, sağlayıcılar ve yedekler için ek kararlar gerekir. Bu sürüm tüm kategorileri tamamlayamaz; tam silinme iddiası yerine engelleri gösterir. Mağaza abonelikleri otomatik iptal edilmez. Onaylamadan önce çıkış yapıp 10 dakika içinde yeniden giriş yapın.",
++    disclosure: "Silme isteği hesap etkinliğini kısıtlar ve mevcut oturumları kapatır. Durumu kontrol etmek veya süre dolmadan iptal etmek için tekrar giriş yapın. Süre dolunca özel sohbetler ve uygun, süresi geçmiş yüklemeler temizlenir. Motosiklet kimliği, Pasaport, doğrulanmış bakım, servis kanıtları ve sahiplik geçmişi korunur. Silme, motosikleti devretmez ve abonelikleri iptal etmez. Zorunlu işlemler bekliyorsa silme tamamlandı olarak gösterilmez.",
+     confirm: "DELETE MY ACCOUNT yazın ve bir kez onaylayın. Özel sohbetleriniz kalıcı olarak silinebilir.",
+-    submit: "Silme talebini onayla / işlemeyi yeniden dene",
++    submit: "Silme talebini onayla",
+     inspect: "Silme durumunu yenile",
+     incomplete: "Silme tamamlanmadı. Yeni isteğe bağlı işleme engellidir. Aşağıdaki kategorileri inceleyin. Mevcut motosikletleri garajdaki devir işlemiyle devredin, sonra işlemeyi yeniden deneyin.",
+     error: "Talep doğrulanamadı. Tekrar denemeden önce sunucu durumunu yenileyin; bekleyen bir talep zaten olabilir.",
+     reauth: "Yakın zamanda kimlik doğrulaması gerekir. Çıkış yapıp yeniden giriş yapın; buraya dönüp 10 dakika içinde onaylayın.",
+     unavailable: "Silme durumu yüklenemedi. Silmenin tamamlandığını varsaymayın.",
+-    acceptedUnavailable: "Silme talebiniz kabul edildi ve yeni isteğe bağlı işleme engellendi. Ayrıntılı durum geçici olarak kullanılamıyor. Durumu yenileyin veya işlemeyi yeniden deneyin; silme tamamlanmadı.",
++    acceptedUnavailable: "Silme talebiniz kabul edildi. Durum geçici olarak kullanılamıyor. Tekrar giriş yapıp yenileyin.",
++    accepted: "Silme talebiniz alındı. Durumu kontrol etmek veya hesabı kurtarmak için yeniden giriş yapın.",
++    requested: "Silme talebi alındı. Mevcut oturumlar kapatılıyor.",
++    pending: "Silme bekliyor", blocked: "İptal süresi doldu. Gerekli temizleme tamamlanmadı.",
++    legacy: "Bu eski talebin doğrulanmış bir kurtarma süresi yok. Otomatik işlem duraklatıldı.",
++    deleted: "Hesap silindi.", cancel: "Silmeyi iptal et",
++    canceled: "Silme iptal edildi. Hesap erişimi açıldı. İsteğe bağlı izinler yeniden verilmedi.",
++    cancelError: "İptal doğrulanamadı. Durumu yenileyin.",
++    signIn: "Çıkış yap ve kimliğini tekrar doğrula", export: "Profili ve özel mesajları dışa aktar",
++    exportError: "Dışa aktarma tamamlanamadı. Kısmi veri paylaşılmadı.",
++    recovery: "İptal için kalan süre", day: "g", hour: "sa", minute: "dk",
++    billing: "Hesabı silmek abonelikleri iptal etmez. Aboneliği satın aldığınız yerden yönetin.",
++    channels: { APPLE: "Apple: Ayarlar → Apple Hesabı → Abonelikler.", GOOGLE: "Google Play: Ödemeler ve abonelikler → Abonelikler.", WEBSITE: "Web: Satın aldığınız hesap veya ödeme portalından iptal edin.", UNKNOWN: "İptal adımları için satın alma makbuzunuza bakın." },
+   },
+ };
+ export function accountDeletionMessages(locale: string) {
+@@ -69,6 +186,6 @@ export function deletionAcknowledgementState(
+   const copy = accountDeletionMessages(locale);
+   return {
+     status: response.statusAvailable ? response.request : previous,
+-    message: response.statusAvailable ? copy.incomplete : copy.acceptedUnavailable,
++    message: response.statusAvailable ? copy.accepted : copy.acceptedUnavailable,
+   };
+ }
+diff --git a/artifacts/rahal/tests/account-deletion-ui.test.ts b/artifacts/rahal/tests/account-deletion-ui.test.ts
+index 327a943..599c799 100644
+--- a/artifacts/rahal/tests/account-deletion-ui.test.ts
++++ b/artifacts/rahal/tests/account-deletion-ui.test.ts
+@@ -32,9 +32,27 @@ test("client requests authenticated server status and sends exactly one explicit
+   assert.equal(calls[1][0], "/api/account/deletion");
+   assert.equal(calls[1][1].method, "POST");
+   assert.deepEqual(JSON.parse(calls[1][1].body), {
+-    confirmation: "DELETE MY ACCOUNT", disclosureVersion: "2026-10-26.1",
++    confirmation: "DELETE MY ACCOUNT", disclosureVersion: "2026-11-24.1",
+   });
+ });
++test("recovery uses server timing and cancellation sends only the exact pending request id", async () => {
++  const calls: any[] = [];
++  const api = loadClient(async (...args: any[]) => { calls.push(args); return { lifecycleState: "ACTIVE" }; });
++  const request = { lifecycleState: "DELETION_PENDING", serverTime: "2026-11-24T12:00:00.000Z", recoveryUntil: "2026-11-24T13:00:00.000Z" };
++  assert.equal(api.recoveryRemaining(request, 100, 1_100), 3_599_000);
++  assert.equal(api.recoveryRemaining(request, 100, 3_600_100), 0);
++  assert.equal(api.recoveryRemaining({ ...request, lifecycleState: "DELETION_REQUESTED" }, 100, 100), null);
++  assert.equal((await api.cancelAccountDeletion("exact-id")).lifecycleState, "ACTIVE");
++  assert.equal(calls[0][0], "/api/account/deletion/cancel");
++  assert.deepEqual(JSON.parse(calls[0][1].body), { requestId: "exact-id" });
++  assert.equal(api.deletionOperationLabel("en", "backup_expiration", "BLOCKED"), "Backup expiration: Not yet verified");
++  assert.match(api.deletionOperationLabel("ar-SA", "processor_cleanup", "BLOCKED"), /مزوّدي الخدمة/);
++  assert.match(api.deletionOperationLabel("tr", "personal_profile", "COMPLETED"), /Tamamlandı/);
++  const screen = readFileSync(new URL("../app/account.tsx", import.meta.url), "utf8");
++  for (const id of ["cancel-account-deletion", "account-deletion-countdown", "export-account-data", "account-deletion-verify", "account-deletion-billing"]) {
++    assert.ok(screen.includes(`testID="${id}"`));
++  }
++});
+ test("failures propagate, disclosure is available in EN/AR/TR, and old destructive UI flow cannot claim completion", async () => {
+   const client = loadClient(async () => { throw new Error("synthetic offline"); });
+   await assert.rejects(client.requestAccountDeletion(), /synthetic offline/);
+diff --git a/lib/api-client-react/src/generated/api.schemas.ts b/lib/api-client-react/src/generated/api.schemas.ts
+index 0f832b2..6feff60 100644
+--- a/lib/api-client-react/src/generated/api.schemas.ts
++++ b/lib/api-client-react/src/generated/api.schemas.ts
+@@ -2593,6 +2593,15 @@ export const AccountDeletionStatusStatus = {
+   FAILED: 'FAILED',
+ } as const;
+ 
++export type AccountDeletionStatusLifecycleState = typeof AccountDeletionStatusLifecycleState[keyof typeof AccountDeletionStatusLifecycleState];
++
++
++export const AccountDeletionStatusLifecycleState = {
++  DELETION_REQUESTED: 'DELETION_REQUESTED',
++  DELETION_PENDING: 'DELETION_PENDING',
++  DELETED: 'DELETED',
++} as const;
++
+ export type AccountDeletionStatusRecoveryMotorcyclesItem = {
+   id: string;
+   revision: number;
+@@ -2600,7 +2609,7 @@ export type AccountDeletionStatusRecoveryMotorcyclesItem = {
+ };
+ 
+ /**
+- * A nonterminal account request; completed operations do not establish account erasure
++ * Durable request and recovery state; completed individual operations do not establish account erasure
+  */
+ export interface AccountDeletionStatus {
+   id: string;
+@@ -2611,7 +2620,13 @@ export interface AccountDeletionStatus {
+   /** @nullable */
+   last_error: string | null;
+   operations: AccountDeletionOperation[];
+-  deletionComplete: false;
++  deletionComplete: boolean;
++  lifecycleState: AccountDeletionStatusLifecycleState;
++  /** @nullable */
++  recoveryUntil: string | null;
++  serverTime: string;
++  canCancel: boolean;
++  legacyReviewRequired: boolean;
+   /** Current owner's trashed motorcycles still inside the existing recovery period; restore is explicit and is not ownership transfer */
+   recoveryMotorcycles?: AccountDeletionStatusRecoveryMotorcyclesItem[];
+ }
+@@ -6156,8 +6171,19 @@ export type CheckUsernameAvailabilityParams = {
+ username: string;
+ };
+ 
++export type GetAccountDeletionStatus200PurchaseChannelsItem = typeof GetAccountDeletionStatus200PurchaseChannelsItem[keyof typeof GetAccountDeletionStatus200PurchaseChannelsItem];
++
++
++export const GetAccountDeletionStatus200PurchaseChannelsItem = {
++  APPLE: 'APPLE',
++  GOOGLE: 'GOOGLE',
++  WEBSITE: 'WEBSITE',
++  UNKNOWN: 'UNKNOWN',
++} as const;
++
+ export type GetAccountDeletionStatus200 = {
+   request: AccountDeletionStatus | null;
++  purchaseChannels: GetAccountDeletionStatus200PurchaseChannelsItem[];
+ };
+ 
+ export type RequestAccountDeletionBodyConfirmation = typeof RequestAccountDeletionBodyConfirmation[keyof typeof RequestAccountDeletionBodyConfirmation];
+@@ -6171,7 +6197,7 @@ export type RequestAccountDeletionBodyDisclosureVersion = typeof RequestAccountD
+ 
+ 
+ export const RequestAccountDeletionBodyDisclosureVersion = {
+-  '2026-10-261': '2026-10-26.1',
++  '2026-11-241': '2026-11-24.1',
+ } as const;
+ 
+ export type RequestAccountDeletionBody = {
+@@ -6211,6 +6237,50 @@ export type RequestAccountDeletion503 = {
+   acceptance: 'UNCONFIRMED';
+ };
+ 
++export type CancelAccountDeletionBody = {
++  requestId: string;
++};
++
++export type CancelAccountDeletion200LifecycleState = typeof CancelAccountDeletion200LifecycleState[keyof typeof CancelAccountDeletion200LifecycleState];
++
++
++export const CancelAccountDeletion200LifecycleState = {
++  ACTIVE: 'ACTIVE',
++} as const;
++
++export type CancelAccountDeletion200 = {
++  lifecycleState: CancelAccountDeletion200LifecycleState;
++};
++
++export type ExportAccountDeletionDataParams = {
++/**
++ * @minLength 1
++ * @maxLength 256
++ */
++after?: string;
++};
++
++export type ExportAccountDeletionData200Profile = {
++  email: string;
++  /** @nullable */
++  username: string | null;
++  /** @nullable */
++  displayName: string | null;
++};
++
++export type ExportAccountDeletionData200MessagesItem = {
++  id: string;
++  content: string;
++};
++
++export type ExportAccountDeletionData200 = {
++  profile: ExportAccountDeletionData200Profile;
++  /** @maxItems 20 */
++  messages: ExportAccountDeletionData200MessagesItem[];
++  /** @nullable */
++  nextCursor: string | null;
++};
++
+ export type MigrateLocalHistoryBodyMotorcyclesItem = { [key: string]: unknown };
+ 
+ export type MigrateLocalHistoryBodyRidesItem = { [key: string]: unknown };
+diff --git a/lib/api-client-react/src/generated/api.ts b/lib/api-client-react/src/generated/api.ts
+index 6eb7c29..30f3759 100644
+--- a/lib/api-client-react/src/generated/api.ts
++++ b/lib/api-client-react/src/generated/api.ts
+@@ -60,6 +60,8 @@ import type {
+   BillingEntitlements,
+   BillingReadiness,
+   BillingState,
++  CancelAccountDeletion200,
++  CancelAccountDeletionBody,
+   CapabilityNotEnabled,
+   CatalogResolution,
+   CheckUsernameAvailabilityParams,
+@@ -68,6 +70,8 @@ import type {
+   CreateMotorcycleResourceBody,
+   DiscoverWorkshopsParams,
+   EvidenceResourceResponse,
++  ExportAccountDeletionData200,
++  ExportAccountDeletionDataParams,
+   GarageAccess,
+   GarageLockedResponse,
+   GarageMutationError,
+@@ -3044,7 +3048,7 @@ export const getRequestAccountDeletionUrl = () => {
+ }
+ 
+ /**
+- * @summary Accept or explicitly retry this account's nonterminal deletion request
++ * @summary Accept this account's deletion request and begin session revocation
+  */
+ export const requestAccountDeletion = async (requestAccountDeletionBody: RequestAccountDeletionBody, options?: Parameters<typeof customFetch>[1]): Promise<RequestAccountDeletion202> => {
+ 
+@@ -3110,7 +3114,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
+     export type RequestAccountDeletionMutationVariables = {data: BodyType<RequestAccountDeletionBody>}
+ 
+     /**
+- * @summary Accept or explicitly retry this account's nonterminal deletion request
++ * @summary Accept this account's deletion request and begin session revocation
+  */
+ export const useRequestAccountDeletion = <TError = ErrorType<void | RequestAccountDeletion503>,
+     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof requestAccountDeletion>>, TError,RequestAccountDeletionMutationVariables, TContext>, request?: SecondParameter<typeof customFetch>}
+@@ -3123,6 +3127,202 @@ export const useRequestAccountDeletion = <TError = ErrorType<void | RequestAccou
+       return useMutation(getRequestAccountDeletionMutationOptions(options), queryClient);
+     }
+ 
++export const getCancelAccountDeletionUrl = () => {
++
++
++
++
++  return `/api/account/deletion/cancel`
++}
++
++/**
++ * @summary Cancel the authenticated account's exact pending request before the deadline
++ */
++export const cancelAccountDeletion = async (cancelAccountDeletionBody: CancelAccountDeletionBody, options?: Parameters<typeof customFetch>[1]): Promise<CancelAccountDeletion200> => {
++
++    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
++    if (!h) return {};
++    if (h instanceof Headers) return Object.fromEntries(h.entries());
++    if (Symbol.iterator in h) {
++      return Object.fromEntries(
++        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
++      );
++    }
++    const headers: Record<string, string | readonly string[]> = {};
++    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
++      if (value !== undefined) headers[name] = value;
++    }
++    return headers;
++  };
++return customFetch<CancelAccountDeletion200>(getCancelAccountDeletionUrl(),
++  {
++    ...options,
++    method: 'POST',
++    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
++    body: JSON.stringify(cancelAccountDeletionBody)
++  }
++);}
++
++
++
++
++
++export const getCancelAccountDeletionMutationKey = () => ['cancelAccountDeletion'] as const;
++
++export const getCancelAccountDeletionMutationOptions = <TError = ErrorType<void>,
++    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof cancelAccountDeletion>>, TError,CancelAccountDeletionMutationVariables, TContext>, request?: SecondParameter<typeof customFetch>}
++): UseMutationOptions<Awaited<ReturnType<typeof cancelAccountDeletion>>, TError,CancelAccountDeletionMutationVariables, TContext> => {
++
++const mutationKey = getCancelAccountDeletionMutationKey();
++const {mutation: mutationOptions, request: requestOptions} = options ?
++      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
++      options
++      : {...options, mutation: {...options.mutation, mutationKey}}
++      : {mutation: { mutationKey, }, request: undefined};
++
++
++
++
++      const mutationFn: MutationFunction<Awaited<ReturnType<typeof cancelAccountDeletion>>, CancelAccountDeletionMutationVariables> = (props) => {
++          const {data} = props ?? {};
++
++          return  cancelAccountDeletion(data,requestOptions)
++        }
++
++
++
++
++
++
++  return  { mutationFn, ...mutationOptions }}
++
++    export type CancelAccountDeletionMutationResult = NonNullable<Awaited<ReturnType<typeof cancelAccountDeletion>>>
++    export type CancelAccountDeletionMutationBody = BodyType<CancelAccountDeletionBody>
++    export type CancelAccountDeletionMutationError = ErrorType<void>
++    export type CancelAccountDeletionMutationVariables = {data: BodyType<CancelAccountDeletionBody>}
++
++    /**
++ * @summary Cancel the authenticated account's exact pending request before the deadline
++ */
++export const useCancelAccountDeletion = <TError = ErrorType<void>,
++    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof cancelAccountDeletion>>, TError,CancelAccountDeletionMutationVariables, TContext>, request?: SecondParameter<typeof customFetch>}
++ , queryClient?: QueryClient): UseMutationResult<
++        Awaited<ReturnType<typeof cancelAccountDeletion>>,
++        TError,
++        CancelAccountDeletionMutationVariables,
++        TContext
++      > => {
++      return useMutation(getCancelAccountDeletionMutationOptions(options), queryClient);
++    }
++
++export const getExportAccountDeletionDataUrl = (params?: ExportAccountDeletionDataParams,) => {
++  const normalizedParams = new URLSearchParams();
++
++  Object.entries(params || {}).forEach(([key, value]) => {
++
++    if (value !== undefined) {
++      normalizedParams.append(key, value === null ? 'null' : String(value))
++    }
++  });
++
++  const stringifiedParams = normalizedParams.toString();
++
++  return stringifiedParams.length > 0 ? `/api/account/deletion/export?${stringifiedParams}` : `/api/account/deletion/export`
++}
++
++/**
++ * @summary Export a page of the account's personal profile and own private chat messages
++ */
++export const exportAccountDeletionData = async (params?: ExportAccountDeletionDataParams, options?: Parameters<typeof customFetch>[1]): Promise<ExportAccountDeletionData200> => {
++
++  return customFetch<ExportAccountDeletionData200>(getExportAccountDeletionDataUrl(params),
++  {
++    ...options,
++    method: 'GET'
++
++
++  }
++);}
++
++
++
++
++
++export const getExportAccountDeletionDataQueryKey = (params?: ExportAccountDeletionDataParams,) => {
++    return [
++    `/api/account/deletion/export`, ...(params ? [params] : [])
++    ] as const;
++    }
++
++
++export const getExportAccountDeletionDataQueryOptions = <TData = Awaited<ReturnType<typeof exportAccountDeletionData>>, TError = ErrorType<void>>(params?: ExportAccountDeletionDataParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof exportAccountDeletionData>>, TError, TData>>, request?: SecondParameter<typeof customFetch>}
++) => {
++
++const {query: queryOptions, request: requestOptions} = options ?? {};
++
++  const queryKey =  queryOptions?.queryKey ?? getExportAccountDeletionDataQueryKey(params);
++
++
++
++    const queryFn: QueryFunction<Awaited<ReturnType<typeof exportAccountDeletionData>>> = ({ signal }) => exportAccountDeletionData(params, { signal, ...requestOptions });
++
++
++
++
++
++   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof exportAccountDeletionData>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
++}
++
++export type ExportAccountDeletionDataQueryResult = NonNullable<Awaited<ReturnType<typeof exportAccountDeletionData>>>
++export type ExportAccountDeletionDataQueryError = ErrorType<void>
++
++
++export function useExportAccountDeletionData<TData = Awaited<ReturnType<typeof exportAccountDeletionData>>, TError = ErrorType<void>>(
++ params: undefined |  ExportAccountDeletionDataParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof exportAccountDeletionData>>, TError, TData>> & Pick<
++        DefinedInitialDataOptions<
++          Awaited<ReturnType<typeof exportAccountDeletionData>>,
++          TError,
++          Awaited<ReturnType<typeof exportAccountDeletionData>>
++        > , 'initialData'
++      >, request?: SecondParameter<typeof customFetch>}
++ , queryClient?: QueryClient
++  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
++export function useExportAccountDeletionData<TData = Awaited<ReturnType<typeof exportAccountDeletionData>>, TError = ErrorType<void>>(
++ params?: ExportAccountDeletionDataParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof exportAccountDeletionData>>, TError, TData>> & Pick<
++        UndefinedInitialDataOptions<
++          Awaited<ReturnType<typeof exportAccountDeletionData>>,
++          TError,
++          Awaited<ReturnType<typeof exportAccountDeletionData>>
++        > , 'initialData'
++      >, request?: SecondParameter<typeof customFetch>}
++ , queryClient?: QueryClient
++  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
++export function useExportAccountDeletionData<TData = Awaited<ReturnType<typeof exportAccountDeletionData>>, TError = ErrorType<void>>(
++ params?: ExportAccountDeletionDataParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof exportAccountDeletionData>>, TError, TData>>, request?: SecondParameter<typeof customFetch>}
++ , queryClient?: QueryClient
++  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
++/**
++ * @summary Export a page of the account's personal profile and own private chat messages
++ */
++
++export function useExportAccountDeletionData<TData = Awaited<ReturnType<typeof exportAccountDeletionData>>, TError = ErrorType<void>>(
++ params?: ExportAccountDeletionDataParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof exportAccountDeletionData>>, TError, TData>>, request?: SecondParameter<typeof customFetch>}
++ , queryClient?: QueryClient
++ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
++
++  const queryOptions = getExportAccountDeletionDataQueryOptions(params,options)
++
++  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
++
++  return withQueryKey(query, queryOptions.queryKey);
++}
++
++
++
++
++
++
++
+ export const getMigrateLocalHistoryUrl = () => {
+ 
+ 
+diff --git a/lib/api-spec/openapi.yaml b/lib/api-spec/openapi.yaml
+index 957d15d..a3b2c76 100644
+--- a/lib/api-spec/openapi.yaml
++++ b/lib/api-spec/openapi.yaml
+@@ -517,15 +517,18 @@ paths:
+             application/json:
+               schema:
+                 type: object
+-                required: [request]
++                required: [request, purchaseChannels]
+                 properties:
+                   request: { anyOf: [{ $ref: "#/components/schemas/AccountDeletionStatus" }, { type: "null" }] }
++                  purchaseChannels:
++                    type: array
++                    items: { type: string, enum: [APPLE, GOOGLE, WEBSITE, UNKNOWN] }
+         "401": { description: Authentication required }
+         "503": { description: Status cannot be verified }
+     post:
+       operationId: requestAccountDeletion
+       tags: [account]
+-      summary: Accept or explicitly retry this account's nonterminal deletion request
++      summary: Accept this account's deletion request and begin session revocation
+       security: [{ bearerAuth: [] }]
+       requestBody:
+         required: true
+@@ -536,10 +539,10 @@ paths:
+               required: [confirmation, disclosureVersion]
+               properties:
+                 confirmation: { type: string, enum: ["DELETE MY ACCOUNT"] }
+-                disclosureVersion: { type: string, enum: ["2026-10-26.1"] }
++                disclosureVersion: { type: string, enum: ["2026-11-24.1"] }
+       responses:
+         "202":
+-          description: Acceptance is durable, not erasure. Details may be unavailable; refresh GET or retry processing.
++          description: Acceptance is durable, not erasure. Details may be unavailable; refresh GET.
+           content:
+             application/json:
+               schema:
+@@ -562,6 +565,7 @@ paths:
+         "400": { description: Explicit confirmation or current disclosure version required }
+         "401": { description: Authentication required }
+         "403": { description: Recent verified Clerk first-factor sign-in required }
++        "429": { description: Wait before starting another deletion after cancellation }
+         "503":
+           description: Acceptance is unconfirmed, including ambiguous COMMIT. Neither rollback nor success is asserted; use GET or retry.
+           content:
+@@ -572,6 +576,77 @@ paths:
+                 properties:
+                   code: { type: string, const: DELETION_REQUEST_UNAVAILABLE }
+                   acceptance: { type: string, const: UNCONFIRMED }
++  /account/deletion/cancel:
++    post:
++      operationId: cancelAccountDeletion
++      tags: [account]
++      summary: Cancel the authenticated account's exact pending request before the deadline
++      security: [{ bearerAuth: [] }]
++      requestBody:
++        required: true
++        content:
++          application/json:
++            schema:
++              type: object
++              required: [requestId]
++              properties:
++                requestId: { type: string, format: uuid }
++      responses:
++        "200":
++          description: Account activities restored; previous optional consent remains withdrawn
++          content:
++            application/json:
++              schema:
++                type: object
++                required: [lifecycleState]
++                properties:
++                  lifecycleState: { type: string, enum: [ACTIVE] }
++        "400": { description: Invalid request identity }
++        "401": { description: Authentication required }
++        "403": { description: A recent session created after the deletion request is required }
++        "409": { description: "No matching cancellable request, or the recovery window expired" }
++        "503": { description: Cancellation is unconfirmed; refresh status }
++  /account/deletion/export:
++    get:
++      operationId: exportAccountDeletionData
++      tags: [account]
++      summary: Export a page of the account's personal profile and own private chat messages
++      security: [{ bearerAuth: [] }]
++      parameters:
++        - in: query
++          name: after
++          schema: { type: string, minLength: 1, maxLength: 256 }
++      responses:
++        "200":
++          description: Private, non-cacheable data for the active authenticated account
++          content:
++            application/json:
++              schema:
++                type: object
++                required: [profile, messages, nextCursor]
++                properties:
++                  profile:
++                    type: object
++                    required: [email, username, displayName]
++                    properties:
++                      email: { type: string }
++                      username: { type: [string, "null"] }
++                      displayName: { type: [string, "null"] }
++                  messages:
++                    type: array
++                    maxItems: 20
++                    items:
++                      type: object
++                      required: [id, content]
++                      properties:
++                        id: { type: string }
++                        content: { type: string }
++                  nextCursor: { type: [string, "null"] }
++        "400": { description: Invalid cursor }
++        "401": { description: Authentication required }
++        "403": { description: Recent verified sign-in required }
++        "409": { description: Export unavailable for this account state }
++        "503": { description: Export could not be read }
+   /account/migrate:
+     post:
+       operationId: migrateLocalHistory
+@@ -3725,8 +3800,8 @@ components:
+         updated_at: { type: string, format: date-time }
+     AccountDeletionStatus:
+       type: object
+-      description: A nonterminal account request; completed operations do not establish account erasure
+-      required: [id, status, disclosure_version, created_at, updated_at, last_error, operations, deletionComplete]
++      description: Durable request and recovery state; completed individual operations do not establish account erasure
++      required: [id, status, disclosure_version, created_at, updated_at, last_error, operations, deletionComplete, lifecycleState, recoveryUntil, serverTime, canCancel, legacyReviewRequired]
+       properties:
+         id: { type: string }
+         status: { type: string, enum: [REQUESTED, PROCESSING, ACTION_REQUIRED, BLOCKED, FAILED] }
+@@ -3735,7 +3810,12 @@ components:
+         updated_at: { type: string, format: date-time }
+         last_error: { type: [string, "null"] }
+         operations: { type: array, items: { $ref: "#/components/schemas/AccountDeletionOperation" } }
+-        deletionComplete: { type: boolean, enum: [false] }
++        deletionComplete: { type: boolean }
++        lifecycleState: { type: string, enum: [DELETION_REQUESTED, DELETION_PENDING, DELETED] }
++        recoveryUntil: { type: [string, "null"], format: date-time }
++        serverTime: { type: string, format: date-time }
++        canCancel: { type: boolean }
++        legacyReviewRequired: { type: boolean }
+         recoveryMotorcycles:
+           type: array
+           description: Current owner's trashed motorcycles still inside the existing recovery period; restore is explicit and is not ownership transfer
+diff --git a/lib/api-zod/src/generated/api.ts b/lib/api-zod/src/generated/api.ts
+index 7d22e77..eff5337 100644
+--- a/lib/api-zod/src/generated/api.ts
++++ b/lib/api-zod/src/generated/api.ts
+@@ -1438,22 +1438,28 @@ export const GetAccountDeletionStatusResponse = zod.object({
+   "evidence_count": zod.int().min(getAccountDeletionStatusResponseRequestOneOperationsItemEvidenceCountMin),
+   "updated_at": zod.coerce.date()
+ })),
+-  "deletionComplete": zod.literal(false),
++  "deletionComplete": zod.boolean(),
++  "lifecycleState": zod.enum(['DELETION_REQUESTED', 'DELETION_PENDING', 'DELETED']),
++  "recoveryUntil": zod.coerce.date().nullable(),
++  "serverTime": zod.coerce.date(),
++  "canCancel": zod.boolean(),
++  "legacyReviewRequired": zod.boolean(),
+   "recoveryMotorcycles": zod.array(zod.object({
+   "id": zod.string(),
+   "revision": zod.int(),
+   "model": zod.string()
+ })).optional().describe('Current owner\'s trashed motorcycles still inside the existing recovery period; restore is explicit and is not ownership transfer')
+-}).describe('A nonterminal account request; completed operations do not establish account erasure'),zod.null()])
++}).describe('Durable request and recovery state; completed individual operations do not establish account erasure'),zod.null()]),
++  "purchaseChannels": zod.array(zod.enum(['APPLE', 'GOOGLE', 'WEBSITE', 'UNKNOWN']))
+ })
+ 
+ 
+ /**
+- * @summary Accept or explicitly retry this account's nonterminal deletion request
++ * @summary Accept this account's deletion request and begin session revocation
+  */
+ export const RequestAccountDeletionBody = zod.object({
+   "confirmation": zod.enum(['DELETE MY ACCOUNT']),
+-  "disclosureVersion": zod.enum(['2026-10-26.1'])
++  "disclosureVersion": zod.enum(['2026-11-24.1'])
+ })
+ 
+ export const requestAccountDeletionResponseOneRequestOperationsItemEvidenceCountMin = 0;
+@@ -1478,13 +1484,18 @@ export const RequestAccountDeletionResponse = zod.union([zod.object({
+   "evidence_count": zod.int().min(requestAccountDeletionResponseOneRequestOperationsItemEvidenceCountMin),
+   "updated_at": zod.coerce.date()
+ })),
+-  "deletionComplete": zod.literal(false),
++  "deletionComplete": zod.boolean(),
++  "lifecycleState": zod.enum(['DELETION_REQUESTED', 'DELETION_PENDING', 'DELETED']),
++  "recoveryUntil": zod.coerce.date().nullable(),
++  "serverTime": zod.coerce.date(),
++  "canCancel": zod.boolean(),
++  "legacyReviewRequired": zod.boolean(),
+   "recoveryMotorcycles": zod.array(zod.object({
+   "id": zod.string(),
+   "revision": zod.int(),
+   "model": zod.string()
+ })).optional().describe('Current owner\'s trashed motorcycles still inside the existing recovery period; restore is explicit and is not ownership transfer')
+-}).optional().describe('A nonterminal account request; completed operations do not establish account erasure')
++}).optional().describe('Durable request and recovery state; completed individual operations do not establish account erasure')
+ }),zod.object({
+   "statusAvailable": zod.literal(false).optional(),
+   "request": zod.null().optional(),
+@@ -1506,17 +1517,63 @@ export const RequestAccountDeletionResponse = zod.union([zod.object({
+   "evidence_count": zod.int().min(requestAccountDeletionResponseThreeRequestOneOperationsItemEvidenceCountMin),
+   "updated_at": zod.coerce.date()
+ })),
+-  "deletionComplete": zod.literal(false),
++  "deletionComplete": zod.boolean(),
++  "lifecycleState": zod.enum(['DELETION_REQUESTED', 'DELETION_PENDING', 'DELETED']),
++  "recoveryUntil": zod.coerce.date().nullable(),
++  "serverTime": zod.coerce.date(),
++  "canCancel": zod.boolean(),
++  "legacyReviewRequired": zod.boolean(),
+   "recoveryMotorcycles": zod.array(zod.object({
+   "id": zod.string(),
+   "revision": zod.int(),
+   "model": zod.string()
+ })).optional().describe('Current owner\'s trashed motorcycles still inside the existing recovery period; restore is explicit and is not ownership transfer')
+-}).describe('A nonterminal account request; completed operations do not establish account erasure'),zod.null()]),
++}).describe('Durable request and recovery state; completed individual operations do not establish account erasure'),zod.null()]),
+   "code": zod.enum(['DELETION_STATUS_UNAVAILABLE']).optional()
+ }))
+ 
+ 
++/**
++ * @summary Cancel the authenticated account's exact pending request before the deadline
++ */
++export const CancelAccountDeletionBody = zod.object({
++  "requestId": zod.uuid()
++})
++
++export const CancelAccountDeletionResponse = zod.object({
++  "lifecycleState": zod.enum(['ACTIVE'])
++})
++
++
++/**
++ * @summary Export a page of the account's personal profile and own private chat messages
++ */
++export const exportAccountDeletionDataQueryAfterMax = 256;
++
++
++
++export const ExportAccountDeletionDataQueryParams = zod.object({
++  "after": zod.coerce.string().min(1).max(exportAccountDeletionDataQueryAfterMax).optional()
++})
++
++export const exportAccountDeletionDataResponseMessagesMax = 20;
++
++
++
++export const ExportAccountDeletionDataResponse = zod.object({
++  "profile": zod.object({
++  "email": zod.string(),
++  "username": zod.string().nullable(),
++  "displayName": zod.string().nullable()
++}),
++  "messages": zod.array(zod.object({
++  "id": zod.string(),
++  "content": zod.string()
++})).max(exportAccountDeletionDataResponseMessagesMax),
++  "nextCursor": zod.string().nullable()
++})
++
++
+ /**
+  * @summary Explicitly migrate local motorcycle history to the authenticated account
+  */
+diff --git a/lib/api-zod/src/generated/types/accountDeletionStatus.ts b/lib/api-zod/src/generated/types/accountDeletionStatus.ts
+index b742cbc..e5745ab 100644
+--- a/lib/api-zod/src/generated/types/accountDeletionStatus.ts
++++ b/lib/api-zod/src/generated/types/accountDeletionStatus.ts
+@@ -6,11 +6,12 @@
+  * OpenAPI spec version: 0.1.0
+  */
+ import type { AccountDeletionOperation } from './accountDeletionOperation';
++import type { AccountDeletionStatusLifecycleState } from './accountDeletionStatusLifecycleState';
+ import type { AccountDeletionStatusRecoveryMotorcyclesItem } from './accountDeletionStatusRecoveryMotorcyclesItem';
+ import type { AccountDeletionStatusStatus } from './accountDeletionStatusStatus';
+ 
+ /**
+- * A nonterminal account request; completed operations do not establish account erasure
++ * Durable request and recovery state; completed individual operations do not establish account erasure
+  */
+ export interface AccountDeletionStatus {
+   id: string;
+@@ -21,7 +22,13 @@ export interface AccountDeletionStatus {
+   /** @nullable */
+   last_error: string | null;
+   operations: AccountDeletionOperation[];
+-  deletionComplete: false;
++  deletionComplete: boolean;
++  lifecycleState: AccountDeletionStatusLifecycleState;
++  /** @nullable */
++  recoveryUntil: Date | null;
++  serverTime: Date;
++  canCancel: boolean;
++  legacyReviewRequired: boolean;
+   /** Current owner's trashed motorcycles still inside the existing recovery period; restore is explicit and is not ownership transfer */
+   recoveryMotorcycles?: AccountDeletionStatusRecoveryMotorcyclesItem[];
+ }
+diff --git a/lib/api-zod/src/generated/types/getAccountDeletionStatus200.ts b/lib/api-zod/src/generated/types/getAccountDeletionStatus200.ts
+index a96ee17..b0a9d4d 100644
+--- a/lib/api-zod/src/generated/types/getAccountDeletionStatus200.ts
++++ b/lib/api-zod/src/generated/types/getAccountDeletionStatus200.ts
+@@ -6,7 +6,9 @@
+  * OpenAPI spec version: 0.1.0
+  */
+ import type { AccountDeletionStatus } from './accountDeletionStatus';
++import type { GetAccountDeletionStatus200PurchaseChannelsItem } from './getAccountDeletionStatus200PurchaseChannelsItem';
+ 
+ export type GetAccountDeletionStatus200 = {
+   request: AccountDeletionStatus | null;
++  purchaseChannels: GetAccountDeletionStatus200PurchaseChannelsItem[];
+ };
+diff --git a/lib/api-zod/src/generated/types/index.ts b/lib/api-zod/src/generated/types/index.ts
+index e364ca3..49870c5 100644
+--- a/lib/api-zod/src/generated/types/index.ts
++++ b/lib/api-zod/src/generated/types/index.ts
+@@ -16,6 +16,7 @@ export * from './accountBootstrapResponsePreferredLocale';
+ export * from './accountDeletionOperation';
+ export * from './accountDeletionOperationStatus';
+ export * from './accountDeletionStatus';
++export * from './accountDeletionStatusLifecycleState';
+ export * from './accountDeletionStatusRecoveryMotorcyclesItem';
+ export * from './accountDeletionStatusStatus';
+ export * from './accountUsername';
+@@ -108,6 +109,9 @@ export * from './billingState';
+ export * from './billingSubscription';
+ export * from './billingSubscriptionProvider';
+ export * from './billingSubscriptionStatus';
++export * from './cancelAccountDeletion200';
++export * from './cancelAccountDeletion200LifecycleState';
++export * from './cancelAccountDeletionBody';
+ export * from './capabilityNotEnabled';
+ export * from './capabilityNotEnabledCode';
+ export * from './catalogResolution';
+@@ -160,6 +164,10 @@ export * from './evidenceAuthoritySourceKind';
+ export * from './evidenceAuthorityVerification';
+ export * from './evidenceAuthorityVerificationStatus';
+ export * from './evidenceResourceResponse';
++export * from './exportAccountDeletionData200';
++export * from './exportAccountDeletionData200MessagesItem';
++export * from './exportAccountDeletionData200Profile';
++export * from './exportAccountDeletionDataParams';
+ export * from './garageAccess';
+ export * from './garageLockedError';
+ export * from './garageLockedErrorCode';
+@@ -170,6 +178,7 @@ export * from './garageMutationError';
+ export * from './garageMutationErrorCode';
+ export * from './garageResourceMutationResponse';
+ export * from './getAccountDeletionStatus200';
++export * from './getAccountDeletionStatus200PurchaseChannelsItem';
+ export * from './getAdminAiParams';
+ export * from './getAdminAiStatus';
+ export * from './getAdminAiTaskType';
+diff --git a/lib/api-zod/src/generated/types/requestAccountDeletionBodyDisclosureVersion.ts b/lib/api-zod/src/generated/types/requestAccountDeletionBodyDisclosureVersion.ts
+index 448329c..ef167c9 100644
+--- a/lib/api-zod/src/generated/types/requestAccountDeletionBodyDisclosureVersion.ts
++++ b/lib/api-zod/src/generated/types/requestAccountDeletionBodyDisclosureVersion.ts
+@@ -10,5 +10,5 @@ export type RequestAccountDeletionBodyDisclosureVersion = typeof RequestAccountD
+ 
+ 
+ export const RequestAccountDeletionBodyDisclosureVersion = {
+-  '2026-10-261': '2026-10-26.1',
++  '2026-11-241': '2026-11-24.1',
+ } as const;
+diff --git a/lib/db/migrations/meta/_journal.json b/lib/db/migrations/meta/_journal.json
+index 309ee59..9662a3b 100644
+--- a/lib/db/migrations/meta/_journal.json
++++ b/lib/db/migrations/meta/_journal.json
+@@ -477,6 +477,13 @@
+       "when": 1793038000000,
+       "tag": "0067_deletion_cleanup_candidates",
+       "breakpoints": true
++    },
++    {
++      "idx": 68,
++      "version": "7",
++      "when": 1795528125135,
++      "tag": "0068_account_deletion_recovery",
++      "breakpoints": true
+     }
+   ]
+ }
+\ No newline at end of file
+diff --git a/artifacts/api-server/src/lib/accountDeletionExport.ts b/artifacts/api-server/src/lib/accountDeletionExport.ts
+new file mode 100644
+index 0000000..76c22b8
+--- /dev/null
++++ b/artifacts/api-server/src/lib/accountDeletionExport.ts
+@@ -0,0 +1,28 @@
++import { sql } from "drizzle-orm";
++
++type Db = typeof import("@workspace/db");
++const PAGE_SIZE = 20;
++
++export async function readPersonalExport(t: Db, userId: string, after: string | null) {
++  // Deliberate allowlist: no credentials, provider identifiers, shared bike
++  // evidence, billing receipts, or data associated with anyone else's account.
++  const result = await t.db.execute<{
++    profile: { email: string; username: string | null; displayName: string | null } | null;
++    messages: Array<{ id: string; content: string }>;
++  }>(sql`select
++    (select jsonb_build_object('email',email,'username',username,'displayName',display_name)
++      from rahal_users where id=${userId}) as profile,
++    coalesce((select jsonb_agg(jsonb_build_object('id',q.id,'content',q.content) order by q.id)
++      from (select m.id,m.content from ai_messages m
++        join ai_conversations c on c.id=m.conversation_id
++        where c.owner_id=${userId} and m.role='user'
++          and (${after}::text is null or m.id>${after})
++        order by m.id limit ${PAGE_SIZE + 1}) q),'[]'::jsonb) as messages
++    where not exists (select 1 from account_deletion_requests
++      where user_id=${userId} and lifecycle_state<>'ACTIVE')`);
++  const row = result.rows[0];
++  if (!row?.profile) return null;
++  const messages = row.messages.slice(0, PAGE_SIZE);
++  return { profile: row.profile, messages,
++    nextCursor: row.messages.length > PAGE_SIZE ? messages.at(-1)!.id : null };
++}
+diff --git a/artifacts/api-server/src/lib/accountDeletionWorker.ts b/artifacts/api-server/src/lib/accountDeletionWorker.ts
+new file mode 100644
+index 0000000..22ad074
+--- /dev/null
++++ b/artifacts/api-server/src/lib/accountDeletionWorker.ts
+@@ -0,0 +1,61 @@
++import { randomUUID } from "node:crypto";
++import { sql } from "drizzle-orm";
++import { appendDeletionEvent, resumeDeletion } from "./accountDeletion";
++import { deletionIdentity } from "./accountDeletionIdentity";
++
++type Row = { user_id: string; lifecycle_state: "DELETION_REQUESTED" | "DELETION_PENDING" };
++type Db = typeof import("@workspace/db");
++
++/** Claims are durable before contacting Clerk; an interrupted worker can
++ * reclaim after its lease. Only the current claimant may acknowledge. */
++export async function revokeDeletionSessions(t: Db, userId: string) {
++  const token = randomUUID();
++  const claimed = await t.db.execute<{ attempt_id: string; created_at: Date }>(sql`
++    update account_deletion_requests
++    set lifecycle_claim=${token}, lifecycle_lease_until=clock_timestamp()+interval '5 minutes'
++    where user_id=${userId} and lifecycle_state='DELETION_REQUESTED' and attempt_id is not null
++      and next_lifecycle_run_at<=clock_timestamp() and lifecycle_attempts<5
++      and (lifecycle_lease_until is null or lifecycle_lease_until<=clock_timestamp())
++    returning attempt_id,created_at`);
++  const row = claimed.rows[0];
++  if (!row) return;
++  try {
++    await deletionIdentity.revokeBefore(userId, row.created_at);
++  } catch {
++    await t.db.execute(sql`update account_deletion_requests set
++      lifecycle_claim=null,lifecycle_lease_until=null,lifecycle_attempts=lifecycle_attempts+1,
++      next_lifecycle_run_at=case when lifecycle_attempts+1>=5 then null
++        else clock_timestamp()+((1 << lifecycle_attempts)*interval '1 minute') end,
++      status='FAILED',last_error='DELETION_STEP_FAILED',updated_at=clock_timestamp()
++      where user_id=${userId} and attempt_id=${row.attempt_id} and lifecycle_claim=${token}`);
++    return;
++  }
++  await t.db.transaction(async tx => {
++    const saved = await tx.execute(sql`update account_deletion_requests set
++      lifecycle_state='DELETION_PENDING',status='REQUESTED',last_error=null,lifecycle_attempts=0,
++      updated_at=clock_timestamp(),sessions_revoked_at=clock_timestamp(),
++      next_lifecycle_run_at=recovery_until,lifecycle_claim=null,lifecycle_lease_until=null
++      where user_id=${userId} and attempt_id=${row.attempt_id} and lifecycle_claim=${token}
++      returning attempt_id`);
++    if (saved.rows.length) await appendDeletionEvent(tx, row.attempt_id, "SESSIONS_REVOKED");
++  });
++}
++
++/** Query only due work. Every mutation rechecks current state; selection is
++ * not permission to perform work after cancellation or before the deadline. */
++export async function runAccountDeletionBatch(t: Db) {
++  const due = await t.db.execute<Row>(sql`
++    select user_id,lifecycle_state from account_deletion_requests
++    where lifecycle_state in ('DELETION_REQUESTED','DELETION_PENDING')
++      and attempt_id is not null and next_lifecycle_run_at<=clock_timestamp()
++      and lifecycle_attempts<5
++      and (lifecycle_lease_until is null or lifecycle_lease_until<=clock_timestamp())
++    order by next_lifecycle_run_at,id limit 10`);
++  for (const row of due.rows) {
++    if (row.lifecycle_state === "DELETION_REQUESTED") {
++      await revokeDeletionSessions(t, row.user_id);
++    } else {
++      await resumeDeletion(t, row.user_id);
++    }
++  }
++}
+diff --git a/artifacts/api-server/src/test/accountDeletionRecovery.integration.test.ts b/artifacts/api-server/src/test/accountDeletionRecovery.integration.test.ts
+new file mode 100644
+index 0000000..45692d4
+--- /dev/null
++++ b/artifacts/api-server/src/test/accountDeletionRecovery.integration.test.ts
+@@ -0,0 +1,177 @@
++import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
++import { createServer, type Server } from "node:http";
++import { once } from "node:events";
++import { catalogMotorcycle, createPhase1Database } from "./phase1Harness";
++import { DELETION_CONFIRMATION, DELETION_DISCLOSURE_VERSION, deletionRecoveryDays } from "../lib/accountDeletion";
++import { deletionIdentity, freshDeletionSession } from "../lib/accountDeletionIdentity";
++import { runAccountDeletionBatch } from "../lib/accountDeletionWorker";
++
++describe("recoverable account deletion against disposable PostgreSQL", () => {
++  let fixture: Awaited<ReturnType<typeof createPhase1Database>>;
++  let t: typeof import("@workspace/db");
++  let server: Server;
++  let origin: string;
++  const confirm = { confirmation: DELETION_CONFIRMATION, disclosureVersion: DELETION_DISCLOSURE_VERSION };
++  const method = async (user: string | null, verb: string, path: string, body?: unknown) => {
++    const res = await fetch(`${origin}/api${path}`, {
++      method: verb, headers: { ...(user ? fixture.auth(user) : {}), "Content-Type": "application/json" },
++      body: body === undefined ? undefined : JSON.stringify(body),
++    });
++    return { status: res.status, cache: res.headers.get("cache-control"), body: await res.json() };
++  };
++  const boot = async (user: string) => expect((await method(user, "POST", "/account/bootstrap", {
++    email: `${user}@deletion-fixture.invalid`,
++  })).status).toBe(200);
++  const request = (user: string) => method(user, "POST", "/account/deletion", confirm);
++  const status = (user: string) => method(user, "GET", "/account/deletion");
++  const cancel = (user: string, requestId: string) =>
++    method(user, "POST", "/account/deletion/cancel", { requestId });
++  const chats = async (user: string) => Number((await t.pool.query(
++    "select count(*) from ai_conversations where owner_id=$1", [user])).rows[0].count);
++  const expire = (user: string) => t.pool.query(`update account_deletion_requests
++    set recovery_until=clock_timestamp()-interval '1 minute',
++      next_lifecycle_run_at=clock_timestamp()-interval '1 second' where user_id=$1`, [user]);
++  beforeAll(async () => {
++    fixture = await createPhase1Database();
++    t = await import("@workspace/db");
++    server = createServer((await import("../app")).default).listen(0, "127.0.0.1");
++    await once(server, "listening");
++    origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
++  }, 120_000);
++  afterAll(async () => {
++    vi.restoreAllMocks();
++    if (server?.listening) { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
++    await fixture?.destroy();
++  });
++
++  it("enforces identity, current confirmation, bounded configuration and request privacy", async () => {
++    const u = "recovery-contract", outsider = "recovery-outsider";
++    await boot(u); await boot(outsider);
++    const verify = vi.spyOn(deletionIdentity, "verify").mockReturnValue(false);
++    const revoke = vi.spyOn(deletionIdentity, "revokeBefore").mockResolvedValue();
++    try {
++      expect((await method(null, "POST", "/account/deletion", confirm)).status).toBe(401);
++      expect((await method(null, "GET", "/account/deletion/export")).status).toBe(401);
++      expect((await method(u, "POST", "/account/deletion", { ...confirm, confirmation: "DELETE" })).status).toBe(400);
++      expect((await request(u)).status).toBe(403);
++      expect((await status(u)).body.request).toBeNull();
++      expect(freshDeletionSession({ sessionId: "fixture", sessionClaims: { fva: [0, -1], act: { sub: "agent" } } })).toBe(false);
++      expect(deletionRecoveryDays()).toBe(30);
++      expect(deletionRecoveryDays("17")).toBe(17);
++      expect(() => deletionRecoveryDays("0")).toThrow("INVALID_DELETION_RECOVERY_WINDOW");
++      verify.mockReturnValue(true);
++      const first = await request(u);
++      expect(first).toMatchObject({ status: 202, body: { request: {
++        lifecycleState: "DELETION_PENDING", deletionComplete: false, canCancel: true,
++      } } });
++      const r = first.body.request;
++      expect(Date.parse(r.recoveryUntil) - Date.parse(r.created_at)).toBe(30 * 24 * 60 * 60 * 1_000);
++      expect((await request(u)).body.request.id).toBe(r.id);
++      expect(revoke).toHaveBeenCalledTimes(1);
++      expect((await status(outsider)).body.request).toBeNull();
++      expect((await cancel(outsider, r.id)).status).toBe(409);
++    } finally { verify.mockRestore(); revoke.mockRestore(); }
++  });
++
++  it("exports only personal data and restores access without erasing or regranting consent", async () => {
++    const u = "recovery-cancel", outsider = "recovery-other-chat";
++    await boot(u); await boot(outsider);
++    await t.pool.query("insert into ai_conversations(id,owner_id,motorcycle_context) values('cancel-one',$1,'{}'),('cancel-two',$2,'{}')", [u, outsider]);
++    await t.pool.query("insert into ai_messages(id,conversation_id,role,content) values ('own','cancel-one','user','own text'),('other','cancel-two','user','other text')");
++    const verify = vi.spyOn(deletionIdentity, "verify").mockReturnValue(true);
++    const revoke = vi.spyOn(deletionIdentity, "revokeBefore").mockResolvedValue();
++    const recover = vi.spyOn(deletionIdentity, "verifyRecovery").mockResolvedValue(false);
++    try {
++      const download = await method(u, "GET", "/account/deletion/export");
++      expect(download).toMatchObject({ status: 200, cache: "no-store", body: {
++        messages: [{ id: "own", content: "own text" }], nextCursor: null,
++      } });
++      const accepted = await request(u);
++      const id = accepted.body.request.id;
++      expect(await chats(u)).toBe(1);
++      expect((await method(u, "POST", "/ai/conversations", { locale: "en" })).status).toBe(423);
++      expect((await cancel(u, id)).status).toBe(403);
++      recover.mockResolvedValue(true);
++      const dual = await Promise.all([cancel(u, id), cancel(u, id)]);
++      expect(dual.map(x => x.status).sort()).toEqual([200, 409]);
++      expect((await status(u)).body.request).toBeNull();
++      expect(await chats(u)).toBe(1);
++      expect((await method(u, "POST", "/ai/conversations", { locale: "en" })).status).toBe(201);
++      expect((await request(u)).status).toBe(429);
++      expect((await t.pool.query("select event from account_deletion_transitions where attempt_id=$1 order by occurred_at", [id])).rows)
++        .toEqual([{ event: "REQUESTED" }, { event: "SESSIONS_REVOKED" }, { event: "CANCELED" }]);
++      expect((await t.pool.query("select state from scanner_consent_decisions where user_id=$1 order by id desc limit 1", [u])).rows)
++        .toEqual([{ state: "WITHDRAWN" }]);
++    } finally { recover.mockRestore(); revoke.mockRestore(); verify.mockRestore(); }
++  });
++
++  it("recovers a worker lease and never reports completion while required cleanup is blocked", async () => {
++    const u = "recovery-worker";
++    await boot(u);
++    const bike = await method(u, "POST", "/motorcycles", { ...catalogMotorcycle(), id: "retained-bike" });
++    expect(bike.status).toBe(201);
++    const before = (await t.pool.query("select id,owner_id,rahal_motorcycle_id from motorcycles where id='retained-bike'")).rows;
++    expect(before).toHaveLength(1);
++    await t.pool.query(`insert into maintenance_records
++      (id,motorcycle_id,completed_mileage,completed_at,provider_name,verification,performed_work)
++      values ('fixture-maintenance','retained-bike',1000,'2025-01-01T00:00:00Z','Fixture workshop','owner_recorded','Oil service')`);
++    const share = await method(u, "POST", "/motorcycles/retained-bike/passport/shares", {
++      operationId: "deletion-retained-passport", profile: "PASSPORT_BASIC",
++      sections: { maintenance: true, parts: false, expenses: false, documents: false,
++        damageIncidents: false, health: false, ownershipHistory: false, photos: false,
++        selectedDocumentIds: [], selectedPhotoPaths: [] },
++    });
++    expect(share.status).toBe(201);
++    const passportPath = `/passport/s/${share.body.publicShareId}.json`;
++    const passportBefore = await method(null, "GET", passportPath);
++    expect(passportBefore.status).toBe(200);
++    const maintenanceBefore = await t.pool.query(`select id,verification,performed_work from maintenance_records where id='fixture-maintenance'`);
++    const ownershipBefore = await t.pool.query(`select id,owner_id,status from motorcycle_ownerships where motorcycle_id='retained-bike' order by id`);
++    expect(ownershipBefore.rows).toHaveLength(1);
++    await t.pool.query("insert into ai_conversations(id,owner_id,motorcycle_context) values('recover-worker-chat',$1,'{}')", [u]);
++    const verify = vi.spyOn(deletionIdentity, "verify").mockReturnValue(true);
++    const revoke = vi.spyOn(deletionIdentity, "revokeBefore").mockRejectedValueOnce(new Error("simulated provider failure")).mockResolvedValue();
++    try {
++      const accepted = await request(u);
++      const id = accepted.body.request.id;
++      expect(accepted.body.request).toMatchObject({ lifecycleState: "DELETION_REQUESTED", canCancel: false, deletionComplete: false });
++      await t.pool.query(`update account_deletion_requests set lifecycle_claim='interrupted',
++        lifecycle_lease_until=clock_timestamp()-interval '1 second',
++        next_lifecycle_run_at=clock_timestamp()-interval '1 second' where user_id=$1`, [u]);
++      await Promise.all([runAccountDeletionBatch(t), runAccountDeletionBatch(t)]);
++      expect(revoke).toHaveBeenCalledTimes(2);
++      expect((await status(u)).body.request).toMatchObject({ lifecycleState: "DELETION_PENDING", canCancel: true });
++      expect(await chats(u)).toBe(1);
++      expect((await t.pool.query("select email from rahal_users where id=$1", [u])).rows[0].email)
++        .toBe(`${u}@deletion-fixture.invalid`);
++      await expire(u);
++      expect((await cancel(u, id)).status).toBe(409);
++      await Promise.all([runAccountDeletionBatch(t), runAccountDeletionBatch(t)]);
++      expect(await chats(u)).toBe(0);
++      expect((await status(u)).body.request).toMatchObject({
++        lifecycleState: "DELETION_PENDING", canCancel: false, deletionComplete: false, status: "ACTION_REQUIRED",
++      });
++      const minimized = (await t.pool.query("select email,display_name,username from rahal_users where id=$1", [u])).rows;
++      expect(minimized).toEqual([{ email: expect.stringMatching(/^erased-[0-9a-f-]{36}@account-deletion\.invalid$/),
++        display_name: null, username: null }]);
++      expect(minimized[0].email).not.toContain(id);
++      expect((await t.pool.query(`select provider,status,requested_at,retention_deadline,verified_at
++        from account_deletion_external_obligations where attempt_id=$1 order by provider`, [id])).rows)
++        .toEqual(["CLERK", "DATABASE_BACKUPS", "OTHER_PROCESSORS"].map(provider => ({
++          provider, status: "BLOCKED", requested_at: null, retention_deadline: null, verified_at: null,
++        })));
++      expect((await t.pool.query("select id,owner_id,rahal_motorcycle_id from motorcycles where id='retained-bike'")).rows).toEqual(before);
++      const passportAfter = await method(null, "GET", passportPath);
++      expect(passportAfter.status).toBe(200);
++      expect(passportAfter.body.identity).toEqual(passportBefore.body.identity);
++      expect(passportAfter.body.sections.maintenance).toEqual(passportBefore.body.sections.maintenance);
++      expect(JSON.stringify(passportAfter.body)).not.toContain(`${u}@deletion-fixture.invalid`);
++      expect((await t.pool.query(`select id,verification,performed_work from maintenance_records where id='fixture-maintenance'`)).rows)
++        .toEqual(maintenanceBefore.rows);
++      expect((await t.pool.query(`select id,owner_id,status from motorcycle_ownerships where motorcycle_id='retained-bike' order by id`)).rows)
++        .toEqual(ownershipBefore.rows);
++      expect((await t.pool.query("select event from account_deletion_transitions where attempt_id=$1 order by occurred_at", [id])).rows)
++        .toEqual([{ event: "REQUESTED" }, { event: "SESSIONS_REVOKED" }, { event: "CLEANUP_DEFERRED" }]);
++    } finally { revoke.mockRestore(); verify.mockRestore(); }
++  });
++});
+diff --git a/artifacts/api-server/src/test/expireAccountDeletionFixture.ts b/artifacts/api-server/src/test/expireAccountDeletionFixture.ts
+new file mode 100644
+index 0000000..ded095b
+--- /dev/null
++++ b/artifacts/api-server/src/test/expireAccountDeletionFixture.ts
+@@ -0,0 +1,11 @@
++import { resumeDeletion } from "../lib/accountDeletion";
++
++/** Advances only the disposable fixture clock markers. HTTP acceptance never
++ * calls this; production processing uses the recorded recovery deadline. */
++export async function expireAccountDeletionFixture(db: typeof import("@workspace/db"), user: string) {
++  await db.pool.query(`update account_deletion_requests set
++    recovery_until=least(recovery_until,clock_timestamp()-interval '1 second'),
++    next_lifecycle_run_at=clock_timestamp()-interval '1 second'
++    where user_id=$1 and lifecycle_state='DELETION_PENDING'`, [user]);
++  return resumeDeletion(db, user);
++}
+diff --git a/docs/engineering/ACCOUNT_DELETION_RECOVERY.md b/docs/engineering/ACCOUNT_DELETION_RECOVERY.md
+new file mode 100644
+index 0000000..5f4d80f
+--- /dev/null
++++ b/docs/engineering/ACCOUNT_DELETION_RECOVERY.md
+@@ -0,0 +1,41 @@
++# Account deletion recovery and retention controls
++
++The Owner's Task #16 directive and subsequent retention policy govern this
++feature. The default recovery window is 30 elapsed 24-hour days, stored once
++by PostgreSQL. `ACCOUNT_DELETION_RECOVERY_DAYS` sets the deployment window for
++new requests only (integer 1–365; invalid values fail closed). The application
++does not apply its migration at startup. Historical requests without a
++recorded window keep their original receipts and stay blocked for review.
++
++Request, typed confirmation, session revocation and cancellation are separate
++from erasure. Revocation is retried under a durable claim. A recovery session
++must be newly created at Clerk after the request and recently authenticated.
++Cancellation restores account access before the server deadline but does not
++restore withdrawn optional processing consent. Cleanup cannot write customer
++data during the recovery window. The signed-in status and cancellation are
++in-app notifications; no email/SMS transport has been assumed or wired.
++
++After expiration, the worker can remove private conversational content and
++primary contact/display fields, and process eligible unconsumed expired
++objects through the existing reference-checked queue. A retained row with a
++non-deliverable address preserves foreign-key integrity; it is **not** proof
++that the storage graph is anonymous or that all application profile data is
++erased. Shared history, workshop evidence, permanent identity and Passport
++are not deleted and legal ownership is not reassigned.
++
++## Required before marking a request deleted
++
++| Area | Current proof | Required evidence or control |
++|---|---|---|
++| Ownership and ordinary history | Foreign-key anchor retained; previous-owner fields are not added to public projections | Identify each ordinary-history identifier projection and its canonical dependency. Remove direct identification without assigning another owner. An identifiable link is allowed only with a documented legal basis, segregated encrypted custody, restricted roles, deadlines, and an expiry process. That custody and its authority are not configured here. |
++| Financial records | Existing records retained unchanged, no payment credentials copied to the deletion audit | Applicable jurisdictions, record-level legal purpose, processor obligations, authoritative deadlines, and restricted custody before disposition. Do not assume a universal period. |
++| Deletion audit | Append-once attempt and transition codes; per-category operation results; no profile, chat or provider payload | Document jurisdiction and qualified retention schedule before purging records. Apply the applicable three-year Turkish KVKK minimum only where applicable, not to all accounts. |
++| Authentication and processors | Clerk session revocation is separate from credential deletion. External obligations record blocked scope with no invented request, deadline, confirmation, or evidence. | Approved complete processor inventory, verified endpoints and subject bindings, authenticated provider instructions, contractual deadlines, verified receipts, and evidence of local identity disposition before irreversible credential cleanup. |
++| Backups | Explicit, unverified backup obligation; no backup contents accessed | Provider expiration terms and a supported restore gate that reapplies deletion instructions before a restored copy can serve production. No ad hoc edits to immutable backups and no inferred expiration. |
++| Device copies | No automatic erasure claim | Approved handling for locally cached/exported copies and any other data not under the server's control. |
++
++No production path sets `DELETED` while any of these obligations is unresolved.
++The status distinguishes revocation, the server deadline, verified partial
++primary cleanup, processor and backup blockers, and records retained pending
++documented legal determination. Do not publish this as a complete account
++erasure feature or run production deletion operations from the test evidence.
+diff --git a/lib/api-zod/src/generated/types/accountDeletionStatusLifecycleState.ts b/lib/api-zod/src/generated/types/accountDeletionStatusLifecycleState.ts
+new file mode 100644
+index 0000000..15cbb97
+--- /dev/null
++++ b/lib/api-zod/src/generated/types/accountDeletionStatusLifecycleState.ts
+@@ -0,0 +1,16 @@
++/**
++ * Generated by orval 🍺
++ * Do not edit manually.
++ * Api
++ * API specification
++ * OpenAPI spec version: 0.1.0
++ */
++
++export type AccountDeletionStatusLifecycleState = typeof AccountDeletionStatusLifecycleState[keyof typeof AccountDeletionStatusLifecycleState];
++
++
++export const AccountDeletionStatusLifecycleState = {
++  DELETION_REQUESTED: 'DELETION_REQUESTED',
++  DELETION_PENDING: 'DELETION_PENDING',
++  DELETED: 'DELETED',
++} as const;
+diff --git a/lib/api-zod/src/generated/types/cancelAccountDeletion200.ts b/lib/api-zod/src/generated/types/cancelAccountDeletion200.ts
+new file mode 100644
+index 0000000..e31b9d3
+--- /dev/null
++++ b/lib/api-zod/src/generated/types/cancelAccountDeletion200.ts
+@@ -0,0 +1,12 @@
++/**
++ * Generated by orval 🍺
++ * Do not edit manually.
++ * Api
++ * API specification
++ * OpenAPI spec version: 0.1.0
++ */
++import type { CancelAccountDeletion200LifecycleState } from './cancelAccountDeletion200LifecycleState';
++
++export type CancelAccountDeletion200 = {
++  lifecycleState: CancelAccountDeletion200LifecycleState;
++};
+diff --git a/lib/api-zod/src/generated/types/cancelAccountDeletion200LifecycleState.ts b/lib/api-zod/src/generated/types/cancelAccountDeletion200LifecycleState.ts
+new file mode 100644
+index 0000000..0b69ebf
+--- /dev/null
++++ b/lib/api-zod/src/generated/types/cancelAccountDeletion200LifecycleState.ts
+@@ -0,0 +1,14 @@
++/**
++ * Generated by orval 🍺
++ * Do not edit manually.
++ * Api
++ * API specification
++ * OpenAPI spec version: 0.1.0
++ */
++
++export type CancelAccountDeletion200LifecycleState = typeof CancelAccountDeletion200LifecycleState[keyof typeof CancelAccountDeletion200LifecycleState];
++
++
++export const CancelAccountDeletion200LifecycleState = {
++  ACTIVE: 'ACTIVE',
++} as const;
+diff --git a/lib/api-zod/src/generated/types/cancelAccountDeletionBody.ts b/lib/api-zod/src/generated/types/cancelAccountDeletionBody.ts
+new file mode 100644
+index 0000000..0f29b25
+--- /dev/null
++++ b/lib/api-zod/src/generated/types/cancelAccountDeletionBody.ts
+@@ -0,0 +1,11 @@
++/**
++ * Generated by orval 🍺
++ * Do not edit manually.
++ * Api
++ * API specification
++ * OpenAPI spec version: 0.1.0
++ */
++
++export type CancelAccountDeletionBody = {
++  requestId: string;
++};
+diff --git a/lib/api-zod/src/generated/types/exportAccountDeletionData200.ts b/lib/api-zod/src/generated/types/exportAccountDeletionData200.ts
+new file mode 100644
+index 0000000..db2b5bb
+--- /dev/null
++++ b/lib/api-zod/src/generated/types/exportAccountDeletionData200.ts
+@@ -0,0 +1,17 @@
++/**
++ * Generated by orval 🍺
++ * Do not edit manually.
++ * Api
++ * API specification
++ * OpenAPI spec version: 0.1.0
++ */
++import type { ExportAccountDeletionData200MessagesItem } from './exportAccountDeletionData200MessagesItem';
++import type { ExportAccountDeletionData200Profile } from './exportAccountDeletionData200Profile';
++
++export type ExportAccountDeletionData200 = {
++  profile: ExportAccountDeletionData200Profile;
++  /** @maxItems 20 */
++  messages: ExportAccountDeletionData200MessagesItem[];
++  /** @nullable */
++  nextCursor: string | null;
++};
+diff --git a/lib/api-zod/src/generated/types/exportAccountDeletionData200MessagesItem.ts b/lib/api-zod/src/generated/types/exportAccountDeletionData200MessagesItem.ts
+new file mode 100644
+index 0000000..58c4e0e
+--- /dev/null
++++ b/lib/api-zod/src/generated/types/exportAccountDeletionData200MessagesItem.ts
+@@ -0,0 +1,12 @@
++/**
++ * Generated by orval 🍺
++ * Do not edit manually.
++ * Api
++ * API specification
++ * OpenAPI spec version: 0.1.0
++ */
++
++export type ExportAccountDeletionData200MessagesItem = {
++  id: string;
++  content: string;
++};
+diff --git a/lib/api-zod/src/generated/types/exportAccountDeletionData200Profile.ts b/lib/api-zod/src/generated/types/exportAccountDeletionData200Profile.ts
+new file mode 100644
+index 0000000..477f7fa
+--- /dev/null
++++ b/lib/api-zod/src/generated/types/exportAccountDeletionData200Profile.ts
+@@ -0,0 +1,15 @@
++/**
++ * Generated by orval 🍺
++ * Do not edit manually.
++ * Api
++ * API specification
++ * OpenAPI spec version: 0.1.0
++ */
++
++export type ExportAccountDeletionData200Profile = {
++  email: string;
++  /** @nullable */
++  username: string | null;
++  /** @nullable */
++  displayName: string | null;
++};
+diff --git a/lib/api-zod/src/generated/types/exportAccountDeletionDataParams.ts b/lib/api-zod/src/generated/types/exportAccountDeletionDataParams.ts
+new file mode 100644
+index 0000000..2367059
+--- /dev/null
++++ b/lib/api-zod/src/generated/types/exportAccountDeletionDataParams.ts
+@@ -0,0 +1,15 @@
++/**
++ * Generated by orval 🍺
++ * Do not edit manually.
++ * Api
++ * API specification
++ * OpenAPI spec version: 0.1.0
++ */
++
++export type ExportAccountDeletionDataParams = {
++/**
++ * @minLength 1
++ * @maxLength 256
++ */
++after?: string;
++};
+diff --git a/lib/api-zod/src/generated/types/getAccountDeletionStatus200PurchaseChannelsItem.ts b/lib/api-zod/src/generated/types/getAccountDeletionStatus200PurchaseChannelsItem.ts
+new file mode 100644
+index 0000000..aa390dd
+--- /dev/null
++++ b/lib/api-zod/src/generated/types/getAccountDeletionStatus200PurchaseChannelsItem.ts
+@@ -0,0 +1,17 @@
++/**
++ * Generated by orval 🍺
++ * Do not edit manually.
++ * Api
++ * API specification
++ * OpenAPI spec version: 0.1.0
++ */
++
++export type GetAccountDeletionStatus200PurchaseChannelsItem = typeof GetAccountDeletionStatus200PurchaseChannelsItem[keyof typeof GetAccountDeletionStatus200PurchaseChannelsItem];
++
++
++export const GetAccountDeletionStatus200PurchaseChannelsItem = {
++  APPLE: 'APPLE',
++  GOOGLE: 'GOOGLE',
++  WEBSITE: 'WEBSITE',
++  UNKNOWN: 'UNKNOWN',
++} as const;
+diff --git a/lib/db/migrations/0068_account_deletion_recovery.sql b/lib/db/migrations/0068_account_deletion_recovery.sql
+new file mode 100644
+index 0000000..36ec928
+--- /dev/null
++++ b/lib/db/migrations/0068_account_deletion_recovery.sql
+@@ -0,0 +1,55 @@
++-- Keep historical cleanup and its receipts intact. Older requests have no
++-- provable recovery window: a NULL attempt_id identifies them for review.
++ALTER TABLE account_deletion_requests
++  ADD COLUMN attempt_id text UNIQUE,
++  ADD COLUMN lifecycle_disclosure_version text,
++  ADD COLUMN lifecycle_state text NOT NULL DEFAULT 'DELETION_REQUESTED',
++  ADD COLUMN recovery_until timestamptz,
++  ADD COLUMN sessions_revoked_at timestamptz,
++  ADD COLUMN next_lifecycle_run_at timestamptz,
++  ADD COLUMN lifecycle_attempts integer NOT NULL DEFAULT 0,
++  ADD COLUMN lifecycle_claim text,
++  ADD COLUMN lifecycle_lease_until timestamptz,
++  ADD CONSTRAINT account_deletion_request_lifecycle_check CHECK (
++    lifecycle_state IN ('ACTIVE','DELETION_REQUESTED','DELETION_PENDING','DELETED')
++    AND lifecycle_attempts BETWEEN 0 AND 5
++    AND ((lifecycle_claim IS NULL) = (lifecycle_lease_until IS NULL))
++    AND ((attempt_id IS NULL) = (lifecycle_disclosure_version IS NULL))
++    AND (attempt_id IS NULL OR recovery_until IS NOT NULL)
++    AND (lifecycle_state NOT IN ('DELETION_PENDING','DELETED') OR
++      (attempt_id IS NOT NULL AND sessions_revoked_at IS NOT NULL))
++  );
++--> statement-breakpoint
++CREATE INDEX account_deletion_due_idx ON account_deletion_requests(next_lifecycle_run_at, id)
++  WHERE next_lifecycle_run_at IS NOT NULL AND lifecycle_state IN ('DELETION_REQUESTED','DELETION_PENDING');
++--> statement-breakpoint
++-- No profile, provider/session identifier, object path or deletion reason
++-- supplied by a user belongs in this audit trail.
++CREATE TABLE account_deletion_transitions (
++  attempt_id text NOT NULL,
++  event text NOT NULL CHECK (event IN ('REQUESTED','SESSIONS_REVOKED','CANCELED','CLEANUP_DEFERRED','DELETED')),
++  occurred_at timestamptz NOT NULL DEFAULT clock_timestamp(),
++  PRIMARY KEY(attempt_id, event)
++);
++--> statement-breakpoint
++-- Operational metadata only; no user IDs, credentials, provider response
++-- bodies, object paths, or backup contents. Providers with an unresolved
++-- scope/deadline are recorded explicitly, not passed off as verified.
++CREATE TABLE account_deletion_external_obligations (
++  attempt_id text NOT NULL REFERENCES account_deletion_requests(attempt_id) ON DELETE RESTRICT,
++  provider text NOT NULL CHECK (provider IN ('CLERK','OTHER_PROCESSORS','DATABASE_BACKUPS')),
++  operation text NOT NULL CHECK (operation IN ('DELETE_OR_RETURN','BACKUP_EXPIRATION')),
++  status text NOT NULL CHECK (status IN ('BLOCKED','REQUESTED','VERIFIED')),
++  blocked_reason text,
++  requested_at timestamptz,
++  retention_deadline timestamptz,
++  verified_at timestamptz,
++  evidence_sha256 text CHECK (evidence_sha256 ~ '^[0-9a-f]{64}$'),
++  CHECK (status <> 'REQUESTED' OR requested_at IS NOT NULL),
++  CHECK (status <> 'VERIFIED' OR (
++    requested_at IS NOT NULL AND verified_at IS NOT NULL AND evidence_sha256 IS NOT NULL
++    AND (operation <> 'BACKUP_EXPIRATION' OR
++      (retention_deadline IS NOT NULL AND verified_at >= retention_deadline))
++  )),
++  PRIMARY KEY(attempt_id, provider)
++);

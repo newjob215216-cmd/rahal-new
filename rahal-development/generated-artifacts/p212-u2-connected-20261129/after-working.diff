@@ -1,0 +1,582 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+index 49b070a..4e2f99a 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+@@ -141,7 +141,17 @@ static R39Ledger engine39;
+ /* No provider control-plane authority has been supplied. Null verifier is an
+  * explicit boundary, never a production fixture or locally generated key. */
+ static R40Provider provider40;
+-#define R427_PROVIDER_WORKSPACE_BYTES (sizeof(provider40)+sizeof(provider_release424)+sizeof(provider_recovery429)+sizeof(provider_recovery_busy429))
++#include "providerJournalA432.node.h"
++/* Optional compiled-in AUTHENTICATED control-plane integration. No dlsym,
++ * environment, SQL/N-API setter or alternate reservation authority. A real
++ * provider implementation links this native contract under the frozen loader
++ * rules; absent symbol leaves provider authority unavailable, not simulated. */
++extern int rahal_provider_contract433(R40Provider *,R432StoreContract *,unsigned *)
++ __attribute__((weak,visibility("hidden")));
++static R432StoreContract provider_control432;
++static unsigned provider_configuration_attempted433;
++static unsigned provider_request_known433;
++#define R427_PROVIDER_WORKSPACE_BYTES (sizeof(provider40)+sizeof(provider_release424)+sizeof(provider_recovery429)+sizeof(provider_recovery_busy429)+sizeof(provider_reply433)+sizeof(provider_reply_busy433)+sizeof(provider_store432)+sizeof(provider_control432)+sizeof(provider_configuration_attempted433)+sizeof(provider_request_known433))
+ #include "localMetadataA422.node.h"
+ static const R403LocalAuthority metadata_authority403={
+  .reserve=r422_metadata_reserve,.verify=r422_metadata_verify,
+@@ -185,16 +195,36 @@ static int engine_native_temp420(unsigned,R40LocalObject **);
+ #include "originalSourceCustodyA431.node.h"
+ #include "guardianHoldersA428.node.h"
+ static int engine_provider_ready427(void){
++  if(!root_reservation39||!engine_root_held39()||!r39_complete_policy(&engine39))return 0;
++  if(!provider_configuration_attempted433){
++    provider_configuration_attempted433=1;
++    if(!rahal_provider_contract433||
++      rahal_provider_contract433(&provider40,&provider_control432,&provider_request_known433)!=1||
++      !r432_provider_store_bind(&provider40,&provider_control432))return 0;
++  }
++  if(!provider_store432.bound||provider_store432.uncertain||provider_store432.closed)return 0;
++  /* The linked native contract derives this exact request from the complete
++   * source model. Neither a provider grant nor a local file supplies missing
++   * dimensions. request_begin persists PENDING before send can run. */
++  if(!provider_store432.sequence&&provider40.phase==R427_IDLE&&
++    !r427_request_begin(&provider40,&provider40.request,provider_request_known433)){
++    /* A healthy authenticated EMPTY store can retire without inventing an
++     * outer release receipt: no intent was submitted. Any ambiguous metadata
++     * effect remains quarantined and fails this close predicate. */
++    (void)r432_provider_store_close(&provider40);return 0;
++  }
+   /* Cold journal authority is separately authenticated. Recovery never
+    * resurrects admission or automatically submits a replacement reservation. */
+   if((provider40.phase==R427_DISABLED||provider40.phase==R427_IDLE)&&
+-    !provider40.recoveryAttempted&&provider40.journal.load)
++    !provider40.recoveryAttempted&&provider40.journal.load&&provider_store432.sequence)
+     (void)r429_provider_recover(&provider40,(uint64_t)time(NULL));
+-  if(!root_reservation39||!engine_root_held39()||!r39_complete_policy(&engine39))return 0;
+   if(r40_provider_reserved(&provider40,(uint64_t)time(NULL)))return 1;
+   if(provider40.phase==R427_PENDING)(void)r427_request_send(&provider40);
+   else if(provider40.phase==R427_UNCERTAIN)
+     (void)r427_request_reconcile(&provider40,&provider40.intent);
++  if(provider40.phase==R427_UNCERTAIN)
++    (void)r433_provider_poll(&provider40,(uint64_t)time(NULL));
++  if(r40_provider_reserved(&provider40,(uint64_t)time(NULL)))return 1;
+   return 0; /* a submitted request is NOT a reservation */
+ }
+ static int engine_admit39(void){
+@@ -229,7 +259,7 @@ static int engine_admit39(void){
+    * pass above. File bytes are issued by their creation operation. */
+   request[R39_MEMORY][0]=sizeof(engine39)+sizeof(bootstrap403)+sizeof(local_pool405)+sizeof(scratch_pool413)+sizeof(local40)+
+     sizeof(file_plans40)+sizeof(metadata_pool422)+sizeof(source_controls423)+sizeof(original_custody431)+sizeof(r423_accepted)+sizeof(owner_admitted423)+
+-    sizeof(lifecycle424)+sizeof(terminal_authority424)+sizeof(provider40)+sizeof(provider_release424)+sizeof(provider_recovery429)+sizeof(provider_recovery_busy429)+sizeof(recovery424)+sizeof(r403_recovery_observer)+
++    sizeof(lifecycle424)+sizeof(terminal_authority424)+R427_PROVIDER_WORKSPACE_BYTES+sizeof(recovery424)+sizeof(r403_recovery_observer)+
+     2*sizeof(A30Registry)+2*sizeof(A27Message)+R417_SESSION_WORKSPACE_BYTES;
+   int result=r40_reserve_request(&engine39,&manifest40,R40_BOOTSTRAP,
+     state.rootIno,state.ownerStart,request,&root_reservation39);
+@@ -583,6 +613,8 @@ terminal:
+     if(provider40.phase==R427_RELEASE_PENDING)(void)r427_request_send(&provider40);
+     else if(provider40.phase==R427_RELEASE_UNCERTAIN)
+       (void)r427_request_reconcile(&provider40,&provider40.intent);
++    if(provider40.phase==R427_RELEASE_UNCERTAIN)
++      (void)r433_provider_poll(&provider40,(uint64_t)time(NULL));
+     return 0;
+   }
+   /* No normal or recovery path can turn a close/unmap/journal ACK into
+@@ -590,6 +622,10 @@ terminal:
+    * Each eligible dynamic object now has a real canonical destructor caller.
+    * Bootstrap/journal/refusal/root holds remain until their OWN terminal path;
+    * this loop cannot forgive them or unlock with them outstanding. */
++  /* The durable outer-intent store stays live through RELEASE confirmation.
++   * Retire its actual descriptors while the canonical root is STILL held,
++   * never after destruction of the memory/metadata admission underneath it. */
++  if(!r432_provider_store_close(&provider40))goto uncertain;
+   if(!r424_refusal_same()||
+     !r424_predestroy_allowed(&lifecycle424,&bootstrap403,&engine39,&provider40))return 0;
+   for(unsigned i=0;i<R39_SLOTS;i++){
+@@ -1083,6 +1119,10 @@ int main(int argc,char **argv){
+       }
+     }else if(m.type==A27_SCRATCH){
+       need(0,"legacy-unregistered-scratch-disabled");
++    }else if(r434_close_phase(&m)){
++      need(!n&&r431_owner_close_event(&m),"original-source-close-observation");
++      reply=m;reply.type=A27_ACK;
++      phase_event(m.error34?"owner-source-close-uncertain":"owner-source-close-observation");
+     }else if(m.type==A27_PHASE){
+       need(!n,"phase-fds");
+       need(memchr(m.phase,0,sizeof(m.phase))!=NULL,"phase-terminated");
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c b/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c
+index 525d95d..6954d9c 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c
+@@ -9,6 +9,7 @@
+ #include "namespaceOperationA403.node.h"
+ #include "preleaseWave4.node.h"
+ #include "productionInspectionProtocol.node.h"
++#include "sourceCloseProtocolA434.node.h"
+ static napi_status a27_properties(napi_env,napi_value,size_t,const napi_property_descriptor*);
+ static napi_status a27_exclusive(napi_env,napi_value,bool*);
+ #define napi_define_properties a27_properties
+@@ -25,6 +26,9 @@ static lease *production_active_r4=NULL;
+ static napi_ref production_reference_r4=NULL;
+ static int production_issuing_r4=0;
+ static int channel=-1,lost=0,transferred[3]={0},scratch_sent=0,main_sent=0,wal_sent=0;
++static int source_owner_fd434[3]={-1,-1,-1};
++static unsigned source_owner_close434[3];
++static uint64_t source_close_serial434;
+ static _Thread_local int inside=0;
+ static char source_root[4096];
+ static int scratch_parent30=-1;
+@@ -94,7 +98,8 @@ static int exchange(A27Message *message,const int *fds,unsigned count){
+        created_fd402=received[0];return 0;
+      }
+    }
+-   if(sent||got||reply.type!=A27_ACK||n){
++   if(sent||got||reply.type!=A27_ACK||n||
++     (r434_close_phase(message)&&!r434_close_ack(message,&reply,n))){
+     if(!got)for(unsigned k=0;k<n;k++)if(received[k]>=0)(void)close(received[k]);
+     struct stat fd;memset(&fd,0,sizeof(fd));int kind=0;socklen_t length=sizeof(kind);
+     int type_result=getsockopt(channel,SOL_SOCKET,SO_TYPE,&kind,&length);fstat(channel,&fd);
+@@ -341,6 +346,7 @@ static void opened(int fd,const char *path,int flags){
+     if(!strcmp(path,wanted)&&!transferred[n]){
+       A27Message m={.type=A27_SOURCE,.index=n,.originalFd=(unsigned)fd};
+       if(exchange(&m,&fd,1)){inside=0;return;}
++      source_owner_fd434[n]=fd;
+       transferred[n]=1;
+     }
+   }
+@@ -395,6 +401,41 @@ int name(const char *path,int flags,...){ \
+ }
+ A27_OPEN(open)
+ A27_OPEN(open64)
++/* Observe actual libc source closes before descriptor-number reuse. This
++ * supplements the existing Guardian SCM pin; it is not complete syscall,
++ * duplicate/OFD/mapping or SQLite-wrapper mediation. Those proofs stay OPEN. */
++int close(int fd){
++ if(inside)return (int)syscall(SYS_close,fd);
++ int prior=inside;inside=1;
++ int (*real)(int)=dlsym(RTLD_NEXT,"close");
++ inside=prior;
++ if(!real){errno=ENOSYS;return -1;}
++ int index=-1;
++ if(active)for(unsigned i=0;i<3;i++)if(fd==source_owner_fd434[i])index=(int)i;
++ if(index<0)return real(fd);
++ if(lost||source_owner_close434[index]||source_close_serial434==UINT64_MAX||
++   syscall(SYS_gettid)!=getpid()){
++  lost=1;errno=EIO;return -1;
++ }
++ struct stat rootStat;
++ if(fstat(active->root,&rootStat)){lost=1;return -1;}
++ A27Message m={.type=A27_PHASE,.owner=getpid(),.index=(unsigned)index,
++  .originalFd=(unsigned)fd,.rootDev=(uint64_t)rootStat.st_dev,
++  .rootIno=(uint64_t)rootStat.st_ino,.offset34=++source_close_serial434};
++ snprintf(m.phase,sizeof(m.phase),"%s",R434_CLOSE_BEFORE);
++ source_owner_close434[index]=1;inside=1;
++ if(exchange(&m,NULL,0)){inside=prior;lost=1;errno=EIO;return -1;}
++ /* Exactly one close attempt, including EINTR: a retry can close a different
++  * file at the reused integer. Retain uncertainty rather than retry it. */
++ int result=real(fd),savedError=result<0?errno:0;
++ snprintf(m.phase,sizeof(m.phase),"%s",R434_CLOSE_AFTER);
++ m.bytes34=result==0;m.error34=(unsigned)savedError;
++ int failed=exchange(&m,NULL,0);inside=prior;
++ if(failed){lost=1;source_owner_close434[index]=3;errno=EIO;return -1;}
++ source_owner_close434[index]=result==0?2:3;
++ if(result==0)source_owner_fd434[index]=-1;
++ errno=savedError;return result;
++}
+ /* Unsupported actual mutation APIs are refused BEFORE their libc/syscall
+  * effect in an active inspection Owner (including inherited worker state).
+  * This is deliberately refusal coverage, not a claim to be a SQLite VFS,
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/originalSourceCustodyA431.node.h b/artifacts/rahal/lib/rawEvidence/persistence/originalSourceCustodyA431.node.h
+index 97667e3..8be4b1c 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/originalSourceCustodyA431.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/originalSourceCustodyA431.node.h
+@@ -4,11 +4,14 @@
+  * Caller/FD numbers are diagnostics, not OFD/mapping/SQLite engine proof. */
+ #ifndef RAHAL_ORIGINAL_SOURCE_CUSTODY431
+ #define RAHAL_ORIGINAL_SOURCE_CUSTODY431
++#include "sourceCloseProtocolA434.node.h"
+ enum {R431_EMPTY,R431_TRANSFERRING,R431_PINNED,R431_UNCERTAIN,R431_LOCAL_CLOSED};
+ typedef struct {
+  unsigned phase,index,ownerWrapperUnknown;
+  int previousFd,incomingFd;
+  uint32_t diagnosticOwnerFd;
++ unsigned ownerFdState; /* 0 outstanding, 1 closing, 2 observed close, 3 uncertain */
++ uint64_t ownerCloseSerial;
+  uint64_t epoch,namespaceId,namespaceGeneration,reservation,ownerStart;
+  pid_t owner;
+  A27Source identity;
+@@ -77,4 +80,23 @@ static int r431_local_close(unsigned index,int fd,int closed){
+   * inherited OFDs, engine and mappings remain independently unknown. */
+  return 1;
+ }
++static int r431_owner_close_event(const A27Message *m){
++ int phase=r434_close_phase(m);
++ if(!phase||m->index>=3||m->owner!=state.owner||!m->offset34||
++  m->rootDev!=state.rootDev||m->rootIno!=state.rootIno)return 0;
++ R431OriginalCustody *s=&original_custody431[m->index];
++ if(s->phase!=R431_PINNED||s->owner!=state.owner||s->ownerStart!=state.ownerStart||
++  s->epoch!=state.ownerStart||s->reservation!=root_reservation39||
++  s->diagnosticOwnerFd!=m->originalFd)return 0;
++ if(phase==1){
++  if(s->ownerFdState||s->ownerCloseSerial||m->bytes34||m->error34)return 0;
++  s->ownerCloseSerial=m->offset34;s->ownerFdState=1;return 1;
++ }
++ if(s->ownerFdState!=1||s->ownerCloseSerial!=m->offset34||
++   m->bytes34>1||(m->bytes34==1?m->error34!=0:m->error34==0))return 0;
++ s->ownerFdState=m->bytes34==1?2:3;
++ /* ACK that this observation was retained, not that an OFD/SQLite wrapper,
++  * mapping, duplicate or inherited actor released its obligations. */
++ return 1;
++}
+ #endif
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/providerReservationA40.node.h b/artifacts/rahal/lib/rawEvidence/persistence/providerReservationA40.node.h
+index 649b1cc..f676c03 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/providerReservationA40.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/providerReservationA40.node.h
+@@ -36,6 +36,16 @@ typedef struct {
+  R40ProviderQuantity categories[10];
+  char idempotency[65],reservationHash[65];
+ } R427ProviderRequest;
++/* External replies are bounded data, NOT authority. Original bytes still
++ * pass the pinned provider verifier and the exact immutable request checks. */
++typedef struct {
++ R40ProviderBody body;
++ size_t canonicalBytes,signatureBytes;
++ unsigned char canonical[65536],signature[8192];
++} R433ProviderReply;
++typedef int (*R433ProviderReceive)(const R427ProviderRequest *,R433ProviderReply *);
++typedef int (*R432ProviderRetain)(const R40ProviderBody *,R40SignedBytes,
++ R40SignedBytes,const char *);
+ /* No URL/credential/environment lookup. The future authenticated control
+  * plane supplies these private native functions, including its own canonical
+  * encoding. A request is durably checkpointed BEFORE submit, and the SAME
+@@ -49,6 +59,9 @@ typedef struct {
+ } R427ProviderTransport;
+ typedef struct {
+  R40ProviderVerify verify;R427ProviderTransport transport;
++ R433ProviderReceive receive;
++ R432ProviderRetain retain;
++ unsigned recoveryOnly;
+  char provider[96],workspace[96],volume[96],lease[96],key[96];
+ } R427ProviderConfiguration;
+ /* Bounded decoded view of the EXISTING control-plane journal. Not an on-disk
+@@ -83,9 +96,14 @@ typedef struct {
+   unsigned phase,attempts,busy,recoveryOnly,recoveryAttempted;
+   uint64_t recoverySequence;
+   R429ProviderJournal journal;
++  R433ProviderReceive receive;
++  R432ProviderRetain retain;
++  unsigned recoveryReplaying;
+ } R40Provider;
+ static R429ProviderRecovery provider_recovery429;
+ static atomic_flag provider_recovery_busy429=ATOMIC_FLAG_INIT;
++static R433ProviderReply provider_reply433;
++static atomic_flag provider_reply_busy433=ATOMIC_FLAG_INIT;
+ /* Volatile provenance, published ONLY by the authenticated release boundary.
+  * Merely assigning RELEASED (or installing a verifier) cannot mint this.
+  * No provider bytes, keys or new persisted journal fields are introduced. */
+@@ -121,6 +139,8 @@ static inline int r427_request_same(const R427ProviderRequest *a,
+ static inline int r427_config_same(const R40Provider *p){
+  const R427ProviderConfiguration *c=&p->configuration;
+  return !p->busy&&p->verify==c->verify&&c->verify&&
++  p->receive==c->receive&&p->retain==c->retain&&
++  p->recoveryOnly==c->recoveryOnly&&
+   p->transport.checkpoint==c->transport.checkpoint&&
+   p->transport.submit==c->transport.submit&&p->transport.lookup==c->transport.lookup&&
+   p->provider&&p->workspace&&p->volume&&p->lease&&p->pinnedKey&&
+@@ -132,11 +152,27 @@ static inline int r427_config_same(const R40Provider *p){
+ }
+ static inline int r427_checkpoint(R40Provider *p,unsigned phase,const char *digest){
+  if(!r427_config_same(p)||!p->transport.checkpoint)return 0;
+- unsigned before=p->phase,state=p->state;
++ /* Replay must never replace an old pending RELEASE with an intermediate
++  * RESERVE checkpoint. Only its final, fully checked original intent writes.
++  * Old signed-result replay cannot submit or admit new resource effects. */
++ if(p->recoveryOnly&&p->recoveryReplaying)return 1;
++ unsigned before=p->phase,state=p->state,replay=p->recoveryReplaying;
+  p->busy=1;
+  int rc=p->transport.checkpoint(&p->intent,phase,digest);
+  p->busy=0;
+- if(rc!=1||p->phase!=before||p->state!=state||!r427_config_same(p)){
++ if(rc!=1||p->phase!=before||p->state!=state||p->recoveryReplaying!=replay||!r427_config_same(p)){
++  p->phase=R427_QUARANTINED;return 0;
++ }
++ return 1;
++}
++static inline int r432_retain_verified(R40Provider *p,const R40ProviderBody *body,
++ R40SignedBytes bytes,R40SignedBytes signature,const char *digest){
++ if(!r427_config_same(p))return 0;
++ if(p->recoveryOnly&&p->recoveryReplaying)return 1;
++ if(!p->retain)return 1; /* existing external durable transport contract */
++ unsigned phase=p->phase,state=p->state,replay=p->recoveryReplaying;
++ p->busy=1;int rc=p->retain(body,bytes,signature,digest);p->busy=0;
++ if(rc!=1||phase!=p->phase||state!=p->state||p->recoveryReplaying!=replay||!r427_config_same(p)){
+   p->phase=R427_QUARANTINED;return 0;
+  }
+  return 1;
+@@ -144,9 +180,9 @@ static inline int r427_checkpoint(R40Provider *p,unsigned phase,const char *dige
+ static inline int r427_verify(R40Provider *p,R40SignedBytes canonical,
+  R40SignedBytes signature,const R40ProviderBody *b,char digest[65]){
+  if(!r427_config_same(p)||!p->verify)return 0;
+- unsigned before=p->phase,state=p->state;
++ unsigned before=p->phase,state=p->state,replay=p->recoveryReplaying;
+  p->busy=1;int rc=p->verify(canonical,signature,p->pinnedKey,b,digest);p->busy=0;
+- if(p->phase!=before||p->state!=state||!r427_config_same(p)){
++ if(p->phase!=before||p->state!=state||p->recoveryReplaying!=replay||!r427_config_same(p)){
+   p->phase=R427_QUARANTINED;return 0;
+  }
+  return rc==1&&r40_hash(digest);
+@@ -199,7 +235,7 @@ static inline int r40_provider_reserved(const R40Provider *p,uint64_t now){
+  * An explicit zero quantity is different from an UNKNOWN dimension. */
+ static inline int r427_request_begin(R40Provider *p,const R427ProviderRequest *q,
+  unsigned known){
+- if(!p||!q||p->phase!=R427_IDLE||p->state!=R40_PROVIDER_UNKNOWN||
++ if(!p||!q||p->phase!=R427_IDLE||p->state!=R40_PROVIDER_UNKNOWN||p->recoveryOnly||p->recoveryReplaying||
+   !p->verify||!p->provider||!p->workspace||!p->volume||!p->lease||!p->pinnedKey||
+   !p->transport.checkpoint||!p->transport.submit||!p->transport.lookup||
+   q->kind!=R427_RESERVE||known!=0x3ff||!q->epoch||!q->namespaceId||
+@@ -208,7 +244,8 @@ static inline int r427_request_begin(R40Provider *p,const R427ProviderRequest *q
+   !p->provider[0]||!p->workspace[0]||!p->volume[0]||!p->lease[0]||!p->pinnedKey[0]||
+   strnlen(p->provider,96)>=96||strnlen(p->workspace,96)>=96||strnlen(p->volume,96)>=96||
+   strnlen(p->lease,96)>=96||strnlen(p->pinnedKey,96)>=96)return 0;
+- p->configuration=(R427ProviderConfiguration){.verify=p->verify,.transport=p->transport};
++ p->configuration=(R427ProviderConfiguration){.verify=p->verify,.transport=p->transport,
++  .receive=p->receive,.retain=p->retain,.recoveryOnly=p->recoveryOnly};
+  snprintf(p->configuration.provider,96,"%s",p->provider);
+  snprintf(p->configuration.workspace,96,"%s",p->workspace);
+  snprintf(p->configuration.volume,96,"%s",p->volume);
+@@ -233,9 +270,9 @@ static inline int r427_request_send(R40Provider *p){
+  }
+  /* Even definitive HTTP/transport rejection is not signed absence. The
+   * adapter must reconcile through lookup; return value is transport-only. */
+- unsigned state=p->state;
++ unsigned state=p->state,replay=p->recoveryReplaying;
+  p->busy=1;int rc=p->transport.submit(&p->intent);p->busy=0;
+- if(p->phase!=uncertain||p->state!=state||!r427_config_same(p)){
++ if(p->phase!=uncertain||p->state!=state||p->recoveryReplaying!=replay||!r427_config_same(p)){
+   p->phase=R427_QUARANTINED;return 0;
+  }
+  return rc==1;
+@@ -245,9 +282,9 @@ static inline int r427_request_reconcile(R40Provider *p,
+  if(!p||!expected||!r427_config_same(p)||!p->transport.lookup||
+   (p->phase!=R427_UNCERTAIN&&p->phase!=R427_RELEASE_UNCERTAIN)||
+   !r427_request_same(expected,&p->request))return 0;
+- unsigned phase=p->phase,state=p->state;
++ unsigned phase=p->phase,state=p->state,replay=p->recoveryReplaying;
+  p->busy=1;int rc=p->transport.lookup(&p->intent);p->busy=0;
+- if(p->phase!=phase||p->state!=state||!r427_config_same(p)){
++ if(p->phase!=phase||p->state!=state||p->recoveryReplaying!=replay||!r427_config_same(p)){
+   p->phase=R427_QUARANTINED;return 0;
+  }
+  return rc==1;
+@@ -277,7 +314,8 @@ static inline int r40_provider_reserve(R40Provider *p,const R40ProviderBody *b,
+     b->categories[i].entries<required[i].entries)return 0;
+   char digest[65]={0};
+   if(!canonical.bytes||!canonical.length||canonical.length>65536||!signature.bytes||!signature.length||
+-    signature.length>8192||!r427_verify(p,canonical,signature,b,digest))return 0;
++    signature.length>8192||!r427_verify(p,canonical,signature,b,digest)||
++    !r432_retain_verified(p,b,canonical,signature,digest))return 0;
+   /* No capacity may escape before the verified result is durably recorded.
+    * If checkpointing fails after a remote grant, retain its identity for
+    * recovery, but do not expose RESERVED to creation/admission callers. */
+@@ -320,7 +358,8 @@ static inline int r40_provider_release(R40Provider *p,const R40ProviderBody *b,u
+     b->categories[i].entries!=p->reservation.categories[i].entries)return 0;
+   char digest[65]={0};
+   if(!canonical.bytes||!canonical.length||canonical.length>65536||!signature.bytes||!signature.length||
+-    signature.length>8192||!r427_verify(p,canonical,signature,b,digest))return 0;
++    signature.length>8192||!r427_verify(p,canonical,signature,b,digest)||
++    !r432_retain_verified(p,b,canonical,signature,digest))return 0;
+   if(!r427_checkpoint(p,R427_DONE,digest)){
+     p->phase=R427_QUARANTINED;return 0;
+   }
+@@ -369,7 +408,8 @@ static inline int r429_provider_recover_locked(R40Provider *p,uint64_t now){
+    strnlen(p->volume,96)>=96||!p->volume[0]||
+    strnlen(p->lease,96)>=96||!p->lease[0]||
+    strnlen(p->pinnedKey,96)>=96||!p->pinnedKey[0])return 0;
+- p->configuration=(R427ProviderConfiguration){.verify=p->verify,.transport=p->transport};
++ p->configuration=(R427ProviderConfiguration){.verify=p->verify,.transport=p->transport,
++  .receive=p->receive,.retain=p->retain,.recoveryOnly=p->recoveryOnly};
+  snprintf(p->configuration.provider,96,"%s",p->provider);
+  snprintf(p->configuration.workspace,96,"%s",p->workspace);
+  snprintf(p->configuration.volume,96,"%s",p->volume);
+@@ -401,12 +441,13 @@ static inline int r429_provider_recover_locked(R40Provider *p,uint64_t now){
+    (r->intent.kind==R427_RESERVE&&(r->phase==R427_RELEASE_PENDING||
+      r->phase==R427_RELEASE_UNCERTAIN||r->phase==R427_DONE)))return 0;
+  R427ProviderRequest pending=r->intent;
++ p->recoveryReplaying=1;
+  if(r->intent.kind==R427_RELEASE){
+   if(!r->reservationBytes||!r->reservationSignatureBytes||
+     !r40_hash(r->priorReservationHash)||
+     memcmp(r->priorReservationHash,pending.reservationHash,65)||
+     !r40_hash(r->reservation.requestHash)||
+-    !memcmp(r->reservation.requestHash,pending.idempotency,65))return 0;
++    !memcmp(r->reservation.requestHash,pending.idempotency,65))goto refused;
+   p->request.kind=p->intent.kind=R427_RESERVE;
+   memcpy(p->request.idempotency,r->reservation.requestHash,65);
+   memcpy(p->intent.idempotency,r->reservation.requestHash,65);
+@@ -448,12 +489,13 @@ static inline int r429_provider_recover_locked(R40Provider *p,uint64_t now){
+   }else if(r->releaseBytes||r->releaseSignatureBytes)goto refused;
+  }
+  p->recoverySequence=r->sequence;
++ p->recoveryReplaying=0;
+  if(!r427_checkpoint(p,p->phase,
+    p->phase==R427_DONE?provider_release424.releaseHash:
+    p->state==R40_PROVIDER_RESERVED?p->signedHash:NULL))goto refused;
+  return 1;
+ refused:
+- p->phase=R427_QUARANTINED;return 0;
++ p->recoveryReplaying=0;p->phase=R427_QUARANTINED;return 0;
+ }
+ static inline int r429_provider_recover(R40Provider *p,uint64_t now){
+  /* One static bounded decoding arena across all objects. Cross-object
+@@ -463,4 +505,28 @@ static inline int r429_provider_recover(R40Provider *p,uint64_t now){
+  atomic_flag_clear_explicit(&provider_recovery_busy429,memory_order_release);
+  return ok;
+ }
++/* Lost/empty replies retain the SAME uncertain request. Adapter output is
++ * checked only after its callback has returned; no reentrant state adoption. */
++static inline int r433_provider_poll(R40Provider *p,uint64_t now){
++ if(!p||!now||!p->receive||!r427_config_same(p)||p->recoveryReplaying||
++  (p->phase!=R427_UNCERTAIN&&p->phase!=R427_RELEASE_UNCERTAIN))return 0;
++ if(atomic_flag_test_and_set_explicit(&provider_reply_busy433,memory_order_acquire))return 0;
++ R433ProviderReply *r=&provider_reply433;memset(r,0,sizeof(*r));
++ unsigned phase=p->phase,state=p->state;
++ p->busy=1;int got=p->receive(&p->intent,r);p->busy=0;
++ int ok=0;
++ if(phase!=p->phase||state!=p->state||p->recoveryReplaying||!r427_config_same(p)){
++  p->phase=R427_QUARANTINED;goto done;
++ }
++ if(got!=1)goto done;
++ if(!r->canonicalBytes||r->canonicalBytes>sizeof(r->canonical)||
++   !r->signatureBytes||r->signatureBytes>sizeof(r->signature))goto done;
++ R40SignedBytes bytes={r->canonical,r->canonicalBytes},sig={r->signature,r->signatureBytes};
++ if(phase==R427_UNCERTAIN)
++  ok=r40_provider_reserve(p,&r->body,p->intent.categories,p->intent.cow,
++   p->intent.replication,now,bytes,sig);
++ else ok=r40_provider_release(p,&r->body,now,bytes,sig);
++done:
++ atomic_flag_clear_explicit(&provider_reply_busy433,memory_order_release);return ok;
++}
+ #endif
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts
+index 198a6be..7c2666c 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts
+@@ -46,9 +46,10 @@ export const DISK_LIFETIMES34=freezeData([
+   {term:'CleanupJournal',source:'scratchRegistryA30.node.h#cleanup30/registry_save30',
+     bound:'aliases physical Registry record; do not subtract shared charge without identity/lifetime proof',
+     start:'before first registered unlink intent',end:'post-unlink fsync and durable removed state',payload:null,overhead:null},
+-  {term:'RecoveryMetadata',source:'inspectionGuardianA27.node.c#quarantine_recovery/release_proved',
+-    bound:'Owner loss records QUARANTINED where writable; failed journal preserves uncertainty/lease',
+-    start:'lease marker/source authority bootstrap',end:'explicit recovery plus physical cleanup before final lease release',payload:null,overhead:null},
++  {term:'RecoveryMetadata',source:'inspectionGuardianA27.node.c#quarantine_recovery/release_proved; providerJournalA432.node.h#r432_checkpoint/r432_load/r432_provider_store_close',
++    bound:'Owner loss preserves quarantine/lease; outer provider intent uses two separately authenticated pre-provisioned control-plane banks, never not-yet-created inner journals; capacity/overhead unknown',
++    start:'lease marker/source bootstrap and pre-submission durable outer intent',
++    end:'explicit recovery and cleanup; outer intent metadata survives through authenticated provider release and independent terminal metadata evidence before descriptor close',payload:null,overhead:null},
+   {term:'OtherBoundedArtifacts',source:'runtimeTraceA28.node.c#emit',
+     bound:'LOGMAX=268435456 trace payload only; helper artifacts/counts and filesystem metadata still unknown',
+     start:'tracer/helper bootstrap',end:'all retainers, descendants and physical artifacts reconciled',payload:null,overhead:null},
+@@ -69,7 +70,17 @@ export function resourceProof34(catalogSources?:CatalogPayloadSources34,allocati
+   ] as const)memoryTerms.push({...base.memory.terms[0],id,actor:'trace receipt observer',
+     source:'artifacts/rahal/lib/rawEvidence/persistence/'+file,payloadBytes,
+     maximumInstances:null,capacityOrigin});
++  memoryTerms.push({...base.memory.terms[0],id:'ProviderJournalArenas',
++    actor:'Guardian provider control plane',
++    source:'artifacts/rahal/lib/rawEvidence/persistence/providerJournalA432.node.h#provider_store432; providerReservationA40.node.h#provider_reply433',
++    payloadBytes:null,maximumInstances:null,
++    capacityOrigin:'Actual native root sizeof charge includes decoded intent/two signed outcomes, two record/readback frames and reply arena; canonical whole-engine admission precedes Guardian install; per-effect metadata permits precede journal effects. Process multiplicity, callbacks, allocator/kernel overhead and mapping lifetime remain UNKNOWN. Descriptor close never frees mapped static payload.'});
++  const diskTerms=base.disk.terms.map(term=>term.id==='RecoveryMetadata'?{
++    ...term,source:term.source+'; artifacts/rahal/lib/rawEvidence/persistence/providerJournalA432.node.h#r432_checkpoint/r432_provider_store_close',
++    capacityOrigin:term.capacityOrigin+'; real outer pending intents use distinct authenticated pre-provisioned control-plane metadata. Two banks, inode/metadata/COW, aliases, recovery and terminal retention must coexist; a descriptor close does not delete control-plane history.',
++  }:term);
+   return freezeData({...base,memory:{...base.memory,terms:memoryTerms,...maximumLive33(memoryTerms)},
++    disk:{...base.disk,terms:diskTerms,...maximumLive33(diskTerms)},
+     reader:READER_LIFETIMES34,diskLifetimes:DISK_LIFETIMES34,
+     catalogReaderPayload:catalogSources===undefined?null:catalogReaderPayloadProof34(catalogSources),
+      catalogSemanticAllocation:allocationSources===undefined?null:catalogAllocationProof(allocationSources),
+@@ -83,7 +94,7 @@ export function resourceProof34(catalogSources?:CatalogPayloadSources34,allocati
+          {category:2,terms:['Worker','SQLitePagerCacheMappings','SharedMainWalShm'],reason:'Same-engine allocator, pager, WAL, mappings and COW overlap'},
+          {category:3,terms:['ExternalBuffers','CatalogArena','RowDecoding','TraceWireArenas35'],reason:'Native/SQLite result and Buffer conversions, owned wire/observer copies'},
+          {category:4,terms:['JSHeap','CellDecoding','DescriptorLedger35','VmaIntervals35','ObserverFinishSnapshots'],reason:'V8 rows/strings/containers, table forks and retained snapshots'},
+-         {category:5,terms:['ProjectionComparator','CopySerialization','PostTraceReceiptGraph','SupervisorChildAndPipes'],reason:'Comparator validation/grouping, IPC, receipt encoding and teardown'},
++         {category:5,terms:['ProjectionComparator','CopySerialization','PostTraceReceiptGraph','SupervisorChildAndPipes','ProviderJournalArenas'],reason:'Comparator validation/grouping, IPC, receipt and provider-intent encoding, recovery and teardown'},
+        ].map(row=>({...row,producers:row.terms.map(id=>memoryTerms.find(t=>t.id===id)!),
+          perInvocationMaximum:null,globalMaximum:null,allocatorAlignmentAndMetadata:null,
+          simultaneousLiveBytes:null,physicalRetainersComplete:false,admissible:false})),
+@@ -159,12 +170,15 @@ export function phaseResourceMatrix35(){
+ }
+ export function diskObligationMatrix35(){
+   return resourceProof34().disk.terms.map(term=>({
+-    ...term,sourceLocation:'scratchRegistryA30.node.h#copy_progress34/cleanup30/registry_save30',
+-    allocationSite:'inspectionAddressSpace.node.c#reserve; posix_fallocate is not an overall quota reservation',
++    ...term,sourceLocation:term.id==='RecoveryMetadata'?term.source:'scratchRegistryA30.node.h#copy_progress34/cleanup30/registry_save30',
++    allocationSite:term.id==='RecoveryMetadata'?'providerJournalA432.node.h#r432_provider_store_bind/r432_checkpoint: authenticated preallocated FD pair, exact dev/inode/mount/blocks, operation permit before lock/write; not outer provider capacity':
++      'inspectionAddressSpace.node.c#reserve; posix_fallocate is not an overall quota reservation',
+     chargedWhile:'REGISTERED/COPY_INTENT/COPY_PARTIAL/COPY_FAILED/COPY_VERIFIED/CLOSE_UNCERTAIN/CLEANING/QUARANTINED',
+     retainedAfterOwnerOrWorkerLoss:true,chargedAfterUncertainCloseOrUnlink:true,
+-    releaseProof:'registered identity + zero live holders + durable unlink + physical absence + parent sync',
+-    parentVolume:'must bind actual private Scratch ancestor; this wave creates no SQLite fixture',
++    releaseProof:term.id==='RecoveryMetadata'?'inner metadata keeps its registered physical release proof; outer store actor custody needs authenticated terminal evidence and checked descriptor closes, while durable files remain with the control-plane owner':
++      'registered identity + zero live holders + durable unlink + physical absence + parent sync',
++    parentVolume:term.id==='RecoveryMetadata'?'distinct inner namespace and pre-provisioned control-plane parent/alias authority; never relabel the latter as Scratch':
++      'must bind actual private Scratch ancestor; this wave creates no SQLite fixture',
+     quotaAvailability:null,copyOnWriteSemantics:null,filesystemMetadataMaximum:null,
+     maximumInstanceCount:null,maximumTotalBytes:null,
+     preventiveEnforcementPoint:'requireDiskReservation35: incomplete whole-volume proof always refuses',
+diff --git a/scripts/p212/original-source-custody.test.c b/scripts/p212/original-source-custody.test.c
+index ff5e567..8c93420 100644
+--- a/scripts/p212/original-source-custody.test.c
++++ b/scripts/p212/original-source-custody.test.c
+@@ -39,6 +39,37 @@ int main(void){
+  REQUIRE(!r428_local_retired(&v)&&!terminal_authority424);
+  REQUIRE(!r431_prepare(3,1,1,NULL)&&!r431_prepare(0,-1,1,NULL));
+  REQUIRE(!r431_complete(3,1)&&!r431_local_close(3,1,1));
++ transferring();REQUIRE(r431_complete(0,1));
++ state.rootDev=55;state.rootIno=66;
++ original_custody431[0].diagnosticOwnerFd=41;
++ A27Message closeEvent={.magic=A27_MAGIC,.type=A27_PHASE,.owner=123,
++  .index=0,.originalFd=41,.rootDev=55,.rootIno=66,.offset34=7};
++ snprintf(closeEvent.phase,sizeof(closeEvent.phase),"%s",R434_CLOSE_AFTER);
++ closeEvent.bytes34=1;
++ REQUIRE(!r431_owner_close_event(&closeEvent)); /* no actual before */
++ snprintf(closeEvent.phase,sizeof(closeEvent.phase),"%s",R434_CLOSE_BEFORE);
++ closeEvent.bytes34=0;
++ REQUIRE(r431_owner_close_event(&closeEvent)&&original_custody431[0].ownerFdState==1);
++ REQUIRE(!r431_owner_close_event(&closeEvent));
++ snprintf(closeEvent.phase,sizeof(closeEvent.phase),"%s",R434_CLOSE_AFTER);
++ closeEvent.offset34++;
++ REQUIRE(!r431_owner_close_event(&closeEvent));closeEvent.offset34--;
++ closeEvent.error34=EINTR;
++ REQUIRE(r431_owner_close_event(&closeEvent)&&original_custody431[0].ownerFdState==3);
++ REQUIRE(!r431_owner_close_event(&closeEvent)&&original_custody431[0].ownerWrapperUnknown);
++ transferring();REQUIRE(r431_complete(0,1));
++ original_custody431[0].diagnosticOwnerFd=41;
++ snprintf(closeEvent.phase,sizeof(closeEvent.phase),"%s",R434_CLOSE_BEFORE);closeEvent.error34=0;
++ REQUIRE(r431_owner_close_event(&closeEvent));
++ snprintf(closeEvent.phase,sizeof(closeEvent.phase),"%s",R434_CLOSE_AFTER);
++ closeEvent.bytes34=1;
++ REQUIRE(r431_owner_close_event(&closeEvent)&&original_custody431[0].ownerFdState==2);
++ REQUIRE(original_custody431[0].ownerWrapperUnknown); /* never global terminal */
++ A27Message acknowledgement=closeEvent;acknowledgement.type=A27_ACK;
++ REQUIRE(r434_close_ack(&closeEvent,&acknowledgement,0));
++ acknowledgement.offset34++;
++ REQUIRE(!r434_close_ack(&closeEvent,&acknowledgement,0));acknowledgement.offset34--;
++ REQUIRE(!r434_close_ack(&closeEvent,&acknowledgement,1));
+  printf("{\"checks\":%u,\"failed\":0,\"scope\":\"ORIGINAL_SCM_CUSTODY_TRANSITIONS_ONLY\","
+   "\"sourceAuthorityQualified\":false,\"sqliteOpens\":0,\"actorsLaunched\":0}\n",current_checks);
+  return 0;
+diff --git a/scripts/p212/provider-recovery-contract.test.c b/scripts/p212/provider-recovery-contract.test.c
+index 9a3aafd..e86f150 100644
+--- a/scripts/p212/provider-recovery-contract.test.c
++++ b/scripts/p212/provider-recovery-contract.test.c
+@@ -76,12 +76,14 @@ int main(void){
+  for(unsigned phase=R427_RELEASE_PENDING;phase<=R427_RELEASE_UNCERTAIN;phase++){
+   release_intent(phase);p=restart();
+   CHECK(r429_provider_recover(&p,200)&&p.phase==R427_RELEASE_UNCERTAIN);
++  CHECK(checkpoints==1&&!p.recoveryReplaying); /* never overwrite pending release mid-replay */
+   CHECK(!submits&&r427_request_same(&p.intent,&saved.intent));
+   submitted=saved.intent;
+   CHECK(r427_request_reconcile(&p,&saved.intent)&&!submits);
+  }
+  release_intent(R427_DONE);p=restart();
+  CHECK(r429_provider_recover(&p,300)&&p.phase==R427_DONE&&r424_provider_released(&p));
++ CHECK(checkpoints==1&&!p.recoveryReplaying);
+  CHECK(!submits&&!lookups&&!r40_provider_reserved(&p,20));
+  intent(R427_QUARANTINED);p=restart();
+  CHECK(r429_provider_recover(&p,20)&&p.recoveryOnly&&!submits);

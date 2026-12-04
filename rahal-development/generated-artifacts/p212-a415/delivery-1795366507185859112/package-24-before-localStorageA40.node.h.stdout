@@ -1,0 +1,195 @@
+/* Ten-category guest namespace/extent mechanism. One R39 byte issuer.
+ * Not a SQLite VFS and not proof of the outer provider or metadata allocator.
+ * Only native source-site plans can reach this header; no exported JS handle. */
+#ifndef RAHAL_LOCAL_STORAGE40
+#define RAHAL_LOCAL_STORAGE40
+#include "scratchReservationA39.node.h"
+#include "resourceEnvelopeA40.node.h"
+#include "storageSitesA403.node.h"
+#include "inspectionPathA408.node.h"
+#include <stddef.h>
+#include <sys/vfs.h>
+#define R40_LOCAL_SLOTS 64
+enum {R40_LOCAL_UNKNOWN,R40_LOCAL_PARTIAL,R40_LOCAL_RESERVED,R40_LOCAL_RELEASED};
+enum {R40_REFS_UNKNOWN,R40_REFS_OPEN,R40_REFS_NONE};
+typedef struct {
+  uint64_t sourceToken,maximumBytes,maximumObjects;
+  uint64_t metadataBytes,inodes,directoryEntries;
+  uint64_t providerCow,providerSnapshots,providerReplication;
+  unsigned dimensionEvidence;
+  unsigned category,evidence; /* R40_ALL, including callsite hash/destructor */
+  const char *sourceHash;
+  const char *leaf; /* native fixed source-site name, never a caller pathname */
+} R40FilePlan;
+typedef struct {
+  uint64_t reservation,sourceToken,generation,epoch,dev,ino,mount,maximum,rounded;
+  uint64_t plannedOffset,plannedLength,copiedBytes;unsigned copyInFlight;
+  int fd;unsigned category,state;char name[80];
+} R40LocalObject;
+typedef struct R40Local R40Local;
+enum {R402_EMPTY,R402_INTENT,R402_OBJECT_CREATED,R402_LOCAL_RESERVED,
+  R402_IDENTITY_VERIFIED,R402_MATERIALIZED,R402_SYNC_COMMITTED,R402_CLEANUP_INTENT,
+  R402_LOCAL_RELEASED,R402_PROVIDER_RELEASED,R402_FINAL_RELEASED,R402_QUARANTINED};
+struct R40Local {
+  R39Ledger *issuer;int root;uint64_t dev,ino,mount,sequence;int64_t filesystemType;
+  R40FilePlan plans[R39_CATEGORIES];R40LocalObject objects[R40_LOCAL_SLOTS];
+  unsigned initialized,metadataReserved;
+  unsigned phases[R40_LOCAL_SLOTS],journalReady;
+  int journalFds[2];uint64_t journalReservations[2],journalEpoch,journalSequence;
+  /* A403: the journal may live in the pinned staging directory. Its storage
+   * identity is NOT this namespace directory's identity. Only the native
+   * bootstrap binder populates this context and namespace generation. */
+  void *journalContext;
+  uint64_t namespaceId,namespaceGeneration,namespaceEpoch;
+  int (*durable)(R40Local *,R40LocalObject *,unsigned);
+};
+typedef int (*R40ReferenceAuthority)(const R40LocalObject *object);
+static inline int r40_local_init(R40Local *l,R39Ledger *issuer,int dir,const R40FilePlan plans[10]){
+  memset(l,0,sizeof(*l));l->root=-1;l->journalFds[0]=l->journalFds[1]=-1;
+  struct stat st;struct statx x={0};struct statfs fs;
+  if(!r39_owner(issuer)||fstat(dir,&st)||!S_ISDIR(st.st_mode)||st.st_uid!=geteuid()||
+    (st.st_mode&0777)!=0700||fstatfs(dir,&fs)||
+    syscall(SYS_statx,dir,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)||
+    !(x.stx_mask&STATX_MNT_ID))return R39_BAD_STATE;
+  for(unsigned i=0;i<10;i++){
+    if(plans[i].category!=i)return R39_BAD_STATE;
+    /* UNKNOWN plans are retained and will refuse their category before create. */
+    l->plans[i]=plans[i];
+  }
+  int held=fcntl(dir,F_DUPFD_CLOEXEC,3);if(held<0)return R39_BAD_STATE;
+  l->issuer=issuer;l->root=held;l->dev=st.st_dev;l->ino=st.st_ino;l->mount=x.stx_mnt_id;
+  l->filesystemType=fs.f_type;l->initialized=1;return R39_OK;
+}
+static inline int r40_local_identity(R40Local *l,R40LocalObject *o){
+  R408PathIdentity physical;
+  if(!memchr(o->name,0,sizeof(o->name))||!o->name[0]||strchr(o->name,'/')||
+    r408_source_at(o->fd,l->root,o->name,&physical)||
+    physical.inode!=o->ino||physical.mount!=o->mount||physical.nlink!=1)return 0;
+  struct stat st;struct statx x={0},dir={0};
+  return !fstat(o->fd,&st)&&S_ISREG(st.st_mode)&&st.st_uid==geteuid()&&st.st_nlink==1&&
+    st.st_dev==o->dev&&st.st_ino==o->ino&&st.st_size>=0&&(uint64_t)st.st_size<=o->maximum&&
+    !syscall(SYS_statx,o->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)&&
+    (x.stx_mask&STATX_MNT_ID)&&x.stx_mnt_id==o->mount&&
+    !syscall(SYS_statx,l->root,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_BASIC_STATS|STATX_MNT_ID,&dir)&&
+    (dir.stx_mask&STATX_MNT_ID)&&dir.stx_mnt_id==l->mount&&dir.stx_ino==l->ino&&
+    makedev(dir.stx_dev_major,dir.stx_dev_minor)==l->dev;
+}
+/* Fixed-size native slots bound inodes/entries actually created here. Plans
+ * alone do not physically reserve future namespace or metadata allocator
+ * capacity. Both metadataReserved and full local status remain PARTIAL. */
+static inline int r40_local_create(R40Local *l,unsigned category,uint64_t sourceToken,
+  uint64_t epoch,R40LocalObject **result){
+  if(!l->initialized||!r39_owner(l->issuer)||category>=10||!epoch||!result)return R39_BAD_STATE;
+  if(!l->journalReady||!l->durable||l->journalEpoch!=epoch||!l->metadataReserved)
+    return R39_CAPACITY_UNKNOWN;
+  const R40FilePlan *plan=&l->plans[category];
+  /* Re-derive the canonical site inside the mutation boundary, including
+   * internal callers. A correct category/token with a substituted native
+   * plan hash or leaf must not reserve, journal, create or truncate. */
+  const R403StorageSite *site=plan->leaf?
+    r403_site_request(category,sourceToken,plan->leaf,strlen(plan->leaf)+1,
+      R403_SCOPE_SCRATCH,R403_CREATE,0):
+    r408_dynamic_site(category,sourceToken,R403_SCOPE_SCRATCH,R403_CREATE);
+  if(!site||!plan->sourceHash||strcmp(plan->sourceHash,r403_site_hash(site))||
+    !l->namespaceId||!l->namespaceGeneration||l->namespaceEpoch!=epoch)return R39_BAD_STATE;
+  if(!sourceToken||sourceToken!=plan->sourceToken||plan->evidence!=R40_ALL||
+    plan->dimensionEvidence!=R40_ALL||!plan->metadataBytes||!plan->inodes||!plan->directoryEntries||
+    !plan->providerCow||!plan->providerSnapshots||!plan->providerReplication||
+    !r40_hash(plan->sourceHash)||!plan->maximumObjects||!plan->maximumBytes)return R39_CAPACITY_UNKNOWN;
+  /* Validate static/dynamic cardinality BEFORE consuming a generation or
+   * issuing a reservation. Invalid native plans have no partial effects. */
+  if(plan->maximumObjects>R40_LOCAL_SLOTS||(plan->leaf&&plan->maximumObjects!=1))
+    return R39_BAD_STATE;
+  unsigned slot=R40_LOCAL_SLOTS;uint64_t count=0;
+  for(unsigned i=0;i<R40_LOCAL_SLOTS;i++){
+    R40LocalObject *o=&l->objects[i];
+    if(o->state==R39_HELD||o->state==R39_QUARANTINED){if(o->category==category)count++;}
+    else if(!o->state&&slot==R40_LOCAL_SLOTS)slot=i;
+  }
+  if(slot==R40_LOCAL_SLOTS||count>=plan->maximumObjects||l->sequence==UINT64_MAX)return R39_EXHAUSTED;
+  struct statvfs fs;uint64_t rounded;
+  if(fstatvfs(l->root,&fs)||(fs.f_flag&ST_RDONLY)||
+    !r39_round(plan->maximumBytes,fs.f_frsize,&rounded)||rounded>INT64_MAX)return R39_BAD_STATE;
+  uint64_t request[R39_DOMAINS][R39_CATEGORIES]={{0}},id=0,object=++l->sequence;
+  if(!r40_add(rounded,plan->metadataBytes,&request[R39_STORAGE][category]))return R39_OVER_LIMIT;
+  int rc=r39_reserve(l->issuer,object,epoch,request,&id);if(rc)return rc;
+  R40LocalObject *o=&l->objects[slot];memset(o,0,sizeof(*o));
+  *o=(R40LocalObject){.reservation=id,.sourceToken=sourceToken,.generation=object,.epoch=epoch,
+    .maximum=plan->maximumBytes,.rounded=rounded,.fd=-1,.category=category,.state=R39_HELD};
+  if(plan->leaf){
+    if(plan->maximumObjects!=1||!plan->leaf[0]||strchr(plan->leaf,'/')||
+      !strcmp(plan->leaf,".")||!strcmp(plan->leaf,"..")||
+      snprintf(o->name,sizeof(o->name),"%s",plan->leaf)>=(int)sizeof(o->name))goto uncertain;
+  }else if(!r408_dynamic_leaf(o->name,sizeof(o->name),site,epoch,object,slot,R40_LOCAL_SLOTS))
+    goto uncertain;
+  /* The native obligation and full namespace intent are durable BEFORE
+   * O_CREAT. No ACK or application FD escapes an unjournaled transaction. */
+  if(!l->durable(l,o,R402_INTENT))goto uncertain;
+  o->fd=openat(l->root,o->name,O_RDWR|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
+  struct stat st;struct statx x={0};
+  if(o->fd<0||fstat(o->fd,&st)||!S_ISREG(st.st_mode)||st.st_size||st.st_nlink!=1||
+    st.st_uid!=geteuid()||st.st_dev!=l->dev||
+    syscall(SYS_statx,o->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)||
+    !(x.stx_mask&STATX_MNT_ID)||x.stx_mnt_id!=l->mount)goto uncertain;
+  o->dev=st.st_dev;o->ino=st.st_ino;o->mount=x.stx_mnt_id;
+  if(!l->durable(l,o,R402_OBJECT_CREATED))goto uncertain;
+  if(fallocate(o->fd,FALLOC_FL_KEEP_SIZE,0,(off_t)rounded)||!r40_local_identity(l,o)||
+    fstat(o->fd,&st)||st.st_blocks<0||(uint64_t)st.st_blocks<rounded/512+(rounded%512!=0)||
+    fsync(o->fd)||fsync(l->root)||!l->durable(l,o,R402_LOCAL_RESERVED)||
+    !l->durable(l,o,R402_IDENTITY_VERIFIED))goto uncertain;
+  *result=o;return R39_OK;
+uncertain:
+  o->state=R39_QUARANTINED;(void)r39_quarantine(l->issuer,id);
+  if(l->durable)(void)l->durable(l,o,R402_QUARANTINED);
+  return R39_BAD_STATE;
+}
+/* This private native API cannot be driven by a JavaScript Boolean. A missing
+ * graph authority is UNKNOWN. Neither process death nor path absence can
+ * replace independent FD/VMA reference proof. No retry after uncertain close. */
+static inline int r40_local_release(R40Local *l,R40LocalObject *o,R40ReferenceAuthority authority){
+  if(!l||!o||!l->initialized||!r39_owner(l->issuer))return R39_BAD_STATE;
+  uintptr_t address=(uintptr_t)o,first=(uintptr_t)l->objects;
+  if(address<first||address>=first+sizeof(l->objects)||(address-first)%sizeof(*o))return R39_BAD_STATE;
+  size_t index=(address-first)/sizeof(*o);
+  if(o->state!=R39_HELD||o->category>=10)return R39_BAD_STATE;
+  const R40FilePlan *plan=&l->plans[o->category];
+  const R403StorageSite *site=plan->leaf?
+    r403_site_request(o->category,o->sourceToken,o->name,sizeof(o->name),
+      R403_SCOPE_SCRATCH,R403_CLEAN,0):
+    r408_dynamic_site(o->category,o->sourceToken,R403_SCOPE_SCRATCH,R403_CLEAN);
+  if(!plan->leaf){
+    char expected[sizeof(o->name)];
+    if(!r408_dynamic_leaf(expected,sizeof(expected),site,o->epoch,o->generation,
+      (unsigned)index,R40_LOCAL_SLOTS)||!memchr(o->name,0,sizeof(o->name))||
+      strcmp(o->name,expected))return R39_BAD_STATE;
+  }
+  const R39Obligation *obligation=r39_find(l->issuer,o->reservation);
+  if(!site||!plan->sourceHash||strcmp(plan->sourceHash,r403_site_hash(site))||
+    o->epoch!=l->namespaceEpoch||o->sourceToken!=plan->sourceToken||
+    !obligation||obligation->state!=R39_HELD||obligation->actorEpoch!=o->epoch||
+    obligation->object!=o->generation||obligation->bytes[R39_STORAGE][o->category]<o->rounded)
+    return R39_BAD_STATE;
+  if(l->phases[index]==R402_LOCAL_RELEASED)return R39_OK; /* local-only idempotence */
+  int refs=authority?authority(o):R40_REFS_UNKNOWN;
+  if(refs==R40_REFS_OPEN)return R39_BAD_STATE;
+  if(refs!=R40_REFS_NONE||!r40_local_identity(l,o)||!l->durable||
+    !l->durable(l,o,R402_CLEANUP_INTENT))goto uncertain;
+  struct stat named,st;
+  if(fstatat(l->root,o->name,&named,AT_SYMLINK_NOFOLLOW)||named.st_dev!=o->dev||named.st_ino!=o->ino||
+    fallocate(o->fd,FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE,0,(off_t)o->rounded)||
+    fsync(o->fd)||fstat(o->fd,&st)||st.st_blocks!=0||
+    unlinkat(l->root,o->name,0)||fsync(l->root))goto uncertain;
+  int held=o->fd;o->fd=-1;
+  if(close(held))goto uncertain;
+  /* R39 charge is intentionally retained until provider and namespace-journal
+   * release are also proved. Local destruction is NOT aggregate release. */
+  /* Keep the object and byte obligation HELD until exact provider release.
+   * A locally unlinked slot must not be recycled over its retained charge. */
+  if(!l->durable(l,o,R402_LOCAL_RELEASED))goto uncertain;
+  return R39_OK;
+uncertain:
+  o->state=R39_QUARANTINED;(void)r39_quarantine(l->issuer,o->reservation);
+  if(l->durable)(void)l->durable(l,o,R402_QUARANTINED);
+  return R39_BAD_STATE;
+}
+#endif

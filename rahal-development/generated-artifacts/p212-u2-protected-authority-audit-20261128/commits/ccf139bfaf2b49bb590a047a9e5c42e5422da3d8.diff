@@ -1,0 +1,279 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/lifecycleWave4.node.test.c b/artifacts/rahal/lib/rawEvidence/persistence/lifecycleWave4.node.test.c
+index 407daa925249dad6f3e9df0cfebc41aa0e84b8de..579e9fdc8ffbf35d5123a4bd6774915b96b5bb40 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/lifecycleWave4.node.test.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/lifecycleWave4.node.test.c
+@@ -143,6 +143,83 @@ static void settlement_cases(void){
+  CHECK(!r424_final_allowed(&c,&bootstrap403,&engine39,&provider40));
+  terminal_authority424=NULL;
+ }
++/* No kernel call or actor entrypoint. IDs/FDs below are explicit pure-model
++ * values, NOT observations of live provider capacity or runtime holders. */
++static uint64_t refusal_bound_TEST_ONLY(R424Lifecycle *c){
++ uint64_t id=settlement_TEST_ONLY(c);
++ R40Local *l=&source_controls423;unsigned i=R40_LOCAL_SLOTS-3;
++ R422MetadataSlot *s=r422_dynamic_slot(&engine39,id);
++ l->initialized=l->journalReady=1;
++ bootstrap403.sourceControls=l;
++ l->objects[i]=l->objects[R40_LOCAL_SLOTS-1];
++ memset(&l->objects[R40_LOCAL_SLOTS-1],0,sizeof(l->objects[i]));
++ R40LocalObject *o=&l->objects[i];o->fd=77;
++ snprintf(o->name,sizeof(o->name),"%s",R424_REFUSAL);
++ snprintf(s->leaf,sizeof(s->leaf),"%s",R424_REFUSAL);
++ s->fd=77;s->state=R422_META_SETTLED;
++ s->accepted.index=i;s->accepted.phase=s->accepted.requested=R402_SYNC_COMMITTED;
++ l->phases[i]=R402_SYNC_COMMITTED;
++ r423_object_hash(o,s->accepted.objectHash);
++ return id;
++}
++static void infrastructure_cases(void){
++ R424Lifecycle c;uint64_t id=refusal_bound_TEST_ONLY(&c);
++ R40Local *l=&source_controls423;unsigned i=R40_LOCAL_SLOTS-3;
++ R422MetadataSlot *s=r422_dynamic_slot(&engine39,id);
++ CHECK(r424_refusal_bound(l,&bootstrap403));
++ CHECK(r424_refusal_metadata(s)&&r424_refusal_unsettled());
++ int writes=checkpoints;R39Ledger saved=engine39;
++ CHECK(!r422_checkpoint_with(l,&l->objects[i],R402_CLEANUP_INTENT,checkpoint_model));
++ CHECK(!r422_checkpoint_with(l,&l->objects[i],R402_LOCAL_RELEASED,checkpoint_model));
++ CHECK(!r422_checkpoint_with(l,&l->objects[i],R402_PROVIDER_RELEASED,checkpoint_model));
++ CHECK(!r422_checkpoint_with(l,&l->objects[i],R402_FINAL_RELEASED,checkpoint_model));
++ CHECK(checkpoints==writes&&!memcmp(&saved,&engine39,sizeof(saved)));
++ /* Even a hypothetical independently accepted local-retirement checkpoint
++  * cannot release the barrier without an approved successor representation. */
++ terminal_slot_TEST_ONLY(s,i);
++ snprintf(l->objects[i].name,sizeof(l->objects[i].name),"%s",R424_REFUSAL);
++ r423_object_hash(&l->objects[i],s->accepted.objectHash);
++ CHECK(r424_destroy_one(&c,&bootstrap403,id)==R39_BAD_STATE);
++ CHECK(r39_destroyed(&engine39,id)==R39_BAD_STATE);
++ CHECK(!memcmp(&saved,&engine39,sizeof(saved)));
++ CHECK(!r422_retired(l,&l->objects[i]));
++ CHECK(!r424_final_allowed(&c,&bootstrap403,&engine39,&provider40));
++ /* A lost view/slot reset never frees the authoritative metadata hold. */
++ memset(&l->objects[i],0,sizeof(l->objects[i]));
++ R40LocalObject *issued=NULL;
++ CHECK(r424_refusal_unsettled());
++ CHECK(!r423_control_reserve(i,0,&issued)&&!issued);
++ CHECK(!memcmp(&saved,&engine39,sizeof(saved)));
++ CHECK(r39_quarantine(&engine39,id)==R39_OK);
++ CHECK(r424_refusal_unsettled()&&s->state==R422_META_QUARANTINED);
++ CHECK(!r423_control_reserve(i,0,&issued));
++ for(unsigned mode=0;mode<18;mode++){
++  id=refusal_bound_TEST_ONLY(&c);s=r422_dynamic_slot(&engine39,id);
++  R39Obligation *o=r39_find(&engine39,id);
++  switch(mode){
++   case 0:o->state=R39_DESTROYED;break;
++   case 1:o->state=R39_QUARANTINED;break;
++   case 2:o->object++;break;
++   case 3:o->actorEpoch++;break;
++   case 4:o->bytes[R39_STORAGE][R39_RECOVERY]--;break;
++   case 5:s->state=R422_META_LOCAL_RETIRED;break;
++   case 6:s->knownDimensions=7;break;
++   case 7:s->metadata=0;break;
++   case 8:s->fd=-1;break;
++   case 9:s->accepted.epoch++;break;
++   case 10:s->accepted.namespaceId++;break;
++   case 11:s->accepted.generation++;break;
++   case 12:s->accepted.sequence--;break;
++   case 13:s->accepted.context=&local40;break;
++   case 14:s->parentIno++;break;
++   case 15:bootstrap403.sourceControls=NULL;break;
++   case 16:s->accepted.referenceSequence=0;break;
++   case 17:s->accepted.objectHash[0]='f';break;
++  }
++  CHECK(!r424_refusal_bound(l,&bootstrap403));
++ }
++ terminal_authority424=NULL;
++}
+ static void raw_pair_model(void){
+  reset_model();intent(R39_MAIN,41,0);uint64_t id=0;
+  CHECK(reserve_model(R39_MAIN,41,0,&id)==R39_OK);
+@@ -252,6 +329,7 @@ int main(void){
+     !recovery424.sequence&&!recovery424.referenceSequence);
+  }
+  settlement_cases();
++ infrastructure_cases();
+  printf("wave4 selected=%u passed=%u failed=%u skipped=0 cancelled=0\n",
+   selected-start,passed-oldpassed,(selected-start)-(passed-oldpassed));
+  printf("combined selected=%u passed=%u failed=%u skipped=0 cancelled=0\n",selected,passed,selected-passed);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/markerLifecycleWave3.node.h b/artifacts/rahal/lib/rawEvidence/persistence/markerLifecycleWave3.node.h
+index b1447b45f6309abc15073af4a1e653e25493c2c8..1e69235ba16c4f78b913ec82462ede45ab744c83 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/markerLifecycleWave3.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/markerLifecycleWave3.node.h
+@@ -1,7 +1,7 @@
+ /* Actual Guardian RecoveryMetadata producers. Same R39 issuer, metadata pool,
+  * and A403 base/reference journals; no provider or terminal authority minted.
+  * SOURCE control files are not SQLite writable-original grants. The existing
+- * object array's last two slots retain their ordinary typed object meaning. */
++ * object array's last three slots retain their ordinary typed object meaning. */
+ #ifndef RAHAL_MARKER_LIFECYCLE_WAVE3
+ #define RAHAL_MARKER_LIFECYCLE_WAVE3
+ static int r423_control_record(R40Local *l,R40LocalObject *o,unsigned phase){
+@@ -57,6 +57,7 @@ static int r423_control_reserve(unsigned index,int anonymous,R40LocalObject **ou
+  if(!out||index<R40_LOCAL_SLOTS-3||index>=R40_LOCAL_SLOTS||
+   !l->initialized||l->objects[index].reservation||l->sequence==UINT64_MAX||
+   (bootstrap403.boundLocal&&bootstrap403.boundLocal->objects[index].reservation)||
++  (index==R40_LOCAL_SLOTS-3&&r424_refusal_unsettled())||
+   (anonymous!=(index==R40_LOCAL_SLOTS-2)))return 0;
+  const R40FilePlan *plan=&l->plans[R39_RECOVERY];
+  unsigned count=0;
+@@ -193,10 +194,49 @@ static int r424_refusal_create(void){
+    return r423_control_poison(o);
+  return 1;
+ }
++/* Pure prerequisite, not an existence-based settlement receipt. The exact
++ * canonical charge/dimensions/checkpoint must still be retained. */
++static int r424_refusal_bound(const R40Local *l,const R403Bootstrap *b){
++ unsigned i=R40_LOCAL_SLOTS-3;
++ if(l!=&source_controls423||!b||b->sourceControls!=l||b->issuer!=&engine39||
++  !l->initialized||!l->journalReady||l->issuer!=&engine39||!r39_owner(&engine39)||
++  b->phase==R403_BOOT_QUARANTINED||l->namespaceEpoch!=b->epoch||
++  l->namespaceId!=b->namespaceId||l->namespaceGeneration!=b->generation)return 0;
++ const R40LocalObject *o=&l->objects[i];
++ const R39Obligation *hold=r39_find(&engine39,o->reservation);
++ const R422MetadataSlot *s=r422_dynamic_slot(&engine39,o->reservation);
++ uint64_t storage;
++ if(!hold||hold->state!=R39_HELD||hold->object!=o->generation||
++  hold->actorEpoch!=b->epoch||o->state!=R39_HELD||o->fd<0||
++  o->epoch!=b->epoch||o->category!=R39_RECOVERY||
++  o->sourceToken!=r403_sites[R39_RECOVERY].token||!r424_refusal_metadata(s)||
++  s->state!=R422_META_SETTLED||s->fd!=o->fd||s->anonymous||
++  s->dimensionEvidence!=R40_ALL||s->knownDimensions!=15||
++  !s->rounded||!s->metadata||!s->inodes||!s->entries||s->memory||
++  !r40_add(s->rounded,s->metadata,&storage)||storage!=s->chargedStorage||
++  s->rounded!=o->rounded||s->bytes!=o->maximum||
++  s->epoch!=b->epoch||s->namespaceId!=b->namespaceId||s->generation!=b->generation||
++  s->parentDev!=l->dev||s->parentIno!=l->ino||s->parentMount!=l->mount||
++  s->dev!=o->dev||s->ino!=o->ino||s->mount!=o->mount)return 0;
++ for(unsigned c=0;c<10;c++)
++  if(hold->bytes[R39_MEMORY][c]||
++    hold->bytes[R39_STORAGE][c]!=(c==R39_RECOVERY?storage:0))return 0;
++ char hash[65];r423_object_hash(o,hash);
++ return memchr(o->name,0,sizeof(o->name))&&!strcmp(o->name,R424_REFUSAL)&&
++  l->phases[i]==R402_SYNC_COMMITTED&&
++  s->accepted.phase==R402_SYNC_COMMITTED&&s->accepted.serial&&s->checkpoint&&
++  s->accepted.requested==R402_SYNC_COMMITTED&&s->accepted.index==i&&
++  s->accepted.reservation==o->reservation&&s->accepted.object==o->generation&&
++  s->accepted.epoch==b->epoch&&s->accepted.namespaceId==b->namespaceId&&
++  s->accepted.generation==b->generation&&
++  !strcmp(hash,s->accepted.objectHash)&&r40_hash(s->accepted.baseHash)&&
++  r40_hash(s->accepted.referenceHash)&&s->accepted.referenceSequence&&
++  s->checkpoint==s->accepted.sequence&&s->accepted.context==l&&s->object==o->generation;
++}
+ static int r424_refusal_same(void){
+  R40Local *l=&source_controls423;unsigned i=R40_LOCAL_SLOTS-3;
++ if(!r424_refusal_bound(l,&bootstrap403))return 0;
+  R40LocalObject *o=&l->objects[i];
+- R422MetadataSlot *s=r422_dynamic_slot(&engine39,o->reservation);
+  struct stat before,after;unsigned char bytes[256];
+  if(o->fd<0||fstat(o->fd,&before)||before.st_size!=(off_t)sizeof(state)||
+   before.st_uid!=geteuid()||(before.st_mode&0777)!=0600)return 0;
+@@ -206,20 +246,9 @@ static int r424_refusal_same(void){
+     memcmp(bytes,((const unsigned char *)&state)+at,n))return 0;
+   at+=n;
+  }
+- char hash[65];r423_object_hash(o,hash);
+  return !fstat(o->fd,&after)&&before.st_mtim.tv_sec==after.st_mtim.tv_sec&&
+   before.st_mtim.tv_nsec==after.st_mtim.tv_nsec&&
+   before.st_ctim.tv_sec==after.st_ctim.tv_sec&&before.st_ctim.tv_nsec==after.st_ctim.tv_nsec&&
+-  o->category==R39_RECOVERY&&!strcmp(o->name,R424_REFUSAL)&&
+-  r40_local_identity(l,o)&&l->phases[i]==R402_SYNC_COMMITTED&&s&&
+-  s->state==R422_META_SETTLED&&s->accepted.phase==R402_SYNC_COMMITTED&&
+-  s->accepted.requested==R402_SYNC_COMMITTED&&s->accepted.index==i&&
+-  s->accepted.reservation==o->reservation&&s->accepted.object==o->generation&&
+-  !strcmp(hash,s->accepted.objectHash)&&r40_hash(s->accepted.baseHash)&&
+-  r40_hash(s->accepted.referenceHash)&&
+-  s->accepted.referenceSequence&&s->checkpoint==s->accepted.sequence&&
+-  s->accepted.context==l&&s->object==o->generation&&
+-  s->epoch==bootstrap403.epoch&&s->namespaceId==bootstrap403.namespaceId&&
+-  s->generation==bootstrap403.generation;
++  r40_local_identity(l,o)&&r424_refusal_bound(l,&bootstrap403);
+ }
+ #endif
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.h b/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.h
+index 633b2bedc6b96cb17f25eefd24d0ce15f90e9e9a..9ecf216099975ded75772c3c2740f961c6066853 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.h
+@@ -11,6 +11,25 @@ static R422MetadataSlot *r422_dynamic_slot(R39Ledger *l,uint64_t id){
+   if(l->obligations[i].id==id)return &metadata_pool422.slots[R422_BOOTSTRAP_SLOTS+i];
+  return NULL;
+ }
++/* Native-owned classification used only to REFUSE release/reuse. No name
++ * supplied over IPC can turn this into creation, settlement or free capacity.
++ * There is no accepted persisted successor-barrier contract in the current
++ * source. Until one is approved, this object cannot enter ordinary cleanup. */
++static int r424_refusal_metadata(const R422MetadataSlot *s){
++ return s&&s->reservation&&s->category==R39_RECOVERY&&
++  s->sourceToken==r403_sites[R39_RECOVERY].token&&
++  memchr(s->leaf,0,sizeof(s->leaf))&&!strcmp(s->leaf,R424_REFUSAL);
++}
++static int r424_refusal_unsettled(void){
++ for(unsigned i=R422_BOOTSTRAP_SLOTS;i<R422_METADATA_SLOTS;i++){
++  const R422MetadataSlot *s=&metadata_pool422.slots[i];
++  if(!r424_refusal_metadata(s))continue;
++  const R39Obligation *o=r39_find(&engine39,s->reservation);
++  /* Lost/malformed/conflicting bookkeeping is not proof of retirement. */
++  if(!o||o->state!=R39_DESTROYED||s->state!=R422_META_RELEASED)return 1;
++ }
++ return 0;
++}
+ static int r422_dimensions_used(unsigned category,R40ProviderQuantity *out){
+  R422MetadataPool *p=&metadata_pool422;
+  if(category>=10||!out)return 0;
+@@ -155,6 +174,7 @@ static int r422_terminal_eligible(R39Ledger *l,const R39Obligation *held){
+  if(!held||l!=&engine39||!r39_owner(l)||p->guardian!=getpid()||held->state!=R39_HELD||
+   !r424_provider_released(&provider40))return R39_BAD_STATE;
+  R422MetadataSlot *s=r422_dynamic_slot(l,held->id);
++ if(r424_refusal_metadata(s))return R39_BAD_STATE;
+  unsigned storage=0;for(unsigned c=0;c<10;c++)storage|=held->bytes[R39_STORAGE][c]!=0;
+  if(!storage)return R39_OK;
+  if(!s||s->reservation!=held->id||s->epoch!=held->actorEpoch||
+@@ -234,6 +254,8 @@ static int r422_checkpoint_with(R40Local *l,R40LocalObject *o,unsigned phase,
+   s->namespaceId!=l->namespaceId||s->generation!=l->namespaceGeneration||
+   (s->state==R422_META_QUARANTINED&&phase!=R402_QUARANTINED)||
+   s->state==R422_META_RELEASED)return 0;
++ if(r424_refusal_metadata(s)&&phase>=R402_CLEANUP_INTENT&&
++   phase!=R402_QUARANTINED)return 0;
+  if(phase==R402_MATERIALIZED&&s->state!=R422_META_PHYSICAL)return 0;
+  if(phase==R402_SYNC_COMMITTED&&s->state!=R422_META_CONSUMED&&
+   s->state!=R422_META_SETTLED&&s->state!=R422_META_LOCAL_RETIRED)return 0;
+@@ -264,6 +286,7 @@ static int r422_retired(R40Local *l,R40LocalObject *o){
+   return 0;
+  size_t i=(address-first)/sizeof(*o);
+  R422MetadataSlot *s=r422_dynamic_slot(l->issuer,o->reservation);
++ if(r424_refusal_metadata(s))return 0;
+  if(!s||s->reservation!=o->reservation||
+   s->object!=o->generation||s->epoch!=o->epoch||o->fd!=-1||
+   l->phases[i]!=R402_LOCAL_RELEASED||s->state==R422_META_QUARANTINED)return 0;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/metadataWiringWave2.node.test.ts b/artifacts/rahal/lib/rawEvidence/persistence/metadataWiringWave2.node.test.ts
+index 719f0d221d20ba50241f63303a45eab1aa6393fd..58685179847a402d9da33a808d55fb7c641855af 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/metadataWiringWave2.node.test.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/metadataWiringWave2.node.test.ts
+@@ -135,6 +135,29 @@ test('authenticated release witness cannot be substituted by a state or verifier
+  assert.ok(metadata.includes('!r424_provider_released(&provider40)'));
+  assert.ok(!guardian.includes('terminal_authority424=')&&!guardian.includes('provider40.verify='));
+ });
++test('settlement refusal cannot enter ordinary cleanup, canonical destruction or slot reuse',()=>{
++ const terminal=metadata.slice(metadata.indexOf('static int r422_terminal_eligible'),
++  metadata.indexOf('static int r422_terminal_hook'));
++ order(terminal,'r422_dynamic_slot(l,held->id)','if(r424_refusal_metadata(s))return R39_BAD_STATE');
++ const checkpoints=metadata.slice(metadata.indexOf('static int r422_checkpoint_with'));
++ order(checkpoints,'r424_refusal_metadata(s)&&phase>=R402_CLEANUP_INTENT',
++  'if(!durable(l,o,phase)');
++ order(marker,'static int r423_control_reserve','r424_refusal_unsettled()',
++  'r422_plan(l,R39_RECOVERY');
++ const physical=marker.slice(marker.indexOf('static int r424_refusal_same'));
++ order(physical,'r424_refusal_bound(l,&bootstrap403)','fstat(o->fd','pread(o->fd',
++  'r40_local_identity(l,o)','r424_refusal_bound(l,&bootstrap403)');
++});
++test('ordinary journals retain RESERVED admission and reject invented terminal phases',()=>{
++ const provider=load('providerReservationA40.node.h');
++ assert.ok(base.includes('p->state==R40_PROVIDER_RESERVED'));
++ assert.ok(base.includes('!r403_metadata_valid(b)||!r403_provider_valid(b)'));
++ assert.ok(base.includes('phase==R402_PROVIDER_RELEASED||phase==R402_FINAL_RELEASED'));
++ const metadataAuthority=load('localMetadataA422.node.h');
++ assert.ok(metadataAuthority.includes('provider40.state==R40_PROVIDER_RESERVED'));
++ assert.ok(metadataAuthority.includes('!r422_metadata_verify(receipt'));
++ assert.ok(provider.includes('static R424ProviderRelease provider_release424'));
++});
+ test('RecoveryMetadata marker is admitted and journaled before its own physical effects',()=>{
+  order(marker,'static int r423_control_reserve','r422_plan(l,R39_RECOVERY',
+   'r39_reserve(&engine39','l->durable(l,o,R402_INTENT)');

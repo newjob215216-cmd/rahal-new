@@ -1,0 +1,481 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.test.ts b/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.test.ts
+index e5ff978..6585825 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.test.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.test.ts
+@@ -6,10 +6,11 @@ import {CATALOG_BOUNDS28} from './inspectionLimitsA33.node.ts';
+ import {CATALOG_PAYLOAD_SOURCES34,resourceProof34,READER_LIFETIMES34,
+   type CatalogPayloadSources34} from './resourceProofA34.node.ts';
+ import {requireA22MemoryAdmission} from './inspectionMemory.node.ts';
++import {PROCESS_PAYLOAD_SOURCES34} from './resourceCatalogProofA34.node.ts';
+ 
+ // Read source text only. No database, native module, worker, filesystem
+ // allocation witness or GC experiment. These tests establish source facts.
+-const sources=Object.fromEntries(Object.keys(CATALOG_PAYLOAD_SOURCES34).map(file=>
++const sources=Object.fromEntries(Object.keys({...CATALOG_PAYLOAD_SOURCES34,...PROCESS_PAYLOAD_SOURCES34}).map(file=>
+   [file,readFileSync(new URL('./'+file,import.meta.url),'utf8')])) as CatalogPayloadSources34;
+ const proof=()=>resourceProof34(sources).catalogReaderPayload!;
+ const mutate=(file:keyof CatalogPayloadSources34,text:string)=>({...sources,[file]:text});
+@@ -128,7 +129,7 @@ test('Catalog payload rejects changed TypeScript limits without modifying import
+   assert.notEqual(variant,sources['inspectionLimitsA33.node.ts']);
+   assert.throws(()=>resourceProof34(mutate('inspectionLimitsA33.node.ts',variant)),/LIMIT_CONFLICT:ROWMAX/);
+ });
+-for(const file of Object.keys(CATALOG_PAYLOAD_SOURCES34) as (keyof CatalogPayloadSources34)[]){
++for(const file of Object.keys(CATALOG_PAYLOAD_SOURCES34) as (keyof typeof CATALOG_PAYLOAD_SOURCES34)[]){
+   test('Catalog payload binds unchanged current input '+file,()=>{
+     assert.equal(digest(sources[file]),CATALOG_PAYLOAD_SOURCES34[file]);
+     assert.throws(()=>resourceProof34(mutate(file,sources[file]+'\n')),/STALE_SOURCE_HASH/);
+@@ -266,7 +267,7 @@ test('A24 Supervisor does not infer physical release from source scopes',()=>{
+   assert.ok(p.destinations.every(t=>t.physicalReleaseProved===false));
+ });
+ test('A24 Supervisor additive section preserves every accepted Catalog Reader model field',()=>{
+-  const {supervisorBuffers,...accepted}=proof();
++  const {supervisorBuffers,processWorker,...accepted}=proof();
+   assert.ok(supervisorBuffers);
+   assert.equal(digest(JSON.stringify(accepted)),
+     '11cd9d9e8d709cecbf8cf57c7c9f43c46b8087c1e518940a17d758d970f6535e');
+@@ -279,3 +280,182 @@ test('A24 Supervisor accounting cannot grant A22/R39 or close a gate',()=>{
+   assert.equal(p.U3,'NOT_ACTIVATED');assert.equal(p.U4,'NOT_ACTIVATED');
+   assert.throws(()=>requireA22MemoryAdmission(Number.MAX_SAFE_INTEGER),/MAXIMUM_LIVE_UNPROVED/);
+ });
++
++// A24 process/worker source-only checks. No process/protocol module execution.
++const processProof=()=>proof().processWorker!;
++const processFile='inspectionProcessA24.node.ts' as const;
++const processSource=sources[processFile];
++const processTerm=(symbol:string)=>processProof().terms.find(t=>t.sourceSymbol===symbol)!;
++test('A24 Process boundedText expression and default are parsed without an actor',()=>{
++  const t=processProof().textScratch;
++  assert.equal(t.expression,'maximum+1');assert.equal(t.defaultExpression,'1048576');
++  assert.equal(t.defaultMaximum,Number(t.defaultExpression));
++  assert.equal(t.sourceHash,digest(processSource));assert.equal(t.scope,'PER_PROCESS_CALL_KNOWN');
++});
++test('A24 Process every maintained boundedText call site has its source maximum',()=>{
++  const t=processProof().textScratch;
++  assert.deepEqual(t.callSites.map(c=>[c.function,c.maximumExpression]),[
++    ['group','16384'],['proc','2097152'],['proc','1048576'],['proc','65536'],['proc','65536'],['proc','4096'],
++    ['install','4096'],['install','1048576'],['install','65536'],
++  ]);
++  assert.equal(t.callSites.filter(c=>c.usesDefault).length,1);
++  for(const c of t.callSites)assert.equal(c.requestedPayload,c.maximum+1);
++});
++test('A24 Process active text scratch and function call counts are distinct from retained storage',()=>{
++  const t=processProof().textScratch;
++  assert.equal(t.maximumActiveCalls,1);
++  assert.equal(t.maximumActivePayload,Math.max(...t.callSites.map(c=>c.requestedPayload)));
++  assert.equal(t.callCounts.group,t.groupNames.length);
++  assert.equal(t.callCounts.proc,5);assert.equal(t.callCounts.install,3+t.callCounts.group);
++  assert.equal(t.physicalRetentionMaximum,null);assert.equal(t.V8StringsMaximum,null);
++});
++test('A24 Process worker bootstrap and supervisor post-readiness allocations have separate scopes',()=>{
++  const t=processProof().textScratch,c=t.callCounts;
++  assert.equal(c.workerInstall,12);assert.equal(c.supervisorInstall,12);
++  assert.equal(c.postReadinessProcInvocations,2);assert.equal(c.postReadinessGroupInvocations,3);
++  assert.equal(c.postReadinessTextCalls,2*c.proc+3*c.group);
++  assert.equal(c.postReadinessTextCalls,37);assert.equal(c.supervisorReviewedPath,49);
++  assert.equal(t.roles.worker.maximumActivePayload,1048577);
++  assert.equal(t.roles.supervisor.maximumActivePayload,2097153);
++  assert.match(t.roles.postReadinessAllocationRole,/INTERNAL_SUPERVISOR even for proc\(child.pid\)/);
++});
++test('A24 Process pagemap and conditional kpagecgroup entries have separate eight-byte stores',()=>{
++  const a=processTerm('proc pagemap entry'),b=processTerm('proc kpagecgroup entry');
++  assert.equal(a.payloadBytes,8);assert.equal(b.payloadBytes,8);
++  assert.equal(a.role,'INTERNAL_SUPERVISOR');assert.match(b.scope,/CONDITIONAL/);
++  assert.equal(processProof().roleSubtotals.internalSupervisor.postReadinessProcPagePairBytes,
++    Number(a.payloadBytes)+Number(b.payloadBytes));
++});
++test('A24 Process SHM header is retained-A24-only and removed in the integrated A29 route',()=>{
++  const t=processTerm('retained A24 SHM header');
++  assert.equal(t.payloadBytes,96);assert.equal(t.role,'RETAINED_A24_WORKER');
++  assert.equal(processProof().capture.integratedA28A29.ordinarySHMHeaderRemovedInA29,true);
++});
++test('A24 Process readiness prefix is four bytes, not the evidence allocation',()=>{
++  assert.equal(processTerm('readiness prefix').payloadBytes,4);
++  assert.equal(processTerm('Worker evidence').payloadBytes,null);
++});
++test('A24 Process internal supervisor stderr and readyBytes are source-derived',()=>{
++  assert.equal(processTerm('stderr destination').payloadBytes,16384);
++  assert.equal(processTerm('readyBytes destination').payloadBytes,65540);
++  assert.equal(processProof().roleSubtotals.internalSupervisor.fixedDestinationsAndPrivateHeaderBytes,82116);
++});
++test('A24 Process protocol headers share a dimension but belong to distinct role allocations',()=>{
++  const p=processProof(),sender=processTerm('a24Header h'),receiver=processTerm('A24FrameReceiver.#header');
++  assert.equal(sender.payloadBytes,proof().transport.headerPayloadBytes);
++  assert.equal(receiver.payloadBytes,sender.payloadBytes);assert.equal(sender.payloadBytes,192);
++  assert.notEqual(sender.role,receiver.role);
++  assert.equal(p.deduplication.senderAndPrivateReceiverHeadersAreDistinct,true);
++  assert.equal(processTerm('digest hex conversion').payloadBytes,32);
++  assert.equal(processTerm('identity.nonce hex conversion').payloadBytes,32);
++});
++test('A24 Process envelope minimum equals its source whole-BLOB limit without encoding a fixture',()=>{
++  const e=processProof().envelope;
++  assert.equal(e.maximumPayload,e.limits[0]);assert.equal(e.maximumPayload,262144);
++  assert.equal(e.metadataFieldCount,2);
++  assert.ok(e.metadataContributionLowerBound>e.maximumPayload);
++  assert.equal(e.sourceHash,digest(sources['inspectionEnvelopeA24.node.ts']!));
++});
++test('A24 Process preflight and capture preserve before-call versus post-allocation validation',()=>{
++  const c=processProof().capture.retainedA24,o=c.ordering;
++  assert.ok(o.preflight<o.lengthCheck&&o.lengthCheck<o.captureCall&&o.captureCall<o.captureCheck);
++  assert.equal(c.validatedPayloadMaximum,processProof().envelope.maximumPayload);
++  assert.equal(c.preflightResultAllocationMaximum,null);assert.equal(c.preflightReadMinimumBytes,8);
++  assert.ok(processSource.includes(c.preflightExpression));assert.ok(processSource.includes(c.captureExpression));
++  assert.equal(c.nativeAndBindingBackingMaximum,null);assert.equal(c.capturedLengthCheckAfterAllocation,true);
++});
++test('A24 Process evidence Buffer allocation precedes its acceptance guard',()=>{
++  const e=processProof().evidence;
++  assert.ok(e.allocationOffset<e.guardOffset);assert.equal(e.acceptedWireLengthMaximum,65536);
++  assert.equal(e.requestedAllocationMaximum,null);assert.equal(e.serializedJSONMaximum,null);
++  assert.equal(e.classification,'POST_ALLOCATION_VALIDATION_NOT_ALLOCATION_ADMISSION');
++});
++test('A24 Process rejects stale Process source text',()=>{
++  assert.throws(()=>resourceProof34(mutate(processFile,processSource+'\n')),/STALE_SOURCE_HASH/);
++});
++for(const [before,after]of [
++  ['maximum=1048576','maximum=1048577'],['`${base}/smaps`,2097152','`${base}/smaps`,2097153'],
++  ['entry=Buffer.alloc(8)','entry=Buffer.alloc(9)'],['header=Buffer.alloc(96)','header=Buffer.alloc(97)'],
++  ['prefix=Buffer.alloc(4)','prefix=Buffer.alloc(5)'],['stderr=Buffer.alloc(16384)','stderr=Buffer.alloc(16385)'],
++  ['readyBytes=Buffer.alloc(65540)','readyBytes=Buffer.alloc(65541)'],['evidence.length<=65536','evidence.length<=65537'],
++]){
++  test('A24 Process changed source dimension refuses: '+before,()=>{
++    const changed=processSource.replace(before,after);assert.notEqual(changed,processSource);
++    assert.throws(()=>resourceProof34(mutate(processFile,changed)),/STALE_SOURCE_HASH/);
++  });
++}
++test('A24 Process separates external launcher and all cross-process quantities',()=>{
++  const p=processProof();
++  assert.equal(p.roleSubtotals.externalLauncher.identityReference,'catalogReaderPayload.supervisorBuffers');
++  assert.equal(p.roleSubtotals.externalLauncher.countedAgain,false);
++  assert.equal(p.roleSubtotals.crossProcess.simultaneousMaximum,null);
++  assert.equal(p.roleSubtotals.crossProcess.globalActorCount,null);
++  assert.equal(p.roleSubtotals.worker.totalInvocationMaximum,null);
++  assert.equal(p.roleSubtotals.internalSupervisor.totalInvocationMaximum,null);
++});
++test('A24 Process references the existing Reader arena and distinct transport receiver without duplication',()=>{
++  const d=processProof().deduplication,c=processProof().capture.integratedA28A29;
++  assert.equal(c.countedAgain,false);assert.equal(c.alternativeToRetainedA24,true);
++  assert.equal(c.identityReference,d.readerArena.identityReference);
++  assert.equal(d.transportReceiver.countedAgain,false);
++  assert.equal(d.transportReceiver.notSameAsWorkerLocalReceiver,true);
++  assert.equal(d.transportReceiver.identityReference,'catalogReaderPayload.transport.receiverPayloadMaximum');
++});
++test('A24 Process role subtotals do not mix bootstrap and later frame phases',()=>{
++  const p=processProof(),w=p.roleSubtotals.worker,s=p.roleSubtotals.internalSupervisor;
++  assert.equal(w.notSummedWithBootstrap,true);assert.equal(w.selectedHeaderPhasePayloadBytes,260);
++  assert.equal(s.fixedPlusPostReadinessActiveScratchBytes,
++    s.fixedDestinationsAndPrivateHeaderBytes+p.textScratch.maximumActivePayload);
++  assert.equal(s.fixedPlusValidationMagicBytes,s.fixedDestinationsAndPrivateHeaderBytes+s.receiverValidationMagicBytes);
++  assert.equal(s.receiverValidationMagicBytes,8);
++  const magic=processTerm('receiver validation magic');
++  assert.equal(magic.payloadBytes,s.receiverValidationMagicBytes);
++  assert.equal(magic.sourceHash,digest(sources['boundedObservation.node.ts']));
++  assert.equal(p.transport.workerWaitBeforeFrame,true);assert.equal(p.transport.readinessAckAfterAttribution,true);
++  assert.equal(p.transport.newFullPayloadCopies,0);assert.equal(p.transport.writeChunkMaximum,65536);
++});
++test('A24 Process inventories all direct Buffer sites and byte-array message conversions',()=>{
++  const p=processProof();
++  assert.equal(p.allocationInventory.processSites,11);assert.equal(p.allocationInventory.protocolSites,4);
++  assert.equal(p.allocationInventory.allReviewedDirectSitesAccounted,true);
++  assert.equal(p.byteArrayConversions.length,3);
++  assert.ok(p.byteArrayConversions.every(t=>t.payloadBytes===1&&t.physicalReleaseProved===false));
++});
++test('A24 Process conditional probes and module-initialization costs are not ordinary budgets',()=>{
++  const p=processProof();
++  assert.equal(p.conditionalProbes.executed,false);assert.equal(p.conditionalProbes.totalPayloadMaximum,null);
++  assert.ok(p.conditionalProbes.sites.length>0);
++  assert.ok(p.conditionalProbes.sites.some(s=>s.maximumPayload===p.envelope.maximumPayload));
++  assert.equal(p.moduleInitialization.envelopeFixtureDerivationMaximum,null);
++});
++test('A24 Process V8, SQLite, IPC, concurrent actors and release remain unknown',()=>{
++  const p=processProof();
++  assert.ok(Object.values(p.unknown).every(v=>v===null));
++  assert.equal(p.physicalRelease,'NOT_PROVED');
++  assert.ok(p.terms.every(t=>t.allocatorOverheadBytes===null&&t.retainedPreviousInstancesMaximum===null&&
++    t.physicalReleaseProved===false));
++});
++for(const file of Object.keys(PROCESS_PAYLOAD_SOURCES34) as (keyof typeof PROCESS_PAYLOAD_SOURCES34)[]){
++  test('A24 Process new source binding refuses drift: '+file,()=>{
++    assert.equal(digest(sources[file]!),PROCESS_PAYLOAD_SOURCES34[file]);
++    assert.throws(()=>resourceProof34(mutate(file,sources[file]+'\n')),/STALE_SOURCE_HASH/);
++  });
++}
++test('A24 Process legacy source callers stay unbound, partial new bindings refuse',()=>{
++  const legacy=Object.fromEntries(Object.entries(sources).filter(([file])=>!(file in PROCESS_PAYLOAD_SOURCES34))) as CatalogPayloadSources34;
++  assert.equal(resourceProof34(legacy).catalogReaderPayload!.processWorker,null);
++  assert.throws(()=>resourceProof34({...legacy,'inspectionEnvelopeA24.node.ts':sources['inspectionEnvelopeA24.node.ts']}),/SOURCE_INPUT/);
++});
++test('A24 Process preserves the entire accepted Reader and Supervisor model',()=>{
++  const {processWorker,...accepted}=proof();assert.ok(processWorker);
++  assert.equal(digest(JSON.stringify(accepted)),
++    'f8edf80ca29b6eaed3ff8495396675a6e2e671be52a9617d0bc0034a8485dffb');
++});
++test('A24 Process cannot admit A22, reserve R39 or close U2',()=>{
++  const p=processProof(),whole=resourceProof34(sources);
++  assert.equal(p.accountingComplete,false);assert.equal(p.maximumEngineBytes,null);
++  assert.equal(p.capacityStatus,'NOT_RESERVED');assert.equal(p.nativeMaterialization,'REFUSED');
++  assert.equal(p.applicationAdmission,'CLOSED');assert.equal(whole.memory.maximumBytes,null);
++  assert.equal(whole.U2,'OPEN');assert.equal(whole.U3,'NOT_ACTIVATED');assert.equal(whole.U4,'NOT_ACTIVATED');
++  assert.throws(()=>requireA22MemoryAdmission(Number.MAX_SAFE_INTEGER),/MAXIMUM_LIVE_UNPROVED/);
++});
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts
+index 0189760..eb9f951 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts
+@@ -18,7 +18,13 @@ export const CATALOG_PAYLOAD_SOURCES34=Object.freeze({
+   'inspectionSupervisorA24.node.ts':'3b7e3f8a5b6c10fd08fafc20bffd02c591771cfa8fc37c7be1ceb25cf52b97d2',
+   'boundedComparator.node.ts':'0fb12a506e6c5f060180a9bd6e3f6150188c3abee7e5e3ae7077570fa079a554',
+ } as const);
+-export type CatalogPayloadSources34=Readonly<Record<keyof typeof CATALOG_PAYLOAD_SOURCES34,string>>;
++// Separate additive bindings keep the accepted Reader/Supervisor bindings intact.
++export const PROCESS_PAYLOAD_SOURCES34=Object.freeze({
++  'inspectionEnvelopeA24.node.ts':'11d02134265f764b91981add0c881c85994dc4fa66b398bbcb2b2a27f10b16ec',
++  'inspectionProbesA24.node.ts':'ffa930ba1fdfa9ce127ff347fd076f27611ca4a71e62a077f753f4b1cee93765',
++} as const);
++export type CatalogPayloadSources34=Readonly<Record<keyof typeof CATALOG_PAYLOAD_SOURCES34,string>&
++  Partial<Record<keyof typeof PROCESS_PAYLOAD_SOURCES34,string>>>;
+ const insist=(ok:unknown,why:string):void=>{if(!ok)throw new Error('A34_CATALOG_'+why);};
+ function capture(text:string,pattern:string){
+   const hits=[...text.matchAll(new RegExp(pattern,'gm'))];
+@@ -58,7 +64,7 @@ export function catalogReaderPayloadProof34(sources:CatalogPayloadSources34){
+     return {symbol,key,nativeExpression,tsExpression,nativeBytes,tsBytes};
+   });
+   const bindings=Object.entries(CATALOG_PAYLOAD_SOURCES34).map(([file,expected])=>{
+-    const text=sources[file as keyof CatalogPayloadSources34];insist(typeof text==='string','SOURCE_INPUT:'+file);
++    const text=sources[file as keyof typeof CATALOG_PAYLOAD_SOURCES34];insist(typeof text==='string','SOURCE_INPUT:'+file);
+     const actual=createHash('sha256').update(text,'utf8').digest('hex');
+     insist(actual===expected,'STALE_SOURCE_HASH:'+file+':expected='+expected+':actual='+actual);
+     return {file,sha256:actual};
+@@ -96,7 +102,7 @@ export function catalogReaderPayloadProof34(sources:CatalogPayloadSources34){
+   const offsetElements=integer(capture(observation,'new Uint32Array\\((\\d+)\\)'));
+   const offsetPayload=offsetElements*Uint32Array.BYTES_PER_ELEMENT;
+   const transportHeader=integer(capture(sources['inspectionProtocolA24.node.ts'],'A24_HEADER_BYTES=(\\d+)'));
+-  const term=(file:keyof CatalogPayloadSources34,symbol:string,limitExpression:string,payloadBytes:number,
++  const term=(file:keyof typeof CATALOG_PAYLOAD_SOURCES34,symbol:string,limitExpression:string,payloadBytes:number,
+     maximumInstances:number,scope:string,start:string,end:string,overlap:string,releaseEvidence:string)=>({
+     sourceSymbol:symbol,sourceFile:file,sourceHash:CATALOG_PAYLOAD_SOURCES34[file],
+     limitExpression,payloadBytes,maximumInstances,scope,lifetimeStart:start,lifetimeEnd:end,overlap,releaseEvidence,
+@@ -152,6 +158,7 @@ export function catalogReaderPayloadProof34(sources:CatalogPayloadSources34){
+     nativePolicy:{sourceHash:CATALOG_PAYLOAD_SOURCES34['sourcePolicyA40.node.h'],
+       role:'Existing Worker/CatalogArena/RowDecoding/ExternalBuffers terms remain authoritative; this submodel grants no R39 evidence'},
+     supervisorBuffers:supervisorBuffers34(sources),
++    processWorker:processWorker34(sources),
+     accountingComplete:false,maximumEngineBytes:null,applicationAdmission:'CLOSED',
+     nativeMaterialization:'REFUSED',capacityStatus:'NOT_RESERVED',
+   } as const);
+@@ -244,3 +251,217 @@ function supervisorBuffers34(sources:CatalogPayloadSources34){
+     applicationAdmission:'CLOSED',nativeMaterialization:'REFUSED',capacityStatus:'NOT_RESERVED',
+   } as const;
+ }
++
++/** Role-separated source facts, never imports the process/protocol/envelope.
++ * Legacy twelve-input callers get an explicitly unbound null section. */
++function processWorker34(sources:CatalogPayloadSources34){
++  const extraKeys=Object.keys(PROCESS_PAYLOAD_SOURCES34) as (keyof typeof PROCESS_PAYLOAD_SOURCES34)[];
++  if(extraKeys.every(k=>!(k in sources)))return null;
++  for(const file of extraKeys){
++    const text=sources[file];
++    if(typeof text!=='string')throw Error('A34_CATALOG_SOURCE_INPUT:'+file);
++    insist(createHash('sha256').update(text).digest('hex')===PROCESS_PAYLOAD_SOURCES34[file],'STALE_SOURCE_HASH:'+file);
++  }
++  const processFile='inspectionProcessA24.node.ts',protocolFile='inspectionProtocolA24.node.ts',
++    envelopeFile='inspectionEnvelopeA24.node.ts',probeFile='inspectionProbesA24.node.ts',
++    p=sources[processFile],q=sources[protocolFile],e=sources[envelopeFile]!,probes=sources[probeFile]!;
++  const pins={...CATALOG_PAYLOAD_SOURCES34,...PROCESS_PAYLOAD_SOURCES34};
++  const section=(start:string,end:string)=>{
++    const a=p.indexOf(start),b=p.indexOf(end,a+start.length);
++    insist(a>=0&&b>a,'PROCESS_FUNCTION:'+start);return p.slice(a,b);
++  };
++  const textBody=section('function boundedText(','function group('),
++    groupBody=section('function group(','function proc('),procBody=section('function proc(','function install('),
++    installBody=section('function install(','const scalar='),worker=section('async function worker(){','async function supervisor(){'),
++    supervisor=section('async function supervisor(){','const role='),
++    defaultExpression=capture(textBody,'maximum=([0-9]+)'),
++    defaultMaximum=integer(defaultExpression),
++    scratchExpression=capture(textBody,'Buffer\\.allocUnsafeSlow\\(([^)]+)\\)');
++  const names=capture(groupBody,'const names=\\[([^\\]]+)\\]').match(/'[^']+'/g)??[];
++  const callSites=[['group',groupBody],['proc',procBody],['install',installBody]].flatMap(([fn,body])=>
++    [...body.matchAll(/\bboundedText\(([^)\n]+)\)/g)].map(m=>{
++      const args=m[1].split(','),expression=args[1]??defaultExpression,maximum=integer(expression);
++      return {function:fn,pathExpression:args[0],maximumExpression:expression,usesDefault:args.length===1,
++        maximum,requestedPayload:integer(scratchExpression.replace(/\bmaximum\b/g,String(maximum)))};
++    }));
++  insist(callSites.length===[...p.matchAll(/\bboundedText\(/g)].length-1,'PROCESS_TEXT_CALL_INVENTORY');
++  const calls=(fn:string)=>callSites.filter(t=>t.function===fn),
++    groupCalls=calls('group').length*names.length,
++    procCalls=calls('proc').length,
++    installCalls=calls('install').length+[...installBody.matchAll(/\bgroup\(/g)].length*groupCalls;
++  const attribution=supervisor.slice(supervisor.indexOf('attribution={'),supervisor.indexOf("if(fault==='lost-supervisor')")),
++    postProcCalls=[...attribution.matchAll(/\bproc\(/g)].length,
++    postGroupCalls=[...attribution.matchAll(/\bgroup\(/g)].length,
++    postCalls=postProcCalls*procCalls+postGroupCalls*groupCalls;
++  insist([...worker.matchAll(/install\(n,'worker'\)/g)].length===1&&
++    [...supervisor.matchAll(/install\(n,'supervisor'\)/g)].length===1,'PROCESS_INSTALL_SCOPES');
++  const maxScratch=(fn?:string)=>Math.max(...callSites.filter(t=>!fn||t.function===fn).map(t=>t.requestedPayload));
++  const expression=(text:string,pattern:string)=>capture(text,pattern);
++  const value=(text:string,pattern:string)=>integer(expression(text,pattern));
++  const pageExpression=expression(procBody,'entry=Buffer\\.alloc\\(([^)]+)\\)'),
++    kpageExpression=expression(procBody,'b=Buffer\\.alloc\\(([^)]+)\\)'),
++    shmExpression=expression(worker,'header=Buffer\\.alloc\\(([^)]+)\\)'),
++    prefixExpression=expression(worker,'prefix=Buffer\\.alloc\\(([^)]+)\\)'),
++    stderrExpression=expression(supervisor,'stderr=Buffer\\.alloc\\(([^)]+)\\)'),
++    readyExpression=expression(supervisor,'readyBytes=Buffer\\.alloc\\(([^)]+)\\)'),
++    headerExpression=capture(q,'A24_HEADER_BYTES=([0-9]+)'),
++    headerBytes=integer(headerExpression),
++    hexMatches=[...q.matchAll(/\^\[a-f0-9\]\{([0-9]+)\}\$/g)];
++  insist(hexMatches.length===2&&hexMatches[0][1]===hexMatches[1][1],'PROCESS_HEX_IDENTITIES');
++  const hexBytes=integer(hexMatches[0][1])/2;
++  insist(Number.isInteger(hexBytes),'PROCESS_HEX_BYTES');
++  const limits=capture(e,'A24_SQL_LIMITS=Object\\.freeze\\(\\[([^\\]]+)\\]\\)').split(',').map(integer);
++  insist(e.includes('const captureBlobLimit=BigInt(A24_SQL_LIMITS[0]);')&&
++    e.includes('independentFieldCeiling<captureBlobLimit?independentFieldCeiling:captureBlobLimit'),'PROCESS_ENVELOPE_MIN');
++  // The valid baseline has a single seven-cell metadata row at projection 83.
++  // Its two variable metadata fields alone exceed the whole-BLOB limit.
++  insist(sources['boundedComparator.node.ts'].includes(
++    '[[1,2,V2_METADATA.schema_identity,incarnation,1,1,policy]]'),'PROCESS_METADATA_ROW');
++  const metadataClause=capture(e,'else if\\(p===83&&\\(([^)]+)\\)\\)variableMetadata\\+\\+;'),
++    metadataFields=[...metadataClause.matchAll(/c===([0-9]+)/g)].length,
++    metadataLowerBound=metadataFields*limits[0];
++  insist(metadataFields>0&&metadataLowerBound>limits[0],'PROCESS_ENVELOPE_DOMINANCE');
++  const captureMaximum=limits[0],evidenceGuard=value(worker,'evidence\\.length<=([0-9]+)'),
++    evidenceAllocation=worker.indexOf('const evidence=Buffer.from(json('),
++    evidenceCheck=worker.indexOf("insist(evidence.length<="),
++    preflight=worker.indexOf('SELECT a22_preflight()'),
++    lengthCheck=worker.indexOf("insist(length<=A24_U2_ENVELOPE.maximumPayload,"),
++    captureCall=worker.indexOf('SELECT a22_capture()'),
++    captureCheck=worker.indexOf('insist(BigInt(captured.byteLength)===length');
++  insist(preflight>=0&&lengthCheck>preflight&&captureCall>lengthCheck&&captureCheck>captureCall&&
++    evidenceAllocation>captureCheck&&evidenceCheck>evidenceAllocation,'PROCESS_CAPTURE_ORDER');
++  insist(worker.includes('n.blocking(13);writeSync(13,prefix);writeSync(13,evidence);n.waitByte(0);')&&
++    supervisor.indexOf('attribution={')<supervisor.indexOf('input.end(Buffer.from([1]));')&&
++    q.includes('const h=Buffer.alloc(A24_HEADER_BYTES)')&&q.includes('#header=Buffer.alloc(A24_HEADER_BYTES)'),
++    'PROCESS_HANDSHAKE_HEADERS');
++  insist(sources['workerTransformA28.node.mjs'].includes('captured=acquirePrivateRowWire28(db);')&&
++    sources['workerTransformA29.node.mjs'].includes("source=source.slice(0,start)+"),'PROCESS_CAPTURE_ALTERNATIVES');
++  const term=(file:keyof typeof pins,symbol:string,expr:string,bytes:number|null,role:string,scope:string,
++    lifetime:string,overlap:string)=>({sourceFile:file,sourceHash:pins[file],sourceSymbol:symbol,
++    expression:expr,payloadBytes:bytes,role,scope,maximumInstancesInScope:1,lifetime,overlap,
++    retainedPreviousInstancesMaximum:null,allocatorOverheadBytes:null,physicalReleaseProved:false});
++  const terms=[
++    term(processFile,'proc pagemap entry','Buffer.alloc('+pageExpression+')',integer(pageExpression),
++      'INTERNAL_SUPERVISOR','PER_PROCESS_CALL_KNOWN','one proc call, before returned status text','can coexist with nested kpage buffer'),
++    term(processFile,'proc kpagecgroup entry','Buffer.alloc('+kpageExpression+')',integer(kpageExpression),
++      'INTERNAL_SUPERVISOR','CONDITIONAL_PER_PROCESS_CALL','conditional PFN branch','outer pagemap entry source scope'),
++    term(processFile,'retained A24 SHM header','Buffer.alloc('+shmExpression+')',integer(shmExpression),
++      'RETAINED_A24_WORKER','PER_WORKER_INVOCATION_KNOWN','SHM reconstruction block; later backing retention unknown','capture already exists; not the later frame phase'),
++    term(processFile,'readiness prefix','Buffer.alloc('+prefixExpression+')',integer(prefixExpression),
++      'WORKER','PER_WORKER_INVOCATION_KNOWN','before ready write through frame function scope','frame header may coexist conservatively'),
++    term(processFile,'stderr destination','Buffer.alloc('+stderrExpression+')',integer(stderrExpression),
++      'INTERNAL_SUPERVISOR','PER_SUPERVISOR_PROCESS_KNOWN','after bootstrap until child close/validation','readyBytes and receiver private header'),
++    term(processFile,'readyBytes destination','Buffer.alloc('+readyExpression+')',integer(readyExpression),
++      'INTERNAL_SUPERVISOR','PER_SUPERVISOR_PROCESS_KNOWN','readiness accumulation then JSON parse','stderr and receiver private header'),
++    term(protocolFile,'a24Header h','Buffer.alloc(A24_HEADER_BYTES)',headerBytes,
++      'WORKER','PER_WORKER_INVOCATION_KNOWN','after readiness ack through output','prefix and hex conversions, not an extra Reader arena'),
++    term(protocolFile,'A24FrameReceiver.#header','Buffer.alloc(A24_HEADER_BYTES)',headerBytes,
++      'INTERNAL_SUPERVISOR','PER_SUPERVISOR_PROCESS_KNOWN','receiver construction through eof','stderr/readyBytes; definition links existing transport.headerPayloadBytes'),
++    ...['digest','identity.nonce'].map(symbol=>term(protocolFile,symbol+" hex conversion",
++      "Buffer.from("+symbol+",'hex')",hexBytes,'WORKER','PER_PROTOCOL_HEADER_CALL_KNOWN',
++      'after validated hex length, before h.set returns','h plus other conversion may remain resident')),
++    term(processFile,'Worker evidence','Buffer.from(json({...}))',null,'WORKER','PER_WORKER_INVOCATION_UNKNOWN',
++      'serialization/allocation before guard; ready write follows','capture, returned bootstrap strings and unknown JSON/native probe objects'),
++  ];
++  const byteArrays=[...p.matchAll(/Buffer\.from\(\[([0-9,]+)\]\)/g)].map(m=>({
++    sourceFile:processFile,sourceHash:pins[processFile],expression:m[0],payloadBytes:m[1].split(',').map(integer).length,
++    role:m.index!<p.indexOf('async function supervisor(){')?'WORKER_CONDITIONAL_TRAILING':'INTERNAL_SUPERVISOR',
++    sourceOffset:m.index,scope:'PER_REVIEWED_CALL_SITE',maximumInstancesInScope:1,
++    lifetime:'one readiness write or conditional trailing byte; backing retention unknown',
++    overlap:'temporary byte-array conversion while streams may retain writes; not part of fixed-destination subtotal',
++    retainedPreviousInstancesMaximum:null,
++    allocatorOverheadBytes:null,physicalReleaseProved:false}));
++  const processSites=[...p.matchAll(/\bBuffer\.(?:alloc|allocUnsafeSlow|from)\(/g)].length,
++    protocolSites=[...q.matchAll(/\bBuffer\.(?:alloc|allocUnsafeSlow|from)\(/g)].length;
++  insist(processSites===terms.filter(t=>t.sourceFile===processFile).length+byteArrays.length+1&&
++    protocolSites===terms.filter(t=>t.sourceFile===protocolFile).length,'PROCESS_ALLOCATION_INVENTORY');
++  const boundObservation=sources['boundedObservation.node.ts'],
++    magicExpression=capture(boundObservation,"Buffer\\.from\\('([^']*\\\\0)'\\)"),
++    magicBytes=Buffer.byteLength(magicExpression.replace(/\\0/g,'\0'),'utf8');
++  terms.push(term('boundedObservation.node.ts','receiver validation magic',"Buffer.from('"+magicExpression+"')",
++    magicBytes,'INTERNAL_SUPERVISOR','PER_RECEIVER_VALIDATION_CALL_KNOWN',
++    'receiver eof/#scan validation; temporary conversion retained by runtime for unknown duration',
++    'receiver private header, destination buffers and private payload may coexist; payload itself is only linked'));
++  const fixedInternal=integer(stderrExpression)+integer(readyExpression)+headerBytes,
++    prefixBytes=integer(prefixExpression);
++  return {
++    bindings:Object.entries(pins).map(([file,sha256])=>({file,sha256})),
++    classification:['PER_WORKER_INVOCATION_KNOWN','PER_PROCESS_CALL_KNOWN','PER_SUPERVISOR_PROCESS_KNOWN',
++      'CROSS_PROCESS_MAXIMUM_UNKNOWN','ALLOCATOR_OVERHEAD_UNKNOWN','RUNTIME_RETENTION_UNKNOWN'],
++    allocationInventory:{processSites,protocolSites,allReviewedDirectSitesAccounted:true},
++    textScratch:{sourceFile:processFile,sourceHash:pins[processFile],scope:'PER_PROCESS_CALL_KNOWN',
++      expression:scratchExpression,defaultExpression,defaultMaximum,callSites,groupNames:names,
++      maximumActivePayload:maxScratch(),maximumActiveCalls:1,allocationBeforeReadGuard:true,
++      return:'Buffer.subarray converted to text; string size/representation and earlier backing retention remain unknown',
++      callCounts:{group:groupCalls,proc:procCalls,install:installCalls,workerInstall:installCalls,
++        supervisorInstall:installCalls,postReadinessProcInvocations:postProcCalls,
++        postReadinessGroupInvocations:postGroupCalls,postReadinessTextCalls:postCalls,
++        supervisorReviewedPath:installCalls+postCalls},
++      roles:{worker:{maximumActivePayload:maxScratch('install'),calls:installCalls},
++        supervisor:{maximumActivePayload:maxScratch(),calls:installCalls+postCalls},
++        postReadinessAllocationRole:'INTERNAL_SUPERVISOR even for proc(child.pid)'},
++      physicalRetentionMaximum:null,V8StringsMaximum:null},
++    terms,byteArrayConversions:byteArrays,
++    envelope:{sourceFile:envelopeFile,sourceHash:pins[envelopeFile],limits,
++      maximumPayload:captureMaximum,expression:'min(independentFieldCeiling, BigInt(A24_SQL_LIMITS[0]))',
++      metadataFieldCount:metadataFields,metadataContributionLowerBound:metadataLowerBound,
++      derivation:'On successful envelope construction, the single metadata row supplies two variable fields; their contribution exceeds captureBlobLimit, so min equals the whole-result limit. No fixture encoder is executed.'},
++    capture:{retainedA24:{sourceFile:processFile,sourceHash:pins[processFile],role:'RETAINED_A24_WORKER',
++        scope:'PER_WORKER_INVOCATION_UNKNOWN',maximumInstancesInScope:1,
++        preflightExpression:"scalar(db,'SELECT a22_preflight() AS n')!.n as Uint8Array",
++        captureExpression:"scalar(db,'SELECT a22_capture() AS n')!.n as Uint8Array",
++        preflightResultAllocationMaximum:null,preflightReadMinimumBytes:8,
++        lengthGuardBeforeCapture:true,capturedLengthCheckAfterAllocation:true,
++        validatedPayloadMaximum:captureMaximum,nativeAndBindingBackingMaximum:null,
++        ordering:{preflight,lengthCheck,captureCall,captureCheck},
++        lifetime:'preflight and captured scalar values during DB transaction; capture retained for evidence/output after close',
++        overlap:'preflight result, captured value and SHM validation can overlap conservatively; native/binding costs unknown',
++        physicalReleaseProved:false},
++      integratedA28A29:{identityReference:'catalogReaderPayload.perInvocation.arenaPayloadBytes',
++        countedAgain:false,alternativeToRetainedA24:true,preflightAndWholeBlobRouteRemoved:true,
++        ordinarySHMHeaderRemovedInA29:true,physicalRetentionMaximum:null}},
++    evidence:{allocationExpression:'Buffer.from(json({...}))',allocationOffset:evidenceAllocation,
++      guardOffset:evidenceCheck,acceptedWireLengthMaximum:evidenceGuard,
++      requestedAllocationMaximum:null,serializedJSONMaximum:null,
++      classification:'POST_ALLOCATION_VALIDATION_NOT_ALLOCATION_ADMISSION'},
++    roleSubtotals:{worker:{selectedHeaderPhasePayloadBytes:prefixBytes+headerBytes+hexBytes+hexBytes,
++        scope:'prefix + sender header + both hex conversions; conservative source overlap only',
++        bootstrapScratchMaximum:maxScratch('install'),notSummedWithBootstrap:true,totalInvocationMaximum:null},
++      internalSupervisor:{fixedDestinationsAndPrivateHeaderBytes:fixedInternal,
++        fixedPlusPostReadinessActiveScratchBytes:fixedInternal+maxScratch(),
++        postReadinessProcPagePairBytes:integer(pageExpression)+integer(kpageExpression),
++        receiverValidationMagicBytes:magicBytes,fixedPlusValidationMagicBytes:fixedInternal+magicBytes,
++        scope:'separate attribution and eof-validation phases, not one grand total',totalInvocationMaximum:null},
++      externalLauncher:{identityReference:'catalogReaderPayload.supervisorBuffers',countedAgain:false},
++      crossProcess:{simultaneousMaximum:null,globalActorCount:null}},
++    deduplication:{senderAndPrivateReceiverHeadersAreDistinct:true,
++      headerDefinitionReference:'catalogReaderPayload.transport.headerPayloadBytes',
++      transportReceiver:{identityReference:'catalogReaderPayload.transport.receiverPayloadMaximum',
++        sameAllocationAs:'INTERNAL_SUPERVISOR A24FrameReceiver.#sink',countedAgain:false,
++        notSameAsWorkerLocalReceiver:true},
++      readerArena:{identityReference:'catalogReaderPayload.perInvocation.arenaPayloadBytes',countedAgain:false}},
++    transport:{newFullPayloadCopies:0,borrowedCapturedWire:true,writeChunkMaximum:value(worker,'Math\\.min\\(([0-9]+),captured\\.byteLength-at\\)'),
++      readinessAckAfterAttribution:true,workerWaitBeforeFrame:true,streamChunkAllocationMaximum:null,
++      meaning:'Source gates the frame write after attribution ack; past scratch residency is unknown. No cross-process sum.'},
++    conditionalProbes:{executed:false,totalPayloadMaximum:null,
++      sites:[...probes.matchAll(/\bBuffer\.(?:alloc|allocUnsafeSlow|from)\(/g)].map(m=>{
++        const tail=probes.slice(m.index),literal=tail.match(/^Buffer\.(?:alloc|from)\((?:\[(\d+)\]|(\d+))\)/);
++        const known=tail.startsWith('Buffer.alloc(Number(A24_U2_ENVELOPE.maximumPayload))')||
++          tail.startsWith('Buffer.from(bytes)')||tail.startsWith('Buffer.from(native)')?captureMaximum:
++          tail.startsWith('Buffer.from(header)')?headerBytes:literal?(literal[1]!==undefined?1:integer(literal[2])):null;
++        return {sourceFile:probeFile,sourceHash:pins[probeFile],sourceOffset:m.index,
++          sourceStatement:probes.slice(m.index,probes.indexOf('\n',m.index)),maximumPayload:known,
++          scope:'CONDITIONAL_REVIEWED_WORKER_PROBES',maximumInstances:null,
++          derivation:'Recognized literal, envelope size, reviewed captured clone or protocol header; variable cell allocations remain unknown',
++          allocatorOverheadBytes:null,physicalReleaseProved:false};
++      }),
++      meaning:'fault=probes invokes fixture parity/protocol/nativeCap/parser graphs, conversions, copies and temporary SQL/FS. Source inspected only; no unconditional budget inferred.'},
++    moduleInitialization:{envelopeFixtureDerivationMaximum:null,
++      meaning:'Envelope derive() encodes/owns a synthetic fixture at module initialization; bootstrap allocations and comparator caches are not covered by the selected invocation payload sums.'},
++    unknown:{globalActors:null,concurrentInvocations:null,streamChunks:null,nodePipeBuffers:null,
++      V8Strings:null,JSONObjectOverhead:null,SQLiteInternal:null,nativeAndKernelIPC:null,
++      allocatorOverhead:null,physicalRetentionAndRelease:null,wholeProcessMaximum:null,crossProcessMaximum:null},
++    physicalRelease:'NOT_PROVED',accountingComplete:false,maximumEngineBytes:null,
++    applicationAdmission:'CLOSED',nativeMaterialization:'REFUSED',capacityStatus:'NOT_RESERVED',
++  } as const;
++}

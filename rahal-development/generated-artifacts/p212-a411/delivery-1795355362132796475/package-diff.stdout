@@ -1,0 +1,361 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c b/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c
+index 43be52fcd8388c8fddf55280a84eabf6edb53801..2084ecb81c3eea28fd1f178e431d962344033a6e 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c
+@@ -2,7 +2,7 @@
+  * V8 offsets, calls hidden SQLite symbols or opens another SQLite connection.
+  * A28 plan ABI is reused; identity here is an exact JS object, NOT sqlite3*. */
+ #include <node_api.h>
+-#include <stdlib.h>
++#include <stdatomic.h>
+ #include <string.h>
+ #include "authorityA28.node.h"
+ #define MAGIC29 0x524148414c323900ULL
+@@ -13,22 +13,46 @@ typedef struct Host29 {
+   uint64_t magic,transaction,serial;enum Phase29 phase;
+   napi_env env;napi_ref database,statement;struct Host29 *next;
+   Rahal28BoundPlan plan;char sql[65],bindings[65],control[16];
+-  Action29 expected[256],observed[256];unsigned count,seen;
++  Action29 expected[256],observed[256];unsigned count,seen,referenceUncertain;
+   Module29 *module;
+ } Host29;
+ struct Module29 {Host29 *hosts;uint64_t serial;unsigned refs,count;};
++/* RESOURCE-U2-R3: the existing sixteen-context ceiling now precedes native
++ * payload allocation. One Owner environment per loaded image, with retained
++ * invalidated handles charged until their N-API External is finalized.
++ * These fixed payloads do NOT bound N-API references/External overhead,
++ * Node/V8, duplicate loaded images, SQLite or the full actor graph. */
++#define HOST_CONTEXTS29 16
++static Module29 module_arena29;
++static Host29 host_arena29[HOST_CONTEXTS29];
++static atomic_flag module_claim29=ATOMIC_FLAG_INIT;
++static void module_release29(Module29 *m){
++  if(--m->refs)return;
++  memset(m,0,sizeof(*m));
++  atomic_flag_clear_explicit(&module_claim29,memory_order_release);
++}
+ static napi_value refusal(napi_env env,const char *why){napi_throw_error(env,"A29_NATIVE_HOST_REFUSED",why);return NULL;}
+ static napi_value nothing(napi_env env){napi_value v;napi_get_undefined(env,&v);return v;}
+ static napi_value boolean(napi_env env,int yes){napi_value v;napi_get_boolean(env,yes!=0,&v);return v;}
+ static void expire(Host29 *h,enum Phase29 p){
+   h->phase=p;h->transaction=0;h->count=h->seen=0;memset(&h->plan,0,sizeof(h->plan));
+-  if(h->statement){napi_delete_reference(h->env,h->statement);h->statement=NULL;}
++  if(h->statement){
++    if(napi_delete_reference(h->env,h->statement)!=napi_ok)h->referenceUncertain=1;
++    else h->statement=NULL;
++  }
+ }
+ static void finalize(napi_env env,void *data,void *hint){
+   (void)hint;Host29 *h=data;Module29 *m=h->module;
++  expire(h,CLOSED29);
++  if(h->database){
++    if(napi_delete_reference(env,h->database)!=napi_ok)h->referenceUncertain=1;
++    else h->database=NULL;
++  }
++  /* An uncertain native reference is not a recycled slot. Retain its module
++   * claim/payload until process exit rather than report successful release. */
++  if(h->referenceUncertain)return;
+   if(m){Host29 **p=&m->hosts;while(*p&&*p!=h)p=&(*p)->next;if(*p)*p=h->next;}
+-  expire(h,CLOSED29);if(h->database)napi_delete_reference(env,h->database);
+-  memset(h,0,sizeof(*h));free(h);if(m){m->count--;if(!--m->refs)free(m);}
++  memset(h,0,sizeof(*h));if(m){m->count--;module_release29(m);}
+ }
+ static Host29 *context_any(napi_env env,napi_value value){
+   void *ptr=NULL;Module29 *m=NULL;
+@@ -52,13 +76,24 @@ static int same(napi_env env,napi_ref ref,napi_value object){
+ static napi_value create(napi_env env,napi_callback_info info){
+   size_t n=1;napi_value a[1];napi_get_cb_info(env,info,&n,a,NULL,NULL);napi_valuetype type;
+   if(n!=1||napi_typeof(env,a[0],&type)!=napi_ok||type!=napi_object)return refusal(env,"DATABASE_OBJECT_REQUIRED");
+-  Module29 *m=NULL;napi_get_instance_data(env,(void**)&m);
+-  if(m->count>=16)return refusal(env,"PRIVATE_CONTEXT_COUNT_BOUND");
+-  Host29 *h=calloc(1,sizeof(*h));if(!h)return refusal(env,"NATIVE_ALLOCATION");
++  Module29 *m=NULL;
++  if(napi_get_instance_data(env,(void**)&m)!=napi_ok||m!=&module_arena29)
++    return refusal(env,"PRIVATE_MODULE_IDENTITY");
++  if(m->count>=HOST_CONTEXTS29)return refusal(env,"PRIVATE_CONTEXT_COUNT_BOUND");
++  Host29 *h=NULL;
++  for(unsigned k=0;k<HOST_CONTEXTS29;k++)if(!host_arena29[k].magic){h=&host_arena29[k];break;}
++  if(!h)return refusal(env,"PRIVATE_CONTEXT_COUNT_BOUND");
++  memset(h,0,sizeof(*h));
+   h->magic=MAGIC29;h->env=env;h->phase=IDLE29;
+-  if(napi_create_reference(env,a[0],1,&h->database)!=napi_ok){free(h);return refusal(env,"DATABASE_REFERENCE");}
++  if(napi_create_reference(env,a[0],1,&h->database)!=napi_ok){
++    memset(h,0,sizeof(*h));return refusal(env,"DATABASE_REFERENCE");
++  }
+   h->next=m->hosts;m->hosts=h;h->module=m;m->refs++;m->count++;
+-  napi_value value;napi_create_external(env,h,finalize,NULL,&value);return value;
++  napi_value value;
++  if(napi_create_external(env,h,finalize,NULL,&value)!=napi_ok){
++    finalize(env,h,NULL);return refusal(env,"DATABASE_EXTERNAL");
++  }
++  return value;
+ }
+ static napi_value begin(napi_env env,napi_callback_info info){
+   size_t n=2;napi_value a[2];napi_get_cb_info(env,info,&n,a,NULL,NULL);Host29 *h=n?context(env,a[0]):NULL;
+@@ -144,15 +179,26 @@ static napi_value post_read(napi_env env,napi_callback_info info){
+ }
+ static napi_value invalidate(napi_env env,napi_callback_info info){
+   size_t n=1;napi_value a[1];napi_get_cb_info(env,info,&n,a,NULL,NULL);Host29 *h=n?context_any(env,a[0]):NULL;
+-  if(h){expire(h,CLOSED29);if(h->database){napi_delete_reference(env,h->database);h->database=NULL;}}return boolean(env,h!=NULL);
++  if(h){
++    expire(h,CLOSED29);
++    if(h->database){
++      if(napi_delete_reference(env,h->database)!=napi_ok)h->referenceUncertain=1;
++      else h->database=NULL;
++    }
++  }
++  return boolean(env,h&&!h->referenceUncertain);
+ }
+ static void module_done(napi_env env,void *data,void *hint){
+-  (void)env;(void)hint;Module29 *m=data;if(!--m->refs)free(m);
++  (void)env;(void)hint;module_release29(data);
+ }
+ static napi_value init(napi_env env,napi_value exports){
+-  Module29 *m=calloc(1,sizeof(*m));if(!m)return refusal(env,"MODULE_ALLOCATION");
++  if(atomic_flag_test_and_set_explicit(&module_claim29,memory_order_acquire))
++    return refusal(env,"PRIVATE_OWNER_ENVIRONMENT_ALREADY_BOUND");
++  Module29 *m=&module_arena29;memset(m,0,sizeof(*m));
+   m->refs=1;
+-  napi_set_instance_data(env,m,module_done,NULL);
++  if(napi_set_instance_data(env,m,module_done,NULL)!=napi_ok){
++    module_release29(m);return refusal(env,"PRIVATE_MODULE_REGISTRATION");
++  }
+   napi_property_descriptor properties[]={
+     {"create",0,create,0,0,0,napi_default,0},{"begin",0,begin,0,0,0,napi_default,0},
+     {"control",0,control,0,0,0,napi_default,0},{"controlDone",0,control_done,0,0,0,napi_default,0},
+@@ -160,7 +206,9 @@ static napi_value init(napi_env env,napi_value exports){
+     {"seal",0,seal,0,0,0,napi_default,0},{"bindStatement",0,bind_statement,0,0,0,napi_default,0},
+     {"consume",0,consume,0,0,0,napi_default,0},{"invalidate",0,invalidate,0,0,0,napi_default,0}};
+   napi_property_descriptor post={"postRead",0,post_read,0,0,0,napi_default,0};
+-  napi_define_properties(env,exports,1,&post);
+-  napi_define_properties(env,exports,sizeof(properties)/sizeof(properties[0]),properties);return exports;
++  if(napi_define_properties(env,exports,1,&post)!=napi_ok||
++    napi_define_properties(env,exports,sizeof(properties)/sizeof(properties[0]),properties)!=napi_ok)
++    return refusal(env,"PRIVATE_MODULE_EXPORTS");
++  return exports;
+ }
+ NAPI_MODULE(NODE_GYP_MODULE_NAME,init)
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h
+index adddaf5d7f9c661a63259b3d28458d2347f82dd0..3fddca06e718294deb33cdf30fd69e69b8d385f4 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h
+@@ -29,7 +29,7 @@ enum {R405_VFS_OPEN=1,R405_VFS_WRITE,R405_VFS_TRUNCATE,R405_VFS_DELETE,
+   R405_VFS_SHM,R405_VFS_CLOSE,R405_VFS_UNMAP,R405_VFS_SYNC,R405_VFS_HINT,
+   R405_VFS_LOCK,R405_VFS_UNLOCK,R405_VFS_SHM_LOCK,R407_VFS_SHM_ACQUIRE,
+   R409_VFS_READ,R409_VFS_SIZE,R409_VFS_ACCESS,R409_VFS_RESERVED,R409_VFS_CONTROL,
+-  R409_VFS_SECTOR};
++  R409_VFS_SECTOR,R411_VFS_CHARACTERISTICS};
+ /* Category values are the retained R39 ABI: MAIN=0,WAL=1,SHM=2,TEMP=3.
+  * All ten categories remain Guardian-owned; non-SQLite categories do not
+  * acquire an alternate creation path through this wrapper. */
+@@ -332,6 +332,9 @@ static int r405_vfs_read405(sqlite3_file *p,void *b,int n,sqlite3_int64 at){
+   if(!r405_vfs_before405(f,&q,&ticket)){
+     memset(b,0,(size_t)n);return SQLITE_IOERR_READ;
+   }
++  /* Preserve the parent's valid prefix and guarantee that bytes it did not
++   * write cannot retain an earlier pager buffer's contents on SHORT_READ. */
++  memset(b,0,(size_t)n);
+   int rc=f->real->pMethods->xRead(f->real,b,n,at);
+   int result=r405_vfs_after405(f,&q,ticket,rc);
+   /* SQLite owns the buffer, but unverified bytes must not reach its pager.
+@@ -343,7 +346,7 @@ static int r405_vfs_read405(sqlite3_file *p,void *b,int n,sqlite3_int64 at){
+ }
+ static int r405_vfs_write405(sqlite3_file *p,const void *b,int n,sqlite3_int64 at){
+   R405VfsFile *f=r405_vfs_file405(p);
+-  if(!f||n<0)return SQLITE_IOERR_WRITE;
++  if(!f||n<0||(!b&&n))return SQLITE_IOERR_WRITE;
+   R405VfsRequest q=r405_vfs_request405(f,R405_VFS_WRITE,at,n);R408OperationTicket ticket;
+   if(!r405_vfs_before405(f,&q,&ticket))return SQLITE_FULL;
+   return r405_vfs_after405(f,&q,ticket,f->real->pMethods->xWrite(f->real,b,n,at));
+@@ -357,7 +360,8 @@ static int r405_vfs_truncate405(sqlite3_file *p,sqlite3_int64 size){
+ }
+ static int r405_vfs_sync405(sqlite3_file *p,int flags){
+   R405VfsFile *f=r405_vfs_file405(p);
+-  if(!f)return SQLITE_IOERR_FSYNC;
++  int mode=flags&~SQLITE_SYNC_DATAONLY;
++  if(!f||(mode!=SQLITE_SYNC_NORMAL&&mode!=SQLITE_SYNC_FULL))return SQLITE_IOERR_FSYNC;
+   R405VfsRequest q=r405_vfs_request405(f,R405_VFS_SYNC,0,0);R408OperationTicket ticket;
+   q.flags=flags;
+   if(!r405_vfs_before405(f,&q,&ticket))return SQLITE_IOERR_FSYNC;
+@@ -384,14 +388,14 @@ static int r405_vfs_size405(sqlite3_file *p,sqlite3_int64 *size){
+ }
+ static int r405_vfs_lock_file405(sqlite3_file *p,int lock){
+   R405VfsFile *f=r405_vfs_file405(p);
+-  if(!f)return SQLITE_IOERR_LOCK;
++  if(!f||lock<SQLITE_LOCK_SHARED||lock>SQLITE_LOCK_EXCLUSIVE)return SQLITE_IOERR_LOCK;
+   R405VfsRequest q=r405_vfs_request405(f,R405_VFS_LOCK,0,0);R408OperationTicket ticket;q.flags=lock;
+   if(!r405_vfs_before405(f,&q,&ticket))return SQLITE_IOERR_LOCK;
+   return r405_vfs_after405(f,&q,ticket,f->real->pMethods->xLock(f->real,lock));
+ }
+ static int r405_vfs_unlock_file405(sqlite3_file *p,int lock){
+   R405VfsFile *f=r405_vfs_file405(p);
+-  if(!f)return SQLITE_IOERR_UNLOCK;
++  if(!f||(lock!=SQLITE_LOCK_NONE&&lock!=SQLITE_LOCK_SHARED))return SQLITE_IOERR_UNLOCK;
+   R405VfsRequest q=r405_vfs_request405(f,R405_VFS_UNLOCK,0,0);R408OperationTicket ticket;q.flags=lock;
+   if(!r405_vfs_before405(f,&q,&ticket))return SQLITE_IOERR_UNLOCK;
+   return r405_vfs_after405(f,&q,ticket,f->real->pMethods->xUnlock(f->real,lock));
+@@ -427,11 +431,31 @@ static int r405_vfs_control405(sqlite3_file *p,int op,void *arg){
+      * The finite requested payload is admitted before allocating it; this
+      * does not pretend the engine allocator's overhead has been qualified. */
+     static const char name[]="rahal-guardian-a405";
+-    R405VfsRequest q=r405_vfs_request405(f,R409_VFS_CONTROL,0,sizeof(name));
++    if(!f->real->pMethods->xFileControl)return SQLITE_NOTFOUND;
++    /* Ask the actual open parent file, not the default VFS registry. A parent
++     * may itself be a shim. Returning only our name concealed that chain.
++     * This payload ceiling is NOT a bound on the parent's internal allocator;
++     * that remains an engine/parent admission obligation in RESOURCE-U2-R3. */
++    R405VfsRequest q=r405_vfs_request405(f,R409_VFS_CONTROL,0,R405_VFS_PATH);
+     R408OperationTicket ticket;q.flags=op;
+     if(!r405_vfs_before405(f,&q,&ticket))return SQLITE_IOERR;
+-    char *value=sqlite3_mprintf("%s",name);
+-    int result=r405_vfs_after405(f,&q,ticket,value?SQLITE_OK:SQLITE_NOMEM);
++    char *parent=NULL,*value=NULL;
++    int rc=f->real->pMethods->xFileControl(f->real,op,&parent);
++    if(rc==SQLITE_OK){
++      size_t length=0;
++      if(parent)while(length<R405_VFS_PATH&&parent[length])length++;
++      if(!parent||!length||length>=R405_VFS_PATH-sizeof(name))
++        rc=SQLITE_IOERR;
++      else{
++        value=sqlite3_mprintf("%s/%s",name,parent);
++        if(!value)rc=SQLITE_NOMEM;
++        else q.observed=(sqlite3_int64)(sizeof(name)+length+1);
++      }
++    }
++    /* VFSNAME's documented output is SQLite-allocated and caller-owned.
++     * Free the parent result on every outcome, using this exact API table. */
++    sqlite3_free(parent);
++    int result=r405_vfs_after405(f,&q,ticket,rc);
+     if(result!=SQLITE_OK){sqlite3_free(value);return result;}
+     *(char **)arg=value;return SQLITE_OK;
+   }
+@@ -473,7 +497,20 @@ static int r405_vfs_sector405(sqlite3_file *p){
+   return sector;
+ }
+ static int r405_vfs_characteristics405(sqlite3_file *p){
+-  (void)p;return 0; /* no optimistic atomic/powersafe/immutable claims */
++  R405VfsFile *f=r405_vfs_file405(p);
++  if(!f||f->failed||!f->real->pMethods->xDeviceCharacteristics)return 0;
++  /* Query the actual parent under an operation ticket. Returning zero is a
++   * deliberate conservative subset: the shim adds admission, journal and
++   * verification steps, so a parent's atomicity is not automatically ours. */
++  R405VfsRequest q=r405_vfs_request405(f,R411_VFS_CHARACTERISTICS,0,0);
++  R408OperationTicket ticket;
++  if(!r405_vfs_before405(f,&q,&ticket)){
++    if(!f->failed)r408_vfs_quarantine405(f,&q);
++    return 0;
++  }
++  q.observed=f->real->pMethods->xDeviceCharacteristics(f->real);
++  (void)r405_vfs_after405(f,&q,ticket,SQLITE_OK);
++  return 0;
+ }
+ static R405VfsRequest r407_vfs_shm_request405(R405VfsFile *f,unsigned op,
+   sqlite3_int64 offset,sqlite3_int64 length){
+@@ -607,10 +644,20 @@ static int r405_vfs_shm_unmap405(sqlite3_file *p,int remove){
+   return rc;
+ }
+ static int r405_vfs_fetch405(sqlite3_file *p,sqlite3_int64 at,int n,void **out){
+-  (void)p;(void)at;(void)n;if(!out)return SQLITE_MISUSE;*out=NULL;return SQLITE_OK;
++  if(!out)return SQLITE_MISUSE;
++  *out=NULL;
++  R405VfsFile *f=r405_vfs_file405(p);
++  if(!f||f->failed||at<0||n<=0||at>INT64_MAX-n)return SQLITE_IOERR_MMAP;
++  /* The accepted connection profile disables mmap. SQLite documents OK/NULL
++   * as its ordinary xRead fallback; do not delegate to an unaccounted mmap. */
++  return SQLITE_OK;
+ }
+ static int r405_vfs_unfetch405(sqlite3_file *p,sqlite3_int64 at,void *address){
+-  (void)p;(void)at;return address?SQLITE_IOERR_MMAP:SQLITE_OK;
++  R405VfsFile *f=r405_vfs_file405(p);
++  if(!f||f->failed||at<0)return SQLITE_IOERR_MMAP;
++  /* No xFetch above returns a mapped address. A non-null unrecognized pointer
++   * must not be passed to the parent or treated as a successful unmap. */
++  return address?SQLITE_IOERR_MMAP:SQLITE_OK;
+ }
+ static const sqlite3_io_methods r405_vfs_methods={
+   3,r405_vfs_close405,r405_vfs_read405,r405_vfs_write405,r405_vfs_truncate405,
+@@ -635,8 +682,10 @@ static const sqlite3_io_methods r409_vfs_methods2={
+   .xShmMap=r405_vfs_shm_map405,.xShmLock=r405_vfs_shm_lock405,
+   .xShmBarrier=r405_vfs_barrier405,.xShmUnmap=r405_vfs_shm_unmap405};
+ static int r405_vfs_open405(sqlite3_vfs *v,const char *path,sqlite3_file *file,int flags,int *out){
++  if(!file)return SQLITE_MISUSE;
+   file->pMethods=NULL;
+   ((R405VfsHandle *)file)->slot=NULL;
++  if(out)*out=0;
+   /* Defense in depth for the parent's final leaf. This is NOT a claim that
+    * lexical forwarding proves the parent's actual FD or closes rename races. */
+   flags|=SQLITE_OPEN_NOFOLLOW;
+@@ -646,7 +695,10 @@ static int r405_vfs_open405(sqlite3_vfs *v,const char *path,sqlite3_file *file,i
+   unsigned kinds=SQLITE_OPEN_MAIN_DB|SQLITE_OPEN_WAL|SQLITE_OPEN_MAIN_JOURNAL|
+     SQLITE_OPEN_TEMP_DB|SQLITE_OPEN_TEMP_JOURNAL|SQLITE_OPEN_TRANSIENT_DB|
+     SQLITE_OPEN_SUBJOURNAL|SQLITE_OPEN_SUPER_JOURNAL;
+-  if(!expected||((unsigned)flags&kinds)!=expected||(flags&SQLITE_OPEN_DELETEONCLOSE))
++  int access=flags&(SQLITE_OPEN_READONLY|SQLITE_OPEN_READWRITE);
++  if(!expected||((unsigned)flags&kinds)!=expected||(flags&SQLITE_OPEN_DELETEONCLOSE)||
++    (access!=SQLITE_OPEN_READONLY&&access!=SQLITE_OPEN_READWRITE)||
++    ((flags&SQLITE_OPEN_CREATE)&&access!=SQLITE_OPEN_READWRITE))
+     return SQLITE_CANTOPEN;
+   R405VfsFile *f=r408_vfs_allocate405((unsigned)category,path);if(!f)return SQLITE_FULL;
+   R405VfsRequest q=r405_vfs_request405(f,R405_VFS_OPEN,0,0);R408OperationTicket ticket={0};
+@@ -666,16 +718,23 @@ static int r405_vfs_open405(sqlite3_vfs *v,const char *path,sqlite3_file *file,i
+     sqlite3_vfs *parent=v->pAppData;
+     rc=parent->xOpen(parent,path,f->real,flags,out);
+     rc=r405_vfs_after405(f,&q,ticket,rc);
+-    if(rc==SQLITE_OK&&(!f->real->pMethods||f->real->pMethods->iVersion<1||
+-      !f->real->pMethods->xClose)){
++    const sqlite3_io_methods *m=f->real->pMethods;
++    if(rc==SQLITE_OK&&(!m||m->iVersion<1||!m->xClose||!m->xRead||
++      !m->xWrite||!m->xTruncate||!m->xSync||!m->xFileSize||!m->xLock||
++      !m->xUnlock||!m->xCheckReservedLock||!m->xFileControl||
++      !m->xSectorSize||!m->xDeviceCharacteristics)){
+       /* The effect really returned OK; do not falsify that result to after().
+        * The unusable handle is a separate retained cleanup obligation. */
+       f->unsettled=1;r408_vfs_quarantine405(f,&q);rc=SQLITE_CANTOPEN;
+     }
+   }
+   if(rc!=SQLITE_OK){
++    if(out)*out=0;
+     if(f->real->pMethods&&f->real->pMethods->xClose){
+-      f->parentClosed=1;(void)f->real->pMethods->xClose(f->real);f->real->pMethods=NULL;
++      f->parentClosed=1;
++      int closed=f->real->pMethods->xClose(f->real);
++      if(closed!=SQLITE_OK)f->unsettled=1;
++      f->real->pMethods=NULL;
+     }
+     /* A failed effect or close is retained; only untouched slots recycle. */
+     if(admitted)r408_vfs_quarantine405(f,&q);
+@@ -683,7 +742,11 @@ static int r405_vfs_open405(sqlite3_vfs *v,const char *path,sqlite3_file *file,i
+     return rc;
+   }
+   ((R405VfsHandle *)file)->slot=f;
+-  file->pMethods=f->real->pMethods->iVersion==1?&r409_vfs_methods1:
++  const sqlite3_io_methods *m=f->real->pMethods;
++  /* SQLite permits optional SHM pointers to be absent. Do not advertise
++   * wrapper SHM support when the actual parent cannot supply the full group. */
++  int shm=m->iVersion>=2&&m->xShmMap&&m->xShmLock&&m->xShmBarrier&&m->xShmUnmap;
++  file->pMethods=!shm?&r409_vfs_methods1:
+     f->real->pMethods->iVersion==2?&r409_vfs_methods2:&r405_vfs_methods;
+   return SQLITE_OK;
+ }
+@@ -771,7 +834,9 @@ static int r405_vfs_access405(sqlite3_vfs *v,const char *path,int flags,int *out
+   return rc;
+ }
+ static int r405_vfs_fullpath405(sqlite3_vfs *v,const char *path,int size,char *out){
+-  if(r405_vfs_category405(path)<0||size<1||strlen(path)>=(size_t)size)return SQLITE_CANTOPEN;
++  if(!out||size<1)return SQLITE_CANTOPEN;
++  out[0]=0;
++  if(r405_vfs_category405(path)<0||strlen(path)>=(size_t)size)return SQLITE_CANTOPEN;
+   (void)v;memcpy(out,path,strlen(path)+1);return SQLITE_OK;
+ }
+ static void *r405_vfs_dlopen405(sqlite3_vfs *v,const char *path){(void)v;(void)path;return NULL;}
+@@ -808,7 +873,9 @@ static inline int r405_vfs_register405(const R405VfsHost *host){
+   if(!r405_vfs_lock405())return SQLITE_BUSY;
+   if(r405_vfs_registered){r405_vfs_unlock405();return SQLITE_MISUSE;}
+   sqlite3_vfs *parent=sqlite3_vfs_find(NULL);
+-  if(!parent||parent->szOsFile<=0||parent->szOsFile>R405_VFS_OS_BYTES){
++  if(!parent||parent->iVersion<1||parent->szOsFile<=0||parent->szOsFile>R405_VFS_OS_BYTES||
++    !parent->xOpen||!parent->xDelete||!parent->xAccess||!parent->xRandomness||
++    !parent->xSleep||!parent->xCurrentTime){
+     r405_vfs_unlock405();return SQLITE_CANTOPEN;
+   }
+   r405_vfs_host=*host;

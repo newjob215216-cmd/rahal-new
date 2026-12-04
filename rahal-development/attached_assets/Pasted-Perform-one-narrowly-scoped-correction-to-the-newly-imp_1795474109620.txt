@@ -1,0 +1,69 @@
+Perform one narrowly scoped correction to the newly implemented test-failure-triage tooling.
+
+Do not modify application code, CI workflow definitions, composite action definitions, databases, Health V9, P2.12 gates, or native qualification procedures.
+
+### 1. Correct BLOCKED_NOT_RUN handling
+
+In `scripts/ci/triage.py`, a receipt with:
+
+`status = BLOCKED_NOT_RUN`
+
+must not be treated as an incomplete failed test merely because `exit_code` and `duration_seconds` are absent.
+
+These fields are not applicable when the command never ran.
+
+Preserve:
+- The receipt's original classification.
+- The `BLOCKED` disposition.
+- The fact that no command executed.
+- The absence of an exit code and duration as NOT RUN, not as evidence corruption.
+
+Do not downgrade a valid blocked receipt to `Evidence Failure / PROVISIONAL` solely because execution-specific fields do not exist.
+
+Actual source identity mismatches, corrupted receipts, or invalid evidence must still be reported as evidence problems.
+
+### 2. Correct the diagnostic action
+
+For BLOCKED_NOT_RUN findings, do not recommend inspecting a nonexistent command log.
+
+The next diagnostic must identify the missing runtime, environment, build input, or qualification prerequisite stated by the original blocker receipt.
+
+Do not imply that a test failed when it never executed.
+
+### 3. Add focused regression tests
+
+Add tests that cover:
+
+- Valid BLOCKED_NOT_RUN receipt preserves its original classification and BLOCKED disposition.
+- Missing exit code and duration are expected for a blocked command.
+- Missing original command logs are expected when no command ran.
+- A real source identity mismatch still produces an Evidence Failure.
+- A corrupted or mismatched receipt remains distinguishable from a legitimate blocker.
+
+### 4. Reconcile retrospective evidence
+
+Regenerate the machine-generated Component packet using the exact final implementation.
+
+Keep machine-generated output separate from read-only reviewed output.
+
+Ensure both agree on the original blocker and disposition, without changing any original CI receipt, log, artifact, or historical hash.
+
+### 5. Validation
+
+Run only the relevant tooling tests, complete tooling regression suite, mirror verification, manifest verification, and `git diff --check`.
+
+Do not rerun Fast, Component, Integration, or any application suite.
+
+Do not trigger GitHub Actions.
+
+### 6. Final report
+
+Show:
+- Exact changed files.
+- The new regression tests.
+- Before/after classification for the Component blocker.
+- Exact validation commands and results.
+- Confirmation that original first-run evidence is unchanged.
+- Confirmation that branch, HEAD, tree, index, and commit history are unchanged.
+
+Do not commit or push. Leave the correction ready for Owner review.

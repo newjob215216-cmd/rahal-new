@@ -1,0 +1,509 @@
+diff --git a/artifacts/api-server/src/lib/canonicalHealthIdentitySchema.ts b/artifacts/api-server/src/lib/canonicalHealthIdentitySchema.ts
+index afcc1bb..9cfd746 100644
+--- a/artifacts/api-server/src/lib/canonicalHealthIdentitySchema.ts
++++ b/artifacts/api-server/src/lib/canonicalHealthIdentitySchema.ts
+@@ -31,6 +31,36 @@ const derivedDate = text.refine(s => {
+   return Number.isFinite(d.getTime()) && d.toISOString() === s;
+ }, "Exact producer ISO milliseconds required");
+ const decodedDate = z.date().transform(d => Date.prototype.toISOString.call(d));
++
++/** Proposed known ISO raw-query boundary; validation never rewrites the value.
++ * Other DateStyle outputs, infinity, BC/expanded years, unsupported offsets and
++ * nonfinite application dates deny eligibility. Caller must prove actual query
++ * provenance: this shape is not an authorization/admission certificate.
++ */
++function validPostgresQueryTimestamp(value: string): boolean {
++  const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?([+-])(\d{2})(?::(\d{2})(?::(\d{2}))?)?$/.exec(value);
++  if (!m) return false;
++  const [year, month, day, hour, minute, second] = m.slice(1, 7).map(Number);
++  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
++  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
++  return year >= 1 && month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1]
++    && hour < 24 && minute < 60 && second < 60
++    && Number(m[9]) < 24 && Number(m[10] ?? "0") < 60 && Number(m[11] ?? "0") < 60
++    && Number.isFinite(Date.parse(value));
++}
++const postgresQueryTimestamp = <P extends "motorcycle_ownerships.started_at" | "maintenance_records.completed_at">(sourcePath: P) => object({
++  kind: z.literal("postgres-query-text"),
++  path: z.literal(sourcePath),
++  value: text.refine(validPostgresQueryTimestamp, "Unsupported raw-query timestamp"),
++});
++const ownershipQueryTimestamp = postgresQueryTimestamp("motorcycle_ownerships.started_at");
++const completionQueryTimestamp = postgresQueryTimestamp("maintenance_records.completed_at");
++export type PostgresQueryTimestamp = z.input<typeof ownershipQueryTimestamp> | z.input<typeof completionQueryTimestamp>;
++export function isPostgresQueryTimestamp(value: unknown, sourcePath: PostgresQueryTimestamp["path"]): value is PostgresQueryTimestamp {
++  return value !== null && typeof value === "object" && !(value instanceof Date)
++    && (value as PostgresQueryTimestamp).kind === "postgres-query-text"
++    && (value as PostgresQueryTimestamp).path === sourcePath;
++}
+ const anchor = <T extends z.ZodTypeAny>(value: T) => z.discriminatedUnion("state", [
+   object({ state: z.literal("absent") }), object({ state: z.literal("null") }),
+   object({ state: z.literal("excluded") }), object({ state: z.literal("value"), value }),
+@@ -41,7 +71,7 @@ export const admittedMetadataSchema = object({
+ });
+ const completion = object({
+   id: text, ruleId: maybeText, ruleKey: maybeText, eventKey: maybeText,
+-  completedMileage: integer, completedAt: capturedDate, verification: maybeText,
++  completedMileage: integer, completedAt: z.union([capturedDate, completionQueryTimestamp]), verification: maybeText,
+   calculationMetadata: admittedMetadataSchema,
+   occurrenceSummary: object({
+     legacyCount: integer, numericCount: integer, numericDistinct: integer,
+@@ -69,7 +99,7 @@ const item = object({
+ export const identitySchema = object({
+   identityFormat: z.literal("health-v9-option-b-1"),
+   calculationVersion: z.literal("9.0.0"), motorcycleId: text,
+-  ownership: object({ epoch: text, startedAt: decodedDate }),
++  ownership: object({ epoch: text, startedAt: z.union([decodedDate, ownershipQueryTimestamp]) }),
+   utcTimeBucket: derivedDate.refine(s => new Date(s).getTime() % 900000 === 0, "Producer bucket required"),
+   motorcycle: object({ currentMileage: text.transform(milliKm) }),
+   maintenance: object({
+@@ -86,7 +116,7 @@ export const identitySchema = object({
+     id: text, sourceKey: text.optional(),
+     category: z.enum(["maintenance", "engine_drivetrain", "brakes", "tires", "chain_final_drive", "fluids", "electrical_battery", "suspension", "service_history", "evidence_coverage"]),
+     provenance: z.enum(["DOCUMENT_VERIFIED", "WORKSHOP_VERIFIED", "MANUFACTURER_BACKED_COMPLETION", "SYSTEM_GENERATED", "OWNER_REPORTED", "UNKNOWN"]), health: integer,
+-    recordedAt: z.union([decodedDate, capturedDate]).optional(), recordedMileage: number.optional(),
++    recordedAt: z.union([decodedDate, capturedDate, completionQueryTimestamp]).optional(), recordedMileage: number.optional(),
+   })),
+   safeHistory: z.array(text),
+ });
+@@ -97,11 +127,24 @@ export type AdmittedMetadata = z.input<typeof admittedMetadataSchema>;
+  * No client/raw-metadata entry point is provided. This describes preconditions;
+  * the future caller must actually establish them before calling the serializer.
+  */
+-export const captureProofSchema = object({
++const decodedCaptureProofSchema = object({
+   admission: z.literal("proven"), lineage: z.literal("proven"),
+   authorization: z.literal("established"), execution: z.literal("complete"),
+   sourceBoundary: z.literal("health-v9-path-specific-1"),
+   decoder: z.literal("pg-types@2.2.0/postgres-date@1.0.7:text"),
+   evidenceTimestampSources: z.array(z.enum(["decoded-date", "json-string", "absent"])),
+ });
+-export type IdentityCaptureProof = z.input<typeof captureProofSchema>;
+\ No newline at end of file
++const rawQueryCaptureProofSchema = object({
++  admission: z.literal("proven"), lineage: z.literal("proven"),
++  authorization: z.literal("established"), execution: z.literal("complete"),
++  sourceBoundary: z.literal("health-v9-raw-query-text-1"),
++  decoder: z.literal("drizzle-orm@0.45.2/pg@8.22.0:raw-query-text"),
++  isoDateStyle: z.literal("established"),
++  ownershipTimestampSource: z.literal("postgres-query-text"),
++  completionTimestampSources: z.record(text, z.enum(["postgres-query-text", "json-string"])),
++  evidenceTimestampSources: z.array(z.enum(["decoded-date", "json-string", "postgres-query-text", "absent"])),
++});
++export const captureProofSchema = z.discriminatedUnion("sourceBoundary", [
++  decodedCaptureProofSchema, rawQueryCaptureProofSchema,
++]);
++export type IdentityCaptureProof = z.input<typeof captureProofSchema>;
+diff --git a/artifacts/api-server/src/lib/canonicalHealthIdentity.ts b/artifacts/api-server/src/lib/canonicalHealthIdentity.ts
+index 03f14c8..a5f0e24 100644
+--- a/artifacts/api-server/src/lib/canonicalHealthIdentity.ts
++++ b/artifacts/api-server/src/lib/canonicalHealthIdentity.ts
+@@ -1,6 +1,6 @@
+ import { createHash } from "node:crypto";
+ import { assertData, canonicalJson } from "./canonicalHealthIdentityEncoding";
+-import { captureProofSchema, identitySchema, type AdmittedHealthIdentity, type IdentityCaptureProof } from "./canonicalHealthIdentitySchema";
++import { captureProofSchema, identitySchema, isPostgresQueryTimestamp, type AdmittedHealthIdentity, type IdentityCaptureProof } from "./canonicalHealthIdentitySchema";
+ 
+ export type { AdmittedHealthIdentity, IdentityCaptureProof, AdmittedMetadata } from "./canonicalHealthIdentitySchema";
+ export const IDENTITY_FORMAT = "health-v9-option-b-1" as const;
+@@ -17,12 +17,37 @@ export function canonicalHealthIdentity(material: AdmittedHealthIdentity, proof:
+   const capture = captureProofSchema.parse(proof);
+   assertData(material, true);
+   const wire = identitySchema.parse(material);
++  const rawQuery = capture.sourceBoundary === "health-v9-raw-query-text-1";
++  if (rawQuery
++    ? !isPostgresQueryTimestamp(material.ownership.startedAt, "motorcycle_ownerships.started_at")
++    : !(material.ownership.startedAt instanceof Date)) throw new Error("Ownership timestamp source boundary mismatch");
++  const inputCompletions = [
++    ...(material.maintenance.history ?? []),
++    ...material.maintenance.items.flatMap(i => i.lastCompletion ? [i.lastCompletion] : []),
++    ...(material.maintenance.nextMaintenance?.lastCompletion ? [material.maintenance.nextMaintenance.lastCompletion] : []),
++  ];
++  if (capture.sourceBoundary === "health-v9-raw-query-text-1") {
++    const ids = new Set(inputCompletions.map(c => c.id));
++    const proofIds = Object.keys(capture.completionTimestampSources);
++    if (proofIds.length !== ids.size || proofIds.some(id => !ids.has(id))) throw new Error("Incomplete completion source proof");
++    for (const completion of inputCompletions) {
++      const source = capture.completionTimestampSources[completion.id];
++      if (source === "postgres-query-text"
++        ? !isPostgresQueryTimestamp(completion.completedAt, "maintenance_records.completed_at")
++        : typeof completion.completedAt !== "string") throw new Error("Completion timestamp source boundary mismatch");
++    }
++  } else if (inputCompletions.some(c => typeof c.completedAt !== "string")) {
++    throw new Error("Decoded producer cannot claim raw-query completion cells");
++  }
+   if (capture.evidenceTimestampSources.length !== material.safeEvidence.length) throw new Error("Incomplete timestamp source proof");
+   material.safeEvidence.forEach((e, i) => {
+     const source = capture.evidenceTimestampSources[i];
+     const present = Object.hasOwn(e, "recordedAt");
+     if (source === "absent" ? present : !present ||
+-      (source === "decoded-date" ? !(e.recordedAt instanceof Date) : typeof e.recordedAt !== "string")) {
++      (source === "decoded-date" ? !(e.recordedAt instanceof Date)
++        : source === "postgres-query-text"
++          ? !rawQuery || !isPostgresQueryTimestamp(e.recordedAt, "maintenance_records.completed_at")
++          : typeof e.recordedAt !== "string")) {
+       throw new Error("Timestamp source boundary mismatch");
+     }
+   });
+@@ -42,4 +67,4 @@ export function canonicalHealthIdentity(material: AdmittedHealthIdentity, proof:
+   const bytes = canonicalJson(wire);
+   const digest = createHash("sha256").update(DOMAIN, "utf8").update(bytes).digest("hex");
+   return { wire, bytes, digest };
+-}
+\ No newline at end of file
++}
+diff --git a/lib/db/src/schema/rahal.ts b/lib/db/src/schema/rahal.ts
+index 14d02f8..2c2174e 100644
+--- a/lib/db/src/schema/rahal.ts
++++ b/lib/db/src/schema/rahal.ts
+@@ -1605,6 +1605,7 @@ export const healthSnapshotsTable = pgTable("health_snapshots", {
+   ownershipStartedAt: timestamp("ownership_started_at", { withTimezone: true }).notNull(),
+   calculationVersion: text("calculation_version").notNull(),
+   inputFingerprint: text("input_fingerprint").notNull(),
++  identityFormat: text("identity_format").notNull(),
+   calculatedAt: timestamp("calculated_at", { withTimezone: true }).notNull(),
+   overallScore: integer("overall_score"),
+   overallStatus: text("overall_status").notNull(),
+@@ -1617,7 +1618,10 @@ export const healthSnapshotsTable = pgTable("health_snapshots", {
+   sourceReferences: jsonb("source_references").$type<string[]>().notNull().default([]),
+   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+ }, (table) => [
+-  uniqueIndex("health_snapshots_input_unique").on(table.motorcycleId, table.calculationVersion, table.inputFingerprint),
++  uniqueIndex("health_snapshots_legacy_input_unique").on(table.motorcycleId, table.calculationVersion, table.inputFingerprint).where(sql`${table.identityFormat} = 'LEGACY'`),
++  uniqueIndex("health_snapshots_canonical_input_unique").on(table.motorcycleId, table.ownershipEpoch, table.calculationVersion, table.identityFormat, table.inputFingerprint).where(sql`${table.identityFormat} = 'health-v9-option-b-1'`),
++  check("health_snapshots_identity_format_check", sql`${table.identityFormat} in ('LEGACY','health-v9-option-b-1')`),
++  check("health_snapshots_canonical_identity_check", sql`${table.identityFormat} <> 'health-v9-option-b-1' or (${table.calculationVersion} = '9.0.0' and ${table.inputFingerprint} ~ '^[0-9a-f]{64}$')`),
+   index("health_snapshots_motorcycle_calculated_idx").on(table.motorcycleId, table.calculatedAt),
+   check("health_snapshots_score_check", sql`${table.overallScore} is null or (${table.overallScore} between 0 and 100)`),
+   check("health_snapshots_coverage_check", sql`${table.evidenceCoverage} between 0 and 100`),
+diff --git b/lib/db/migrations/0064_health_identity_format_additive.sql b/lib/db/migrations/0064_health_identity_format_additive.sql
+new file mode 100644
+index 0000000..522400e
+--- /dev/null
++++ b/lib/db/migrations/0064_health_identity_format_additive.sql
+@@ -0,0 +1,11 @@
++-- REVIEW ONLY. Additive LEGACY-only phase; do not activate canonical writers.
++-- Operator must bound migration lock waits using separately qualified policy.
++-- No UPDATE, backfill, fingerprint rewrite or immutable-trigger change.
++ALTER TABLE public.health_snapshots
++  ADD COLUMN identity_format text NOT NULL DEFAULT 'LEGACY';
++ALTER TABLE public.health_snapshots
++  ADD CONSTRAINT health_snapshots_identity_format_check
++    CHECK (identity_format IN ('LEGACY','health-v9-option-b-1')),
++  ADD CONSTRAINT health_snapshots_canonical_identity_check
++    CHECK (identity_format <> 'health-v9-option-b-1'
++      OR (calculation_version = '9.0.0' AND input_fingerprint ~ '^[0-9a-f]{64}$'));
+diff --git b/lib/db/migrations/0065_health_identity_format_cutover.sql b/lib/db/migrations/0065_health_identity_format_cutover.sql
+new file mode 100644
+index 0000000..e24706c
+--- /dev/null
++++ b/lib/db/migrations/0065_health_identity_format_cutover.sql
+@@ -0,0 +1,14 @@
++-- REVIEW ONLY. Separate operator-controlled cutover, NOT the additive batch.
++-- Requires evidenced exclusion/drain of ALL old binaries and a compatible
++-- rollback binary. Shared postgres credentials and a custom flag are NOT proof.
++-- Operator must provide the separately qualified lock/statement budget.
++-- No CONCURRENTLY: the approved cutover is one transactional unit.
++CREATE UNIQUE INDEX health_snapshots_legacy_input_unique
++  ON public.health_snapshots (motorcycle_id,calculation_version,input_fingerprint)
++  WHERE identity_format = 'LEGACY';
++CREATE UNIQUE INDEX health_snapshots_canonical_input_unique
++  ON public.health_snapshots
++    (motorcycle_id,ownership_epoch,calculation_version,identity_format,input_fingerprint)
++  WHERE identity_format = 'health-v9-option-b-1';
++DROP INDEX public.health_snapshots_input_unique;
++ALTER TABLE public.health_snapshots ALTER COLUMN identity_format DROP DEFAULT;
+diff --git a/artifacts/api-server/src/routes/healthIntelligence.ts b/artifacts/api-server/src/routes/healthIntelligence.ts
+index daff09c..562b3c8 100644
+--- a/artifacts/api-server/src/routes/healthIntelligence.ts
++++ b/artifacts/api-server/src/routes/healthIntelligence.ts
+@@ -165,7 +165,7 @@ async function loadCalculation(db: any, motorcycleId: string, ownerId: string, a
+   };
+ }
+ async function persisted(db: any, motorcycleId: string, ownershipEpoch: string, inputFingerprint: string, context: { variant: string; market: string; language: string; severeUseConditions: readonly string[] }) {
+-  const row = (await db.execute(sql`select * from health_snapshots where motorcycle_id=${motorcycleId} and ownership_epoch=${ownershipEpoch} and calculation_version=${HEALTH_CALCULATION_VERSION} and input_fingerprint=${inputFingerprint} limit 1`)).rows[0];
++  const row = (await db.execute(sql`select * from health_snapshots where motorcycle_id=${motorcycleId} and ownership_epoch=${ownershipEpoch} and calculation_version=${HEALTH_CALCULATION_VERSION} and identity_format='LEGACY' and input_fingerprint=${inputFingerprint} limit 1`)).rows[0];
+   if (!row) return null;
+   const categories = (await db.execute(sql`select * from health_category_results where snapshot_id=${row.id} order by category_id limit 10`)).rows.map(categoryDto);
+   return dto(row, categories, context);
+@@ -194,11 +194,11 @@ async function calculateAndPersistUnshared(db: any, motorcycleId: string, ownerI
+     const existing = await persisted(tx, motorcycleId, loaded.ownership.id, loaded.inputFingerprint, context);
+     if (existing) return existing;
+     const inserted = (await tx.execute(sql`
+-       insert into health_snapshots (id,motorcycle_id,ownership_epoch,ownership_started_at,calculation_version,input_fingerprint,calculated_at,overall_score,overall_status,evidence_coverage,confidence,warnings,positive_factors,negative_factors,missing_evidence,source_references)
+-       values (${snapshotId},${motorcycleId},${loaded.ownership.id},${loaded.ownership.started_at},${HEALTH_CALCULATION_VERSION},${loaded.inputFingerprint},${result.calculatedAt},${result.overallScore},${result.overallStatus},${result.evidenceCoverage},${result.confidence},${JSON.stringify(result.warnings.slice(0, 20))},${JSON.stringify(result.positiveFactors.slice(0, 10))},${JSON.stringify(result.negativeFactors.slice(0, 10))},${JSON.stringify(result.missingEvidence.slice(0, 20))},${JSON.stringify(["PHASE7_MAINTENANCE","PHASE8_HISTORY"])})
+-      on conflict (motorcycle_id,calculation_version,input_fingerprint) do nothing returning *
++       insert into health_snapshots (id,motorcycle_id,ownership_epoch,ownership_started_at,calculation_version,identity_format,input_fingerprint,calculated_at,overall_score,overall_status,evidence_coverage,confidence,warnings,positive_factors,negative_factors,missing_evidence,source_references)
++       values (${snapshotId},${motorcycleId},${loaded.ownership.id},${loaded.ownership.started_at},${HEALTH_CALCULATION_VERSION},'LEGACY',${loaded.inputFingerprint},${result.calculatedAt},${result.overallScore},${result.overallStatus},${result.evidenceCoverage},${result.confidence},${JSON.stringify(result.warnings.slice(0, 20))},${JSON.stringify(result.positiveFactors.slice(0, 10))},${JSON.stringify(result.negativeFactors.slice(0, 10))},${JSON.stringify(result.missingEvidence.slice(0, 20))},${JSON.stringify(["PHASE7_MAINTENANCE","PHASE8_HISTORY"])})
++      on conflict (motorcycle_id,calculation_version,input_fingerprint) where identity_format='LEGACY' do nothing returning *
+     `)).rows[0];
+-    const winner = inserted ?? (await tx.execute(sql`select * from health_snapshots where motorcycle_id=${motorcycleId} and calculation_version=${HEALTH_CALCULATION_VERSION} and input_fingerprint=${loaded.inputFingerprint} limit 1`)).rows[0];
++    const winner = inserted ?? (await tx.execute(sql`select * from health_snapshots where motorcycle_id=${motorcycleId} and ownership_epoch=${loaded.ownership.id} and calculation_version=${HEALTH_CALCULATION_VERSION} and identity_format='LEGACY' and input_fingerprint=${loaded.inputFingerprint} limit 1`)).rows[0];
+     if (inserted) for (const category of result.categories) await tx.execute(sql`
+       insert into health_category_results (id,snapshot_id,category_id,score,status,confidence,evidence_coverage,positive_factors,negative_factors,warnings,missing_evidence,evidence_count)
+       values (${randomUUID()},${winner.id},${category.id},${category.score},${category.status},${category.confidence},${category.evidenceCoverage},${JSON.stringify(category.positiveFactors.slice(0, 10))},${JSON.stringify(category.negativeFactors.slice(0, 10))},${JSON.stringify(category.warnings.slice(0, 20))},${JSON.stringify(category.missingEvidence.slice(0, 20))},${category.evidenceCount})
+@@ -345,4 +345,4 @@ router.get("/motorcycles/:motorcycleId/health/history", async (req, res) => {
+     req.log?.error({ error, ownerId }, "Health history failed"); res.status(503).json({ error: "Health unavailable", code: "HEALTH_UNAVAILABLE" });
+   }
+ });
+-export default router;
+\ No newline at end of file
++export default router;
+diff --git a/docs/health-v9-source-timestamp-fidelity-adjudication.md b/docs/health-v9-source-timestamp-fidelity-adjudication.md
+index 56deb97..0820c70 100644
+--- a/docs/health-v9-source-timestamp-fidelity-adjudication.md
++++ b/docs/health-v9-source-timestamp-fidelity-adjudication.md
+@@ -171,20 +171,44 @@ No option is ranked. **Select C** because it follows the actual distinct consump
+ 
+ ## 13. Selected policy or blockers
+ 
+-**SOURCE_TIMESTAMP_BOUNDARY_POLICY — normative, not implemented**
+-
+-1. Ownership.startedAt identity uses the finite decoded application Date value from the current known timestamptz decoder. Preserve epoch/access independently.
+-2. Direct-service safeEvidence.recordedAt uses that same decoded scalar boundary. Preserve full-precision SQL selection effects through the captured rows/order and their existing identities.
+-3. History/lastCompletion.completedAt and evidence copied from it use exact captured JSON strings. Preserve all admitted spelling/fraction information.
+-4. Metadata.interval.dueDate follows Policy C plus the already-approved raw-string representation; no new admission or normalization.
+-5. Derived item dates and utcTimeBucket use actual producer-defined millisecond outputs. Full asOf remains unchanged and is not a new identity field.
+-6. Discarded submillisecond information is intentionally outside A/B scalar identity only. It is not globally irrelevant, erased from history, or discarded from SQL selection/string paths.
+-7. A/B equality is exact finite decoded millisecond equality; original instant equality is a different, unproved claim. Complete canonical equality still requires the whole admitted envelope.
+-8. Apply §7's path-specific range rules and §11's denials; no repair or default.
+-9. Source capture must establish the known path/decoder boundary. Unknown versions/representations deny proof rather than guessing compatibility.
+-10. Preserve original records, old snapshots and fingerprints; no legacy equivalence without separately approved proof.
+-
+-**No material timestamp path remains unresolved in this gate.** This supplies the source-boundary decision missing from the preceding report; it does not activate the reserved identity format or certify an implementation.
++**PROPOSED AMENDMENT — REVIEW ONLY, not activated**
++
++This corrects the direct-query premise in the historical sections above. The
++observed Drizzle raw-query producer emits timestamp strings, not the default-pg
++decoded Dates assumed there. Prior decoder experiments remain historical
++evidence; they do not prove the actual production-query boundary.
++
++1. Ownership.startedAt captures the exact query-returned string in a tagged
++   postgres-query-text cell for motorcycle_ownerships.started_at.
++2. Direct-service evidence captures the exact string for
++   maintenance_records.completed_at. Preserve SQL-selected identities/order.
++3. Current raw-query completion/history and completion-derived evidence use
++   that same column-specific tag. Genuine JSON producer strings remain their
++   original admitted JSON strings, not inferred from Date.parse success.
++4. No source value is converted, trimmed, padded, timezone-normalized, truncated
++   or rewritten. Database rendering is not the original rider's offset spelling.
++5. Numerical V9 parsing remains unchanged. Equal parsed milliseconds do not
++   establish identity equivalence. Derived ISO milliseconds/bucket stay unchanged.
++6. Candidate eligibility supports only actual known ISO timestamptz output:
++   years 0001–9999, valid calendar/time/offset fields, at most six fraction digits,
++   and finite Node Date parsing without altering the captured string. Infinity,
++   BC/expanded years, unsupported DateStyle/offset forms or unknown provenance
++   deny canonical proof; no repair or alternative decoder fallback.
++7. The new raw-query source contract explicitly binds the installed
++   drizzle-orm 0.45.2 / pg 8.22.0 producer, known ISO rendering and exact path.
++   Caller proof additionally covers every completion ID and ordered evidence
++   timestamp source. Proof literals declare preconditions; they do not establish
++   them. A future trusted loader must verify them before constructing cells.
++8. Existing decoded-Date fixtures retain their actual finite decoded boundary;
++   their old wire bytes are not relabeled as live-query proof. The two source
++   kinds remain distinguishable. The reserved identity format is not activated.
++9. Metadata dueDate admission/quarantine and derived output contracts remain
++   unchanged. Preserve all original metadata/lineage and raw historical roots.
++10. No legacy-to-canonical bridge, historical rewrite, numerical scoring change,
++    automatic retry or persistence fallback is authorized by this amendment.
++
++The tagged shape, exceptional eligibility and producer contract require separate
++review/authorization and cross-runtime qualification before implementation.
+ 
+ ## 14. Implementation boundary
+ 
+@@ -224,4 +248,4 @@ These are future requirements, not tests implemented or executed now.
+ 
+ Selected Option C with the explicit per-path boundaries in §13. Precision, range, capture authority, collapse semantics, historical loss and legacy denial are resolved for the scoped paths. No material blocker remains in this gate.
+ 
+-All five protected files remain unchanged. No production behavior changed. No canonical serializer, format activation, bridge or final Health closure follows. Stop after this gate.
+\ No newline at end of file
++All five protected files remain unchanged. No production behavior changed. No canonical serializer, format activation, bridge or final Health closure follows. Stop after this gate.
+diff --git b/artifacts/api-server/src/lib/healthFreshness.ts b/artifacts/api-server/src/lib/healthFreshness.ts
+new file mode 100644
+index 0000000..9cbf42e
+--- /dev/null
++++ b/artifacts/api-server/src/lib/healthFreshness.ts
+@@ -0,0 +1,68 @@
++import {
++  canonicalHealthIdentity,
++  type AdmittedHealthIdentity,
++  type IdentityCaptureProof,
++} from "./canonicalHealthIdentity";
++
++type CaptureScope = Readonly<{ ownerId: string; asOf: Date }>;
++
++export class HealthFreshnessChangedError extends Error {
++  readonly code = "HEALTH_INPUT_CHANGED";
++  constructor() {
++    super("Health admission changed before persistence");
++    this.name = "HealthFreshnessChangedError";
++  }
++}
++
++function instant(value: Date): number {
++  const milliseconds = Date.prototype.getTime.call(value);
++  if (!Number.isFinite(milliseconds)) throw new Error("Invalid Health calculation instant");
++  return milliseconds;
++}
++
++function principal(value: string): string {
++  if (typeof value !== "string" || value.length === 0) throw new Error("Missing trusted Health principal");
++  return value;
++}
++
++/**
++ * Comparison only: does not establish source admission, access or DB protection.
++ * The caller must prove those independently and hold final protection through
++ * commit. No API/raw-metadata entry point and no legacy-fingerprint bridge.
++ */
++export function captureHealthFreshness(
++  material: AdmittedHealthIdentity,
++  proof: IdentityCaptureProof,
++  scope: CaptureScope,
++) {
++  const ownerId = principal(scope.ownerId);
++  const asOfMilliseconds = instant(scope.asOf);
++  const utcTimeBucket = new Date(Math.floor(asOfMilliseconds / 900_000) * 900_000).toISOString();
++  const captured = canonicalHealthIdentity(material, proof);
++  if (captured.wire.utcTimeBucket !== utcTimeBucket) throw new Error("Health capture bucket mismatch");
++  // Object.freeze(Date) does not freeze its internal time, and a returned Buffer
++  // can be changed. Retain only private copied bytes and primitive scope values.
++  const c0Bytes = Buffer.from(captured.bytes);
++  const c0Digest = captured.digest;
++  const motorcycleId = captured.wire.motorcycleId;
++  const ownershipEpoch = captured.wire.ownership.epoch;
++
++  return Object.freeze({
++    digest: c0Digest,
++    motorcycleId,
++    ownershipEpoch,
++    calculationAsOf: new Date(asOfMilliseconds).toISOString(),
++    assertCurrent(
++      current: AdmittedHealthIdentity,
++      currentProof: IdentityCaptureProof,
++      currentScope: CaptureScope,
++    ): void {
++      if (principal(currentScope.ownerId) !== ownerId ||
++          instant(currentScope.asOf) !== asOfMilliseconds) {
++        throw new HealthFreshnessChangedError();
++      }
++      const reconstructed = canonicalHealthIdentity(current, currentProof);
++      if (!c0Bytes.equals(reconstructed.bytes)) throw new HealthFreshnessChangedError();
++    },
++  });
++}
+diff --git b/artifacts/api-server/src/lib/healthCanonicalSnapshotStore.ts b/artifacts/api-server/src/lib/healthCanonicalSnapshotStore.ts
+new file mode 100644
+index 0000000..56494c6
+--- /dev/null
++++ b/artifacts/api-server/src/lib/healthCanonicalSnapshotStore.ts
+@@ -0,0 +1,108 @@
++import { randomUUID } from "node:crypto";
++import { sql } from "drizzle-orm";
++import {
++  CALCULATION_VERSION, IDENTITY_FORMAT,
++  type AdmittedHealthIdentity, type IdentityCaptureProof,
++} from "./canonicalHealthIdentity";
++import { isPostgresQueryTimestamp } from "./canonicalHealthIdentitySchema";
++import { captureHealthFreshness, HealthFreshnessChangedError } from "./healthFreshness";
++import { resolveAccessibleMotorcycle } from "./garageAccess";
++import type { HealthCalculation } from "./healthEngine";
++
++type Admission = {
++  guard: ReturnType<typeof captureHealthFreshness>;
++  current: AdmittedHealthIdentity;
++  proof: IdentityCaptureProof;
++  scope: Readonly<{ ownerId: string; asOf: Date }>;
++  result: HealthCalculation;
++};
++
++function failure(code: string): Error & { code: string } {
++  return Object.assign(new Error(code), { code });
++}
++
++/**
++ * Non-activating store seam, not a transaction/admission engine.
++ * Caller MUST supply the bounded connection, qualified native protection,
++ * independently admitted C*, and C0 result from the same certified load.
++ * It MUST hold protection until acknowledged commit. This helper cannot prove
++ * those preconditions or turn caller proof literals into authorization.
++ */
++export async function storeCanonicalHealthSnapshot(tx: any, admission: Admission) {
++  const { guard, current, proof, scope } = admission;
++  const result = structuredClone(admission.result);
++  if (proof.sourceBoundary !== "health-v9-raw-query-text-1" ||
++      !isPostgresQueryTimestamp(current.ownership.startedAt, "motorcycle_ownerships.started_at")) {
++    throw failure("HEALTH_PRODUCTION_SOURCE_NOT_ADMITTED");
++  }
++  const t = await import("@workspace/db");
++  if (!await resolveAccessibleMotorcycle(tx, t, scope.ownerId, guard.motorcycleId)) return null;
++  const epoch = (await tx.execute(sql`
++    select id, started_at from motorcycle_ownerships
++    where motorcycle_id=${guard.motorcycleId} and owner_id=${scope.ownerId} and status='CURRENT'
++    limit 1
++  `)).rows[0];
++  if (epoch?.id !== guard.ownershipEpoch ||
++      epoch.started_at !== current.ownership.startedAt.value) throw new HealthFreshnessChangedError();
++  guard.assertCurrent(current, proof, scope);
++  if (result.calculatedAt !== guard.calculationAsOf ||
++      result.calculationVersion !== CALCULATION_VERSION) throw failure("HEALTH_RESULT_CAPTURE_MISMATCH");
++  const categoryIds = result.categories.map(category => category.id);
++  if (categoryIds.length !== 10 || new Set(categoryIds).size !== 10) throw failure("HEALTH_CATEGORY_SET_INVALID");
++
++  async function lookup() {
++    return (await tx.execute(sql`
++      select * from health_snapshots
++      where motorcycle_id=${guard.motorcycleId}
++        and ownership_epoch=${guard.ownershipEpoch}
++        and calculation_version=${CALCULATION_VERSION}
++        and identity_format='health-v9-option-b-1'
++        and input_fingerprint=${guard.digest}
++      limit 1
++    `)).rows[0];
++  }
++  let snapshot = await lookup();
++  if (!snapshot) {
++    const inserted = (await tx.execute(sql`
++      insert into health_snapshots
++        (id,motorcycle_id,ownership_epoch,ownership_started_at,calculation_version,
++         identity_format,input_fingerprint,calculated_at,overall_score,overall_status,
++         evidence_coverage,confidence,warnings,positive_factors,negative_factors,
++         missing_evidence,source_references)
++      values
++        (${randomUUID()},${guard.motorcycleId},${guard.ownershipEpoch},${epoch.started_at},
++         ${CALCULATION_VERSION},${IDENTITY_FORMAT},${guard.digest},${result.calculatedAt},
++         ${result.overallScore},${result.overallStatus},${result.evidenceCoverage},${result.confidence},
++         ${JSON.stringify(result.warnings.slice(0,20))},${JSON.stringify(result.positiveFactors.slice(0,10))},
++         ${JSON.stringify(result.negativeFactors.slice(0,10))},${JSON.stringify(result.missingEvidence.slice(0,20))},
++         ${JSON.stringify(["PHASE7_MAINTENANCE","PHASE8_HISTORY"])})
++      on conflict
++        (motorcycle_id,ownership_epoch,calculation_version,identity_format,input_fingerprint)
++      where identity_format='health-v9-option-b-1'
++      do nothing returning *
++    `)).rows[0];
++    snapshot = inserted ?? await lookup();
++    if (!snapshot) throw failure("HEALTH_CANONICAL_WINNER_MISSING");
++    if (inserted) for (const category of result.categories) await tx.execute(sql`
++      insert into health_category_results
++        (id,snapshot_id,category_id,score,status,confidence,evidence_coverage,
++         positive_factors,negative_factors,warnings,missing_evidence,evidence_count)
++      values
++        (${randomUUID()},${snapshot.id},${category.id},${category.score},${category.status},
++         ${category.confidence},${category.evidenceCoverage},
++         ${JSON.stringify(category.positiveFactors.slice(0,10))},${JSON.stringify(category.negativeFactors.slice(0,10))},
++         ${JSON.stringify(category.warnings.slice(0,20))},${JSON.stringify(category.missingEvidence.slice(0,20))},
++         ${category.evidenceCount})
++    `);
++  }
++  const categories = (await tx.execute(sql`
++    select * from health_category_results where snapshot_id=${snapshot.id}
++    order by category_id limit 11
++  `)).rows;
++  if (categories.length !== categoryIds.length ||
++      new Set(categories.map((row: any) => row.category_id)).size !== categoryIds.length ||
++      categories.some((row: any) => !categoryIds.includes(row.category_id))) {
++    throw failure("HEALTH_CANONICAL_CATEGORIES_INCOMPLETE");
++  }
++  return { snapshot, categories };
++}

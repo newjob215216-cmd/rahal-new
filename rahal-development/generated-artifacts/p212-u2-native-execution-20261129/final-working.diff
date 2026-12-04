@@ -1,0 +1,552 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.ts
+index 2751acc..f565116 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.ts
+@@ -6,7 +6,7 @@ import {freezeData} from '../serialization.ts';
+ import {CATALOG_BOUNDS28} from './inspectionLimitsA33.node.ts';
+ 
+ export const CATALOG_ALLOCATION_BINDINGS = Object.freeze({
+-  'catalogReaderA28.node.c':'1eedeb7cc6ddf5a66839a6ca868e084da0664935743f326b5e1b25fa3419ac8f',
++  'catalogReaderA28.node.c':'541b04e4bee9b1e67015b8b54e2d5c869021c75a89d06571130116ecca9778d4',
+   'catalogAcquireA28.node.ts':'14b81ea1b648e47f3926a2edbc83ba4e072a335a74f4e629088517fc4be4dcd6',
+   'boundedObservation.node.ts':'867c1e70b476c00883a38a34a3849d3c67242079da8f32bf1f579b20130a1f55',
+   'catalogBinary.node.ts':'db719cb546490e9fa160a7d0f9f215f03c9312d3e8735155670d0496f169fa7f',
+@@ -16,8 +16,8 @@ export const CATALOG_ALLOCATION_BINDINGS = Object.freeze({
+   'workerTransformA28.node.mjs':'66d91e7d4d502a6f7b5d0fab460acaed003e608f101d28502fe8dd5a23b48486',
+   'workerTransformA29.node.mjs':'0d5baa2ecc2ec0add6ee1f942deb723f2922823b2623636ec76228503b020bc8',
+   'inspectionAdmissionA29.node.ts':'e49af79cda3fdc90753d985b62630418b208353186288c8420ab353aeaee6c1d',
+-  'privateConnectionA29.node.ts':'7c0a91c733f6b6dd65b4ea180e83b8569cbfbbbd18c4d6cc7cd315fa83dcea9e',
+-  'productionInspectionSession.node.ts':'460dd74ee63d97ee154a7fc69f9f38c36c8d5572e1a342fc366ec6eb442a2168',
++  'privateConnectionA29.node.ts':'797c0e7fcb208e922afd86998cbb1ec5e65bca1b7b18a3b5e80a625a9aa30b5a',
++  'productionInspectionSession.node.ts':'3dc21837d901377fad2f5e8fc94216a3d258af80fc349c2be241f2c3b9a6544c',
+   'inspectionCleanup.node.ts':'985033bfbe4e00828c6a44e36726af3b5813935023c1b0c97c281697576ba83f',
+ } as const);
+ type File = keyof typeof CATALOG_ALLOCATION_BINDINGS;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c b/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
+index 4af8fd0..91beaee 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
+@@ -29,6 +29,9 @@ typedef struct {
+   sqlite3 *db,*original426;sqlite3_stmt *stmt;unsigned p,width,expected,count;
+   uint64_t bytes,rows,cells;int state,failed,refs,mainSchema;
+   int stepResult,finalizeResult,finalizeError,finalizing,destroying; /* private volatile state */
++  unsigned preparing,stepping,statementMetricsUnknown;
++  uint64_t preparedStatements,finalizedStatements,statementBytes,statementPeakBytes;
++  uint64_t observedVmSteps,observedSorts;
+   uint64_t preflightBytes,preflightRows;
+   sqlite3_int64 changes;A24Sha hash;
+   unsigned char row[ROWMAX];
+@@ -84,7 +87,47 @@ static int storage(unsigned p,unsigned c,int kind){
+     default:return c==1||c==3?kind==SQLITE_TEXT:kind==SQLITE_INTEGER;
+   }
+ }
++/* Project-owned statement boundary in the SAME engine and existing Reader
++ * arena. This is not a new issuer or an allocator hook. The existing whole
++ * engine/R39 admission still precedes production entry; implicit allocations,
++ * prepare-time peaks and native overhead remain UNKNOWN. All preflight and
++ * cursor statements now have one owned slot, including partial prepares. */
++static void statement_observe438(Reader *s){
++  if(!s->stmt)return;
++  int bytes=sqlite3_stmt_status(s->stmt,SQLITE_STMTSTATUS_MEMUSED,0);
++  int steps=sqlite3_stmt_status(s->stmt,SQLITE_STMTSTATUS_VM_STEP,1);
++  int sorts=sqlite3_stmt_status(s->stmt,SQLITE_STMTSTATUS_SORT,1);
++  if(bytes<0||steps<0||sorts<0||s->observedVmSteps>UINT64_MAX-(uint64_t)steps||
++    s->observedSorts>UINT64_MAX-(uint64_t)sorts){
++    s->statementMetricsUnknown=1;return;
++  }
++  s->statementBytes=(uint64_t)bytes;
++  if(s->statementBytes>s->statementPeakBytes)s->statementPeakBytes=s->statementBytes;
++  s->observedVmSteps+=(uint64_t)steps;s->observedSorts+=(uint64_t)sorts;
++}
++static int prepare_statement438(Reader *s,const char *sql,sqlite3_stmt **out,const char **tail){
++  if(!s||!s->db||!out||*out||s->stmt||s->failed||s->preparing||s->stepping||
++    s->finalizing||s->destroying||s->statementMetricsUnknown||s->preparedStatements==UINT64_MAX)
++    return SQLITE_MISUSE;
++  s->preparing=1;s->stepResult=SQLITE_OK;
++  int rc=sqlite3_prepare_v3(s->db,sql,-1,0,&s->stmt,tail);
++  s->preparing=0;*out=s->stmt;
++  if(s->stmt){s->preparedStatements++;statement_observe438(s);}
++  return s->failed||s->statementMetricsUnknown?SQLITE_ABORT:rc;
++}
++static int step_statement438(Reader *s,sqlite3_stmt *statement){
++  if(!s||!statement||statement!=s->stmt||s->preparing||s->stepping||
++    s->finalizing||s->destroying||s->failed||s->statementMetricsUnknown)return SQLITE_MISUSE;
++  s->stepping=1;
++  int rc=sqlite3_step(statement);
++  s->stepping=0;s->stepResult=rc;statement_observe438(s);
++  return s->failed||s->statementMetricsUnknown?SQLITE_ABORT:rc;
++}
+ static int finalize_statement28(Reader *s){
++  if(s->preparing||s->stepping||s->finalizing){
++    s->failed=1;return SQLITE_MISUSE;
++  }
++  statement_observe438(s);
+   sqlite3_stmt *owned=s->stmt;
+   int evaluation=s->stepResult;
+   s->stmt=NULL; /* Consume ownership BEFORE SQLite may invoke callbacks. */
+@@ -93,6 +136,8 @@ static int finalize_statement28(Reader *s){
+     int rc=sqlite3_finalize(owned);
+     s->finalizing=0;
+     s->finalizeResult=rc;
++    s->finalizedStatements++;
++    s->statementBytes=0; /* API consumed this statement, NOT an R39 refund. */
+     /* finalize destroys the statement even when it reports its last
+      * evaluation error. Primary/extended forms of that error are not a
+      * second cleanup failure. An unexpected return remains terminal, but
+@@ -114,7 +159,8 @@ static void fail(sqlite3_context *c,Reader *s,const char *why){
+   sqlite3_result_error(c,why,-1);
+ }
+ static int consistent(Reader *s){
+-  return s->db&&s->refs>0&&!s->finalizing&&!s->destroying&&
++  return s->db&&s->refs>0&&!s->statementMetricsUnknown&&
++    !s->preparing&&!s->stepping&&!s->finalizing&&!s->destroying&&
+     !s->failed&&!sqlite3_get_autocommit(s->db)&&sqlite3_total_changes64(s->db)==s->changes&&
+     catalog_limits38_profile(s->db,0,s->mainSchema?0:1)&&
+     (!s->mainSchema||r426_readonly426(s->original426,s->db));
+@@ -138,16 +184,16 @@ static int preflight407(Reader *s){
+     if(!query(p,base,&width,&expected,s->mainSchema)||!width||width>8)return 0;
+     if(p==0||p>=84){
+       sqlite3_stmt *scalar=NULL;
+-      if(sqlite3_prepare_v3(s->db,base,-1,0,&scalar,NULL)!=SQLITE_OK||!scalar){
+-        if(scalar)sqlite3_finalize(scalar);
++      if(prepare_statement438(s,base,&scalar,NULL)!=SQLITE_OK||!scalar){
++        if(scalar)(void)finalize_statement28(s);
+         return 0;
+       }
+-      int ok=sqlite3_step(scalar)==SQLITE_ROW&&
++      int ok=step_statement438(s,scalar)==SQLITE_ROW&&
+         sqlite3_column_type(scalar,0)==SQLITE_INTEGER;
+       sqlite3_int64 value=ok?sqlite3_column_int64(scalar,0):0;
+       ok=ok&&value>=-A22_SAFE&&value<=A22_SAFE&&(!p?value==0:1)&&
+-        sqlite3_step(scalar)==SQLITE_DONE;
+-      if(sqlite3_finalize(scalar)!=SQLITE_OK)ok=0;
++        step_statement438(s,scalar)==SQLITE_DONE;
++      if(finalize_statement28(s)!=SQLITE_OK)ok=0;
+       if(!ok||total>TOTALMAX-25)return 0;
+       total+=25;rows++;continue;
+     }
+@@ -183,19 +229,19 @@ static int preflight407(Reader *s){
+     }
+     if(!append407(sql,sizeof(sql),&at,"),0) FROM p"))return 0;
+     sqlite3_stmt *stmt=NULL;const char *tail=NULL;
+-    if(sqlite3_prepare_v3(s->db,sql,-1,0,&stmt,&tail)!=SQLITE_OK||!stmt||!tail||*tail){
+-      if(stmt)sqlite3_finalize(stmt);
++    if(prepare_statement438(s,sql,&stmt,&tail)!=SQLITE_OK||!stmt||!tail||*tail){
++      if(stmt)(void)finalize_statement28(s);
+       return 0;
+     }
+-    int ok=sqlite3_step(stmt)==SQLITE_ROW;
++    int ok=step_statement438(s,stmt)==SQLITE_ROW;
+     sqlite3_int64 v[5]={0};
+     for(unsigned k=0;ok&&k<5;k++){
+       ok=sqlite3_column_type(stmt,k)==SQLITE_INTEGER;
+       v[k]=sqlite3_column_int64(stmt,k);if(v[k]<0)ok=0;
+     }
+     ok=ok&&v[0]==expected&&v[1]<=CELLMAX&&v[3]<=ROWMAX&&!v[4]&&
+-      sqlite3_step(stmt)==SQLITE_DONE;
+-    if(sqlite3_finalize(stmt)!=SQLITE_OK)ok=0;
++      step_statement438(s,stmt)==SQLITE_DONE;
++    if(finalize_statement28(s)!=SQLITE_OK)ok=0;
+     if(!ok||total>TOTALMAX-12||(uint64_t)v[2]>TOTALMAX-total-12||
+       rows>8192-(uint64_t)expected)return 0;
+     total+=12+(uint64_t)v[2];rows+=expected;
+@@ -240,14 +286,14 @@ static void begin(sqlite3_context *c,int argc,sqlite3_value **argv){
+   const char *inventory_sql=s->mainSchema?
+     "SELECT count(*),sum(type='table'),sum(type='index'),sum(type='trigger'),sum(type='view') FROM main.sqlite_schema":
+     "SELECT count(*),sum(type='table'),sum(type='index'),sum(type='trigger'),sum(type='view') FROM scratch.sqlite_schema";
+-  if(sqlite3_prepare_v3(s->db,inventory_sql,-1,0,&inventory,NULL)!=SQLITE_OK||!inventory){
+-    if(inventory)sqlite3_finalize(inventory);
++  if(prepare_statement438(s,inventory_sql,&inventory,NULL)!=SQLITE_OK||!inventory){
++    if(inventory)(void)finalize_statement28(s);
+     fail(c,s,"A34_CATALOG_INVENTORY_PREPARE");return;
+   }
+-  int inventory_ok=sqlite3_step(inventory)==SQLITE_ROW&&sqlite3_column_int(inventory,0)==63&&
++  int inventory_ok=step_statement438(s,inventory)==SQLITE_ROW&&sqlite3_column_int(inventory,0)==63&&
+     sqlite3_column_int(inventory,1)==9&&sqlite3_column_int(inventory,2)==54&&
+-    sqlite3_column_int(inventory,3)==0&&sqlite3_column_int(inventory,4)==0&&sqlite3_step(inventory)==SQLITE_DONE;
+-  if(sqlite3_finalize(inventory)!=SQLITE_OK)inventory_ok=0;
++    sqlite3_column_int(inventory,3)==0&&sqlite3_column_int(inventory,4)==0&&step_statement438(s,inventory)==SQLITE_DONE;
++  if(finalize_statement28(s)!=SQLITE_OK)inventory_ok=0;
+   if(!inventory_ok){fail(c,s,"A34_EXACT_PHYSICAL_INVENTORY");return;}
+   if(!preflight407(s)){fail(c,s,"A407_PREMATERIALIZATION_CATALOG_BOUND");return;}
+   s->changes=sqlite3_total_changes64(s->db);s->state=1;a24sha_init(&s->hash);sqlite3_result_int(c,ROWMAX);
+@@ -272,11 +318,11 @@ static void next(sqlite3_context *c,int argc,sqlite3_value **argv){
+       s->stepResult=SQLITE_OK; /* New, unevaluated statement. */
+       char sql[512];const char *tail=NULL;
+       if(!query(s->p,sql,&s->width,&s->expected,s->mainSchema)||
+-        sqlite3_prepare_v3(s->db,sql,-1,0,&s->stmt,&tail)!=SQLITE_OK||!s->stmt||!tail||*tail||
++        prepare_statement438(s,sql,&s->stmt,&tail)!=SQLITE_OK||!s->stmt||!tail||*tail||
+         sqlite3_column_count(s->stmt)!=(int)s->width){fail(c,s,"A28_CATALOG_PREPARE");return;}
+       s->count=0;put(s->row,s->p,4);put(s->row+4,s->width,2);put(s->row+6,0,2);put(s->row+8,s->expected,4);send_row28(c,s,12);return;
+     }
+-    int rc=sqlite3_step(s->stmt);s->stepResult=rc;
++    int rc=step_statement438(s,s->stmt);
+     if(rc==SQLITE_DONE){
+       if(s->count!=s->expected){fail(c,s,"A28_INCOMPLETE_PROJECTION");return;}
+       if(finalize_statement28(s)!=SQLITE_OK||s->failed){
+@@ -319,6 +365,7 @@ static void next(sqlite3_context *c,int argc,sqlite3_value **argv){
+ static void finish(sqlite3_context *c,int argc,sqlite3_value **argv){
+   (void)argc;(void)argv;Reader *s=sqlite3_user_data(c);
+   if(!consistent(s)||s->state!=3||s->stmt||s->p!=86||
++    s->preparedStatements!=s->finalizedStatements||
+     s->bytes!=s->preflightBytes||s->rows!=s->preflightRows){fail(c,s,"A28_INCOMPLETE_OBSERVATION");return;}
+   char hash[65],receipt[256];a24sha_final(&s->hash,hash);s->state=4;
+   int n=snprintf(receipt,sizeof(receipt),"{\"abi\":\"RAHAL28/ROW-BODY/1\",\"bodyBytes\":%llu,\"rows\":%llu,\"cells\":%llu,\"sha256\":\"%s\",\"projections\":86}",
+@@ -359,6 +406,8 @@ static void destroy(void *value){
+   if(--s->refs)return;
+   s->destroying=1;s->failed=1;
+   (void)finalize_statement28(s);
++  if(s->stmt||s->preparing||s->stepping||s->finalizing||
++    s->preparedStatements!=s->finalizedStatements)return; /* Never recycle an unretired payload. */
+   r426_source_destructor426(s->original426);
+   memset(s,0,sizeof(*s));atomic_flag_clear_explicit(&reader_claim405,memory_order_release);
+ }
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c b/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c
+index 2ec5d4a..7eca239 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c
+@@ -8,7 +8,8 @@
+ #include <string.h>
+ #include "authorityA28.node.h"
+ #define MAGIC29 0x524148414c323900ULL
+-enum Phase29 {IDLE29,READ29,CONTROL29,PREPARE29,SEALED29,BOUND29,EXECUTED29,UNKNOWN29,CLOSED29};
++enum Phase29 {IDLE29,READ29,CONTROL29,PREPARE29,SEALED29,BOUND29,EXECUTED29,UNKNOWN29,CLOSED29,
++ READ_PREPARING29,READ_BOUND29,READ_DONE29,READ_FAILED29};
+ typedef struct {int code;char fields[4][256];unsigned nulls;} Action29;
+ typedef struct Module29 Module29;
+ typedef struct Host29 {
+@@ -54,6 +55,9 @@ static int expire(Host29 *h,enum Phase29 p){
+ static void finalize(napi_env env,void *data,void *hint){
+   (void)hint;Host29 *h=data;Module29 *m=h->module;
+   if(env!=h->env){h->referenceUncertain=1;h->phase=UNKNOWN29;return;}
++  if(h->phase==READ_PREPARING29||h->phase==READ_BOUND29||
++    h->phase==READ_DONE29||h->phase==READ_FAILED29)
++    h->referenceUncertain=1; /* GC is not a statement-close acknowledgement. */
+   if(!expire(h,CLOSED29)||!delete_reference29(h,&h->database))return;
+   /* An uncertain native reference is not a recycled slot. Retain its module
+    * claim/payload until process exit rather than report successful release. */
+@@ -166,7 +170,7 @@ static napi_value authorize(napi_env env,napi_callback_info info){
+   if(code==24||code==25)ok=0;
+   int yes=0;
+   if(ok&&h->phase==CONTROL29)yes=code==22&&!strcmp(f[0],h->control)&&nulls==14;
+-  else if(ok&&h->phase==READ29){
++  else if(ok&&(h->phase==READ29||h->phase==READ_PREPARING29||h->phase==READ_BOUND29)){
+     /* Compilation only. Never SQL/reentry from this callback. */
+     yes=code==21||(code==20&&!strcmp(f[2],"main")&&(nulls&8))||
+       (code==31&&(nulls&8)&&(!strcmp(f[1],"length")||!strcmp(f[1],"typeof")||
+@@ -187,6 +191,53 @@ static napi_value authorize(napi_env env,napi_callback_info info){
+     return refusal(env,"AUTHORIZATION_RESULT_UNCERTAIN");
+   return result; /* no SQLITE_IGNORE, never an uninitialized N-API value */
+ }
++/* One retained read slot in the EXISTING native context, not a parallel
++ * ledger. Whole-engine R39 admission remains the caller's closed gate.
++ * This binds actual prepare/evaluation/finalization to its exact transaction,
++ * digest and N-API statement identity; no hidden sqlite3* is inferred. */
++static napi_value read_prepare29(napi_env env,napi_callback_info info){
++  size_t n=3;napi_value a[3];double tx=0;char digest[65];
++  if(napi_get_cb_info(env,info,&n,a,NULL,NULL)!=napi_ok)return refusal(env,"READ_ARGUMENTS");
++  Host29 *h=n?context(env,a[0]):NULL;
++  if(n!=3||!h||h->phase!=READ29||h->statement||
++    napi_get_value_double(env,a[1],&tx)!=napi_ok||tx!=(double)h->transaction||
++    !text(env,a[2],digest,sizeof(digest))||strlen(digest)!=64||
++    strspn(digest,"0123456789abcdef")!=64)return refusal(env,"READ_PREPARE_IDENTITY");
++  memcpy(h->sql,digest,sizeof(digest));h->phase=READ_PREPARING29;return nothing(env);
++}
++static napi_value read_bind29(napi_env env,napi_callback_info info){
++  size_t n=3;napi_value a[3];char digest[65];napi_valuetype type;
++  if(napi_get_cb_info(env,info,&n,a,NULL,NULL)!=napi_ok)return refusal(env,"READ_ARGUMENTS");
++  Host29 *h=n?context(env,a[0]):NULL;
++  if(n!=3||!h||h->phase!=READ_PREPARING29||h->statement||
++    napi_typeof(env,a[1],&type)!=napi_ok||type!=napi_object||
++    !text(env,a[2],digest,sizeof(digest))||strcmp(digest,h->sql))
++    return refusal(env,"READ_STATEMENT_OR_DIGEST");
++  if(napi_create_reference(env,a[1],1,&h->statement)!=napi_ok){
++    h->referenceUncertain=1;h->phase=UNKNOWN29;return refusal(env,"READ_REFERENCE_UNCERTAIN");
++  }
++  h->phase=READ_BOUND29;return nothing(env);
++}
++static napi_value read_done29(napi_env env,napi_callback_info info){
++  size_t n=3;napi_value a[3];bool success=false;
++  if(napi_get_cb_info(env,info,&n,a,NULL,NULL)!=napi_ok)return refusal(env,"READ_ARGUMENTS");
++  Host29 *h=n?context(env,a[0]):NULL;
++  if(n!=3||!h||h->phase!=READ_BOUND29||!same(env,h->statement,a[1])||
++    napi_get_value_bool(env,a[2],&success)!=napi_ok)return refusal(env,"READ_RESULT_IDENTITY");
++  h->phase=success?READ_DONE29:READ_FAILED29;return nothing(env);
++}
++static napi_value read_closed29(napi_env env,napi_callback_info info){
++  size_t n=3;napi_value a[3];bool success=false;
++  if(napi_get_cb_info(env,info,&n,a,NULL,NULL)!=napi_ok)return refusal(env,"READ_ARGUMENTS");
++  Host29 *h=n?context(env,a[0]):NULL;
++  if(n!=3||!h||(h->phase!=READ_DONE29&&h->phase!=READ_FAILED29)||
++    !same(env,h->statement,a[1])||napi_get_value_bool(env,a[2],&success)!=napi_ok)
++    return refusal(env,"READ_CLOSE_IDENTITY");
++  if(!success){h->referenceUncertain=1;h->phase=UNKNOWN29;return nothing(env);}
++  int failed=h->phase==READ_FAILED29;
++  if(!delete_reference29(h,&h->statement))return refusal(env,"READ_REFERENCE_RELEASE_UNCERTAIN");
++  h->phase=failed?UNKNOWN29:READ29;return nothing(env);
++}
+ static napi_value prepare(napi_env env,napi_callback_info info){
+   size_t n=8;napi_value a[8];
+   if(napi_get_cb_info(env,info,&n,a,NULL,NULL)!=napi_ok)return refusal(env,"CALLBACK_ARGUMENTS");
+@@ -239,6 +290,10 @@ static napi_value invalidate(napi_env env,napi_callback_info info){
+   if(napi_get_cb_info(env,info,&n,a,NULL,NULL)!=napi_ok)return refusal(env,"CALLBACK_ARGUMENTS");
+   Host29 *h=n==1?context_any(env,a[0]):NULL;
+   if(h){
++    if(h->phase==READ_PREPARING29||h->phase==READ_BOUND29||
++      h->phase==READ_DONE29||h->phase==READ_FAILED29){
++      h->referenceUncertain=1;h->phase=UNKNOWN29;return boolean(env,0);
++    }
+     if(!expire(h,CLOSED29)||!delete_reference29(h,&h->database))return boolean(env,0);
+   }
+   return boolean(env,h&&!h->referenceUncertain);
+@@ -280,6 +335,8 @@ static napi_value init(napi_env env,napi_value exports){
+     {"create",0,create,0,0,0,napi_default,0},{"begin",0,begin,0,0,0,napi_default,0},
+     {"control",0,control,0,0,0,napi_default,0},{"controlDone",0,control_done,0,0,0,napi_default,0},
+     {"authorize",0,authorize,0,0,0,napi_default,0},{"prepare",0,prepare,0,0,0,napi_default,0},
++    {"readPrepare",0,read_prepare29,0,0,0,napi_default,0},{"readBind",0,read_bind29,0,0,0,napi_default,0},
++    {"readDone",0,read_done29,0,0,0,napi_default,0},{"readClosed",0,read_closed29,0,0,0,napi_default,0},
+     {"seal",0,seal,0,0,0,napi_default,0},{"bindStatement",0,bind_statement,0,0,0,napi_default,0},
+     {"consume",0,consume,0,0,0,napi_default,0},{"invalidate",0,invalidate,0,0,0,napi_default,0},
+     {"quarantine",0,quarantine,0,0,0,napi_default,0}};
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianHoldersA428.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianHoldersA428.node.h
+index 8c87a63..cdb3d07 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianHoldersA428.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianHoldersA428.node.h
+@@ -64,7 +64,15 @@ static R428Holders r428_local_holders(uint64_t epoch,uint64_t ns,uint64_t genera
+    if(s->poisoned||a->poisoned)v.unknown|=R428_SESSION;
+    if(s->observation.state&&s->observation.state!=R418_OBS_TERMINAL)v.unknown|=R428_REFERENCE;
+   }
+-  for(unsigned n=0;n<R415_REFS;n++){
++   /* SCM_RIGHTS may already own a descriptor before reference binding.
++    * Inspect the actual receive workspace, even for an invalid/dead session.
++    * Pending/invalid transfer identity is unknown, never terminal authority. */
++   if(s->packet.fdCount){
++    v.unknown|=R428_ALIAS;
++    for(unsigned n=0;n<s->packet.fdCount&&n<4;n++)
++     if(s->packet.fds[n]>=0){v.open|=R428_ALIAS;v.aliases++;}
++   }
++   for(unsigned n=0;n<R415_REFS;n++){
+    const R415Reference *r=&s->refs[n];
+    if(!r->object)continue;
+    v.references++;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h
+index 950631c..69a8644 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h
+@@ -170,6 +170,25 @@ static void r415_service_quarantine(void){
+  for(unsigned i=0;i<R417_SESSIONS;i++)
+   if(r417_services[i].identity.live)r417_session_quarantine(&r417_services[i]);
+ }
++/* Necessary LOCAL evidence only. A successful reap is not an OFD/VMA/COW,
++ * fork-descendant, provider or canonical-resource release acknowledgement.
++ * These are the existing actual native reference records, not a new table. */
++static int r417_session_local_drained(const R415Service *s){
++ if(!s||s->poisoned||s->identity.poisoned||s->packet.fdCount||
++   (s->identity.lifecycle&R418_CLOSE_UNCERTAIN)||
++   (s->observation.state&&s->observation.state!=R418_OBS_TERMINAL))return 0;
++ for(unsigned i=0;i<R415_REFS;i++){
++  const R415Reference *r=&s->refs[i];
++  if(!r->object)continue;
++  if(!r->connection||!r->terminal||r->dirty||r->operationState||
++    r->fd>=0||!r->closed||r->ticket||r->lock)return 0;
++  if(r->shared.identity.lease&&(r->shared.state!=R420_MAP_TERMINAL||
++    r->shared.cleanup||r->shared.pendingSequence||r->shared.reserved||
++    r->shared.mapped[0]||r->shared.mapped[1]||
++    r->shared.sharedLocks||r->shared.exclusiveLocks))return 0;
++ }
++ return 1;
++}
+ static int r417_service_maintenance(void){
+  /* Fixed table, no blocking wait and no socket-EOF-as-reap shortcut.
+   * The kernel pidfd identifies our exact unreaped child even after exit.
+@@ -186,13 +205,16 @@ static int r417_service_maintenance(void){
+   }
+   if(!ready)continue;
+   if(!(p.revents&POLLIN)){r417_session_quarantine(s);sound=0;continue;}
+-  r417_session_quarantine(s);
++   int drained=r417_session_local_drained(s);
+   siginfo_t exited={0};
+   if(waitid(P_PIDFD,(id_t)a->pidfd,&exited,WEXITED|WNOHANG)||
+     exited.si_pid!=a->actor||
+     (exited.si_code!=CLD_EXITED&&exited.si_code!=CLD_KILLED&&exited.si_code!=CLD_DUMPED)){
+-   sound=0;continue;
++    r417_session_quarantine(s);sound=0;continue;
+   }
++   if(!drained||exited.si_code!=CLD_EXITED||exited.si_status)
++    r417_session_quarantine(s);
++   int sessionSound=1;
+   a->lifecycle|=R418_ACTOR_REAPED;
+   a->exitCode=exited.si_code;a->exitStatus=exited.si_status;
+   /* Reconcile the launcher's separately owned pidfd after this exact
+@@ -205,23 +227,26 @@ static int r417_service_maintenance(void){
+    matchingLaunch++;
+    if(launch->pid!=a->actor||slot->actorStart!=a->start||
+      launch->state!=R418_LAUNCH_ACTOR_AUTHENTICATED){
+-    launch->state=R418_LAUNCH_UNCERTAIN;sound=0;continue;
++     launch->state=R418_LAUNCH_UNCERTAIN;sessionSound=0;continue;
+    }
+    int closed=r418_launch_close(&launch->pidfd)&
+     r418_launch_close(&launch->statusRead)&r418_launch_close(&launch->statusWrite);
+    launch->state=closed?R418_LAUNCH_REAPED:R418_LAUNCH_UNCERTAIN;
+-   if(!closed)sound=0;
++    if(!closed)sessionSound=0;
+   }
+-  if(matchingLaunch!=1)sound=0;
++   if(matchingLaunch!=1)sessionSound=0;
+   /* No close retry: the consumed number can never be applied to a reused
+    * descriptor. A close error remains explicitly uncertain in inventory. */
+   int socket=a->socket,pidfd=a->pidfd;a->socket=a->pidfd=-1;
+   if(!close(socket))a->lifecycle|=R418_SOCKET_CLOSED;
+-  else {a->lifecycle|=R418_CLOSE_UNCERTAIN;sound=0;}
++   else {a->lifecycle|=R418_CLOSE_UNCERTAIN;sessionSound=0;}
+   if(!close(pidfd))a->lifecycle|=R418_PIDFD_CLOSED;
+-  else {a->lifecycle|=R418_CLOSE_UNCERTAIN;sound=0;}
++   else {a->lifecycle|=R418_CLOSE_UNCERTAIN;sessionSound=0;}
+   if(bootstrap403.references.ready&&!bootstrap403.references.uncertain&&
+-    !r418_reference_commit(&bootstrap403))sound=0;
++     !r418_reference_commit(&bootstrap403)){
++    bootstrap403.references.uncertain=1;sessionSound=0;
++   }
++   if(!sessionSound){r417_session_quarantine(s);sound=0;}
+   /* Deliberately retain the session record. Exact reap is not permission
+    * to discard unresolved file/mapping/actor-budget or provider holds. */
+  }
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+index 454ccc4..352efb8 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+@@ -1107,7 +1107,8 @@ int main(int argc,char **argv){
+     struct pollfd channels417[R417_SESSIONS];R415Service *selected417=NULL;
+     for(unsigned i=0;i<R417_SESSIONS;i++){
+       R415Service *s=&r417_services[i];
+-      if(s->identity.live&&!s->poisoned&&!r417_channel_same(&s->identity)){
++      if(s->identity.live&&!s->poisoned&&
++        !(s->identity.lifecycle&R418_ACTOR_REAPED)&&!r417_channel_same(&s->identity)){
+         r417_session_quarantine(s);
+         if(s==primary417){quarantine_recovery();return 0;}
+       }
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
+index a83e838..df23a6d 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
+@@ -7,6 +7,7 @@ import {registerGuardianAnchor413} from './guardianAnchorA413.node.ts';
+ import {guardianSqliteUri413} from './guardianSqliteUriA413.node.ts';
+ import {requireWholeInspectionMaterialization29} from './inspectionAdmissionA29.node.ts';
+ import {withInspectionCleanup} from './inspectionCleanup.node.ts';
++import {executeOwnedRead29,type NativeReadBoundary29} from './ownedReadStatement.node.ts';
+ import {insist,AmbiguousCommitError,INVOCATION_FIELDS,JOURNAL_FIELDS,parseInvocationImage,
+   invocationProjectionImage,journalImage,validateJournalShape,type InvocationProjection,type InvocationEvent} from './model.ts';
+ import type {Binding,Row} from './store.ts';
+@@ -15,7 +16,7 @@ type Statement={get(...v:Binding[]):Row|undefined;all(...v:Binding[]):Row[];run(
+ type Database={setAuthorizer(cb:(a:number,b:string|null,c:string|null,d:string|null,e:string|null)=>number):void;
+   readonly limits:{readonly attach:number};
+   exec(s:string):void;prepare(s:string):Statement;close():void};
+-export interface NativeObjectHost29 {
++export interface NativeObjectHost29 extends NativeReadBoundary29 {
+   create(db:object):object;begin(h:object,db:object):number;control(h:object,tx:number,s:string):void;
+   controlDone(h:object,success:boolean):void;authorize(h:object,...action:(number|string|null)[]):number;
+   prepare(h:object,tx:number,cap:object|undefined,plan:string,sql:string,bindings:string,resource:string,actions:unknown):void;
+@@ -61,7 +62,8 @@ export function loadNativeHost29(path:string,digest:string,
+     // A single quarantine method is not the private host contract. Validate
+     // every actual caller before installation, without invoking export getters.
+     for(const key of ['create','begin','control','controlDone','authorize','prepare',
+-      'seal','bindStatement','consume','postRead','invalidate','quarantine'] as const){
++       'seal','bindStatement','consume','postRead','invalidate','quarantine',
++       'readPrepare','readBind','readDone','readClosed'] as const){
+       const descriptor=Object.getOwnPropertyDescriptor(host,key);
+       insist(descriptor&&'value'in descriptor&&typeof descriptor.value==='function',
+         'A29_NATIVE_HOST_EXPORT:'+key);
+@@ -185,8 +187,8 @@ export function openStoreConnection29(path:string):PrivateConnection29{
+     catch{try{native.controlDone(handle,false);}catch{/* invalidate below */}return unknown();}
+   };
+   const read=(sql:string,values:Binding[],all:boolean)=>{
+-    check();const stmt=db.prepare(sql);
+-    return withInspectionCleanup(()=>all?stmt.all(...values):stmt.get(...values),()=>stmt.close());
++    check();
++    return executeOwnedRead29(native,handle,transaction,sql,values,all,s=>db.prepare(s));
+   };
+   const execute=(token:CompiledOperation29):never=>{
+     const plan=operationForPrivateHost29(token);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts
+index d36a242..ba3ff3e 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts
+@@ -19,13 +19,16 @@ export const RUNTIME_ALLOCATION_BINDINGS=Object.freeze({
+   'jsonParser.ts':'61a85ff0387eccbc056fcc1ae1c11f9271b509a0b62beb8689ebefc8fc8e9375',
+   'runtimeTraceA28.node.c':'734abc6a63858d18623c36e4539e922ef8898b2e6badf26dacdf5622e2ab26ec',
+   'inspectionMemory.node.ts':'087b3592568bc94bcfc41f3fc1dea83a6255735ac22a2a188b82d0ad6606cba3',
+-  'connectionHostA29.node.c':'95edebae621eb09ce9aa26720cbce5ea5270d382db515fb4b6ed5d0cbd36e939',
+-  'guardianServiceA415.node.h':'b330e0266283287fc2ca503b22c60aafad3dd6bf8706a5f88468d3e36aec98c7',
++  'connectionHostA29.node.c':'ee1dd3dfc24806c9b0cbb0219f81074fde8cbb0ace18616d989535e9bc6f1d03',
++  'guardianServiceA415.node.h':'6825453311e9ce7b0b64b8b2736b4bd994cd6b81d70d5b07a62c5b98a644938c',
++  'guardianHoldersA428.node.h':'0167885f987028b28267e8f49a6bbb42cf4a541e7f5cdaef2a5a298e4f0a021d',
++  'catalogReaderA28.node.c':'541b04e4bee9b1e67015b8b54e2d5c869021c75a89d06571130116ecca9778d4',
++  'ownedReadStatement.node.ts':'d85a3ee66c9e9ef2fb2dc6ed786d9dd441ed54d9e31c84800d37fb53c9de91ef',
+   'guardianSharedA420.node.h':'95fb5232457a41e5df00d80414c0f65ff739e7a17b34765a363e9b4cdf6cc233',
+   'localPoolA405.node.h':'b1b7b51b42a5f345e202081bc214a39c4736b7ff5d09f0664c4824cf2c50403e',
+   'metadataLifecycleWave2.node.h':'00c9df96bb42bfe04d5947c4f28abd77933039aa96b71057886f9316642000c9',
+   'localStorageA40.node.h':'7eb6556798ff8e57412dbb8ba3d4ebf4ae45dfced66be77226c41d2ada9cd1e0',
+-  'privateConnectionA29.node.ts':'440b08d9f463b8a1a542b5a60577804a14c6c4c689b2129b195ba584faf339c5',
++  'privateConnectionA29.node.ts':'797c0e7fcb208e922afd86998cbb1ec5e65bca1b7b18a3b5e80a625a9aa30b5a',
+   'pinnedImageA415.node.ts':'ad1eb2dfea2e872d794d5114d3e942768e9eeefd5ea3747fe940868bee5455d6',
+ } as const);
+ type File=keyof typeof RUNTIME_ALLOCATION_BINDINGS;
+@@ -39,12 +42,28 @@ const trace='runtimeClosureA28.node.ts',mapping='mappingEvidenceA33.node.ts',
+   host='connectionHostA29.node.c',service='guardianServiceA415.node.h',
+   shared='guardianSharedA420.node.h',local='localStorageA40.node.h',
+   connection='privateConnectionA29.node.ts',pin='pinnedImageA415.node.ts',
+-  backup='productionBackupA426.node.h';
++  backup='productionBackupA426.node.h',reader='catalogReaderA28.node.c',
++  owned='ownedReadStatement.node.ts',holders='guardianHoldersA428.node.h';
+ 
+ // Each row is a manually examined producer, not a creator-name auto-approval.
+ // Scanner lexical names for class field initializers are <module>; semantic
+ // symbols below explicitly identify the per-instance initializer instead.
+ const SPECS:readonly Spec[]=[
++  [reader,'prepare_statement438','sqlite3_prepare_v3',1,'int rc=sqlite3_prepare_v3(s->db,sql,-1,0,&s->stmt,tail);','sqlite3_prepare_v3','SQLITE','actual preflight/inventory/cursor same-engine prepare; one owned slot BEFORE prepare, partial output retained, reentry refused; whole-engine/native/V8/allocator peak remains unknown and no capacity is issued'],
++  [reader,'step_statement438','sqlite3_step',1,'int rc=sqlite3_step(statement);','sqlite3_step','SQLITE','actual owned execution with busy state; real evaluation result retained for finalize; callback poisoning refuses row emission; execution/temp/VFS overhead not globally prebounded'],
++  [reader,'statement_observe438','sqlite3_stmt_status',1,'sqlite3_stmt_status(s->stmt,SQLITE_STMTSTATUS_MEMUSED,0)','sqlite3_stmt_status','SQLITE','post-effect statement bytes only; never whole-engine high water, admission cap, provider receipt or release authority'],
++  [reader,'statement_observe438','sqlite3_stmt_status',2,'sqlite3_stmt_status(s->stmt,SQLITE_STMTSTATUS_VM_STEP,1)','sqlite3_stmt_status','SQLITE','actual owned VM-step counter accumulated with checked arithmetic; unavailable/overflow refused, not coerced to zero'],
++  [reader,'statement_observe438','sqlite3_stmt_status',3,'sqlite3_stmt_status(s->stmt,SQLITE_STMTSTATUS_SORT,1)','sqlite3_stmt_status','SQLITE','actual owned sort counter; no invented bound for implicit sorter/ephemeral btree/pagecache allocations'],
++  [reader,'finalize_statement28','sqlite3_finalize',1,'int rc=sqlite3_finalize(owned);','sqlite3_finalize','SQLITE','native pointer consumed before callback, no finalize retry; Reader arena not recycled while owned counts/inflight phases disagree; observed zero is not canonical memory refund'],
++  [owned,'executeOwnedRead29','createHash',1,"const digest=createHash('sha256').update(sql).digest('hex');",'createHash','HASH','actual compiled read SQL digest; transient crypto/V8 overhead inherits closed whole-engine gate, not a new issuer'],
++  [owned,'executeOwnedRead29','prepare',1,'statement=prepare(sql);','prepare','SQLITE','actual private Owner caller routes prepare after native transaction/digest admission; no overlapping statement; preparation failure retains native uncertainty'],
++  [owned,'executeOwnedRead29','all',1,'const value=all?statement!.all(...values):statement!.get(...values);','statement!.all','SQLITE','actual all-row allocation path; borrowed result collection/V8/native peak remains unapproved; native statement reference survives iteration and close'],
++  [owned,'executeOwnedRead29','get',1,'statement!.all(...values):statement!.get(...values);','statement!.get','SQLITE','actual single-row evaluation; exact native result acknowledgement, not inferred success after exception'],
++  [owned,'executeOwnedRead29','close',1,'statement!.close();closed=true;','statement!.close','SQLITE','one actual close attempt followed by native identity acknowledgement; evaluation and close failures preserved, no retry/reuse/refund on uncertainty'],
++  [host,'read_bind29','napi_create_reference',1,'if(napi_create_reference(env,a[1],1,&h->statement)!=napi_ok){\n    h->referenceUncertain=1;h->phase=UNKNOWN29;return refusal(env,"READ_REFERENCE_UNCERTAIN");','napi_create_reference','NAPI','actual strong reference creation in existing charged fixed context; no second registry or sqlite3 pointer inference; retained through actual read close'],
++  [host,'read_closed29','delete_reference29',1,'if(!delete_reference29(h,&h->statement))return refusal(env,"READ_REFERENCE_RELEASE_UNCERTAIN");','delete_reference29','NAPI','consumes native reference only after exact statement close acknowledgement; failed deletion remains uncertain and slot cannot be reused'],
++  [service,'r417_service_maintenance','waitid',1,'if(waitid(P_PIDFD,(id_t)a->pidfd,&exited,WEXITED|WNOHANG)||','waitid','KERNEL_QUERY','exact kernel child identity/reap; known zero exit and already-drained local references do not poison a clean session, but no actor/mapping/COW/provider charge is released'],
++  [holders,'r428_local_holders','packet',1,'for(unsigned n=0;n<s->packet.fdCount&&n<4;n++)','s->packet.fdCount','FD','actual pending SCM_RIGHTS descriptor workspace participates in terminal view before canonical reference binding; alias open/unknown flags block destruction; no duplicate capacity ledger'],
+   [backup,'r426_scalar426','sqlite3_prepare_v3',1,'sqlite3_prepare_v3(db,sql,-1,0,&s->statement,&tail)','sqlite3_prepare_v3','SQLITE','fixed native profile readback statement; overlapping source/destination/Backup/statement/DSO retained; consume finalization once, uncertain result quarantined; implicit parser/VDBE/global peak unknown'],
+   [backup,'r426_backup426','sqlite3_open_v2',1,'sqlite3_open_v2(path,&s->destination,','sqlite3_open_v2','SQLITE','separate writable Scratch only after native original-role and whole-engine admission; actual Guardian VFS acquire/producer; partial open retained for one close attempt; source stays borrowed and charged; no admitted capacity'],
+   [backup,'r426_backup426','sqlite3_backup_init',1,'sqlite3_backup_init(s->destination,"main",source,"main")','sqlite3_backup_init','SQLITE','same engine two-handle Backup with original read transaction; source/destination/parser/pager/Backup overlap; partial destination, BUSY/FULL/interruption and finish/close uncertainty retained; allocator/global maxima unknown'],
+@@ -134,7 +153,7 @@ const SPECS:readonly Spec[]=[
+   [host,'create','napi_create_external',1,'napi_create_external(env,h,finalize,NULL,&value)','napi_create_external','NAPI','overlaps DB reference/native host/module; failed external is never manually finalized or recycled'],
+   [host,'begin','napi_create_double',1,'napi_create_double(env,(double)h->transaction,&v)','napi_create_double','NAPI','transaction scalar returned to V8; native/V8 allocator and escaped value lifetime unknown; failure expires context'],
+   [host,'authorize','napi_create_int32',1,'napi_create_int32(env,yes?0:1,&result)','napi_create_int32','NAPI','authorizer scalar per callback; construction failure now refuses rather than returning uninitialized napi_value'],
+-  [host,'bind_statement','napi_create_reference',1,'napi_create_reference(env,a[1],1,&h->statement)','napi_create_reference','NAPI','one statement/context, overlaps DB/authorizer/context; uncertain acquisition retains slot and reference'],
++  [host,'bind_statement','napi_create_reference',1,'napi_create_reference(env,a[1],1,&h->statement)!=napi_ok){\n    h->referenceUncertain=1;h->phase=UNKNOWN29;\n    return refusal(env,"STATEMENT_REFERENCE_UNCERTAIN_RETAINED");','napi_create_reference','NAPI','one statement/context, overlaps DB/authorizer/context; uncertain acquisition retains slot and reference'],
+   [service,'r415_fd_valid','syscall',1,'syscall(SYS_statx,r->fd,','syscall','KERNEL_QUERY','statx is identity observation, not an FD creator; kernel lookup/transient cost still unknown'],
+   [service,'r415_physical','openat',1,'r->fd=openat(local40.root,o->name,','openat','FD','independently owned OFD per authenticated reference; sequence charged before open; ticket/journal/pool retain through failure'],
+   [service,'r415_physical','ftruncate',1,'ftruncate(r->fd,q->length)','ftruncate','FILESYSTEM','length checked against exact reserved object maximum; allocation/COW/pagecache/metadata global costs unknown'],
+@@ -200,13 +219,14 @@ export function runtimeAllocationProof(sources:RuntimeAllocationSources){
+         family==='FILESYSTEM'?['DISK_FILE','FILESYSTEM_METADATA','KERNEL_OBJECT']:
+         family==='FD'?['DESCRIPTOR','KERNEL_OBJECT',...(fixture||file===custody?['DISK_FILE','FILESYSTEM_METADATA']:[])]:
+         family==='STREAM'?['DESCRIPTOR','KERNEL_OBJECT','MEMORY']:family==='SQLITE'?['MEMORY','DISK','DESCRIPTOR','MAPPING']:['MEMORY'],
+-      owningActor:file===backup?'TRUSTED_INSPECTOR_NATIVE':fixture?'QUALIFICATION_SUPERVISOR_OR_FIXTURE_CHILD':
+-        [host,connection,pin].includes(file)?'OWNER_NATIVE_HOST_OR_INHERITED_LEASE_ACTOR':
+-        [service,shared,local,'localPoolA405.node.h','metadataLifecycleWave2.node.h'].includes(file)?'GUARDIAN_NATIVE':'POST_TRACE_RECEIPT_OBSERVER',
++      owningActor:file===reader?'OWNER_OR_TRUSTED_INSPECTOR_NATIVE':file===backup?'TRUSTED_INSPECTOR_NATIVE':fixture?'QUALIFICATION_SUPERVISOR_OR_FIXTURE_CHILD':
++        [host,connection,pin,owned].includes(file)?'OWNER_NATIVE_HOST_OR_INHERITED_LEASE_ACTOR':
++        [service,holders,shared,local,'localPoolA405.node.h','metadataLifecycleWave2.node.h'].includes(file)?'GUARDIAN_NATIVE':'POST_TRACE_RECEIPT_OBSERVER',
+       owningImage:'Pinned Node/V8 and dependent native images required; no actual image/actor attestation in source review',
+-      reachability:file===backup?'Actual direct-MAIN Reader begin -> private same-engine Backup body; original-role/whole-engine supplier refused before effect; Worker-native source reachability does not prove positive Owner handoff':
++      reachability:file===reader?'Actual Reader inventory/preflight/cursor -> owned prepare/step/finalize; no global allocator interception or positive native admission is inferred':
++        file===backup?'Actual direct-MAIN Reader begin -> private same-engine Backup body; original-role/whole-engine supplier refused before effect; Worker-native source reachability does not prove positive Owner handoff':
+         fixture?'Dedicated qualification path, NOT admitted Store/Worker; scope retained conservatively':
+-        [host,connection,pin].includes(file)?'Actual private loader/N-API/inherited lease chain; exact pin/image checks remain required and production capability issuer remains disabled':
++        [host,connection,pin,owned].includes(file)?'Actual private loader/N-API/inherited lease/read chain; exact pin/image checks remain required and production capability issuer remains disabled':
+         [service,shared,local,'localPoolA405.node.h','metadataLifecycleWave2.node.h'].includes(file)?'Actual Guardian physical/metadata/SHM dispatch and cleanup chain; provider/admission remain independently refused':
+         'runtimeReceiptA29 requires explicit policy -> collectCurrentRuntime28 -> private-budget observer constructor/observe/finish; CLI without policy REFUSED',
+       family,a22Category:category,a22Categories:family==='NAPI'||family==='HASH'?[0,4]:family==='SQLITE'?[0,1,2]:

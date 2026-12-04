@@ -1,0 +1,2360 @@
+{
+  "metadata": {
+    "vulnerabilities": {
+      "critical": 2,
+      "high": 14,
+      "info": 0,
+      "low": 6,
+      "moderate": 13
+    }
+  },
+  "vulnerabilities": [
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "1.8.2",
+            "introduced": "0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-87776"
+        ],
+        "description": "### Impact\n\nA vulnerability in compression `< 1.8.2` allows an attacker to trigger a Denial of Service (DoS) by disconnecting while a compressed response is being sent. When the client aborts the connection before the response finishes, the zlib stream created to compress that response is never destroyed, so each aborted compressed response leaks its native zlib memory. Repeated aborted requests can exhaust available memory. All applications using compression are affected.\n\n### Patches\n\nUsers should upgrade to `1.8.2`.\n\n### Workarounds\n\nNone.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/expressjs/compression/security/advisories/GHSA-vc2v-76pw-4v95"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-87776"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/expressjs/compression/commit/151f63e91e1b64f8fb0b064e19321a4f28db6bff"
+          },
+          {
+            "type": "WEB",
+            "url": "https://cna.openjsf.org/security-advisories.html"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/expressjs/compression"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/expressjs/compression/releases/tag/v1.8.2"
+          }
+        ],
+        "title": "compression vulnerable to Denial of Service via memory leak on premature response close"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "1.8.2"
+      },
+      "id": "GHSA-vc2v-76pw-4v95@compression-1.8.1",
+      "package": {
+        "ecosystem": "npm",
+        "name": "compression",
+        "purl": "pkg:npm/compression",
+        "version": "1.8.1"
+      },
+      "severity": {
+        "level": "high",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.869Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "4.1.0",
+            "introduced": "4.0.0"
+          }
+        ]
+      },
+      "details": {
+        "description": "## Summary\n\n`fast-copy` traverses values recursively with no bound on depth. Copying a sufficiently deeply-nested value exhausts the JavaScript call stack and throws a native `RangeError: Maximum call stack size exceeded` from inside the library.\n\n## Details\n\nBoth `copy` and `copyStrict` recurse once per level of nesting. The value does not need to be circular (circular references were already handled correctly via an internal cache) and it does not need to be large. A plain object nested a few thousand levels deep is only a few\nkilobytes of equivalent JSON.\n\nMeasured depths at which copying begins to fail (Node.js, V8; the exact ceiling varies with JIT state and the stack available to the environment):\n\n| Call                 | Last depth that copies successfully |\n| -------------------- | ----------------------------------- |\n| `copy(object)`       | 2811                                |\n| `copy(array)`        | 3983                                |\n| `copyStrict(object)` | 1874                                |\n| `copyStrict(array)`  | 1874                                |\n\n`JSON.parse` is iterative and parses deeply-nested input without difficulty, so a payload that deserializes cleanly can fail in a subsequent `copy` call.\n\n## Impact\n\nThe failure is a synchronous, catchable `RangeError` confined to the `copy` call that received the value. There are no memory safety concerns, no data exposure, and no effect on state outside that call. In a typical server the result is a failed request rather than a failed process.\n\nApplications that call `copy` on externally-supplied data, such as request bodies, cached payloads, merged configuration, etc., do not expect a clone helper to throw may surface this as an unhandled error.\n\n## Patches\n\nFixed in 4.1.0, and backported to 3.1.0 and 2.2.0 so that every major line has a patch available without requiring a breaking upgrade.\n\nTraversal is now bounded by a `maxDepth` option, defaulting to `1000`, which sits below the native limit in standard environments. Exceeding it throws `MaxDepthExceededError`, which carries the limit that was exceeded and extends `RangeError` so existing handling continues to match.\n\nThe limit is configurable for consumers with legitimately deep data. On `3.x` and `4.x` it is set when creating a copier:\n\n```js\nimport { createCopier } from 'fast-copy';\n\nexport const copy = createCopier({ maxDepth: 5000 });\n```\n\nOn `2.x` it is passed per call, and the error is a property of the exported function rather than a named export:\n\n```js\nimport copy from 'fast-copy';\n\ncopy(value, { maxDepth: 5000 });\n// detection: error instanceof copy.MaxDepthExceededError\n```\n\nIn legacy environments without `Object.setPrototypeOf`, `instanceof MaxDepthExceededError` cannot be supported; check `error.name === 'MaxDepthExceededError'` or `error instanceof RangeError` instead.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/planttheidea/fast-copy/security/advisories/GHSA-jggr-w7fw-pc2j"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/planttheidea/fast-copy/pull/137"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/planttheidea/fast-copy/pull/138"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/planttheidea/fast-copy/pull/139"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/planttheidea/fast-copy/commit/359c00884ae8ae31f10925fd0e2fc66661db6cef"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/planttheidea/fast-copy/commit/caa7caace65767dfe252f0dc5115d82c99ca16b9"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/planttheidea/fast-copy/commit/dedf465e5329fbd149f13b53521af962d16ff8df"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/planttheidea/fast-copy"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/planttheidea/fast-copy/releases/tag/v2.2.0"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/planttheidea/fast-copy/releases/tag/v3.1.0"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/planttheidea/fast-copy/releases/tag/v4.1.0"
+          }
+        ],
+        "title": "fast-copy: Stack exhaustion in fast-copy when copying deeply-nested values"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "4.1.0"
+      },
+      "id": "GHSA-jggr-w7fw-pc2j@fast-copy-4.0.4",
+      "package": {
+        "ecosystem": "npm",
+        "name": "fast-copy",
+        "purl": "pkg:npm/fast-copy",
+        "version": "4.0.4"
+      },
+      "severity": {
+        "level": "moderate",
+        "type": "CVSS_V4",
+        "vector": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:N/VA:L/SC:N/SI:N/SA:N"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.872Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "14.0.2",
+            "introduced": "9.0.0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-118773"
+        ],
+        "description": "### Summary\n\nIn glob 13.0.6, an aborted async walk rejects or emits an error but continues recursively reading directories in the background.\n\nThe root cause is that abort branches in src/walker.ts call cb() without returning. As a result, callers that rely on signal or AbortSignal.timeout() to bound glob traversal cost can still incur filesystem I/O and CPU work after the request has already been rejected.\n\n### Details\n\nThis was reproduced on glob v13.0.6 (commit e80cb38ae60d6cbff9e75f39032a994858994d35).\n\nThe README documents that the signal option cancels the glob walk. However, in src/walker.ts, the following methods call cb() when this.signal?.aborted is true but do not return:\n\n- GlobUtil.walkCB()\n- GlobUtil.walkCB2()\n- GlobUtil.walkCBSync()\n- GlobUtil.walkCB2Sync()\n\nExample vulnerable pattern:\n\nif (this.signal?.aborted) cb()\n\nBecause execution continues after cb(), the walker still reaches processor.processPatterns(), readdirCB(), and recursive walkCB2() calls.\n\nThe issue was directly demonstrated against v13.0.6. A source-history review shows the same missing-return pattern is present in tagged releases from v9.0.0 through v13.0.6.\n\nThe issue affects both glob() and globStream().\n\nRecommended fix:\nChange each abort branch to return immediately:\n\nif (this.signal?.aborted) return cb()\n\n### Proof of concept\n\nEnvironment:\n- Linux x86_64\n- Node.js v22.23.3\n- npm 10.9.9\n- glob 13.0.6\n\nReproduction steps:\n\n1. Install the affected package:\n   npm init -y\n   npm install glob@13.0.6\n\n2. Run the attached PoC:\n   node poc/abort-continues-work.mjs\n\nThe PoC aborts after the first readdir() call, waits briefly, and counts how many more directory reads happen after the promise has already rejected.\n\nObserved output on the vulnerable version:\n\n{\n  \"rejection\": \"Error: probe-abort\",\n  \"readdirCalls\": 1365,\n  \"readdirCallsAtReject\": 5,\n  \"readdirCallsAfterReject\": 1360\n}\n\nExpected behavior:\nreaddirCallsAfterReject should be 0.\n\nA second PoC using AbortSignal.timeout() also reproduces the issue:\n\n{\n  \"rejection\": \"TimeoutError: The operation was aborted due to timeout\",\n  \"readdirCalls\": 133,\n  \"readdirCallsAtReject\": 1,\n  \"readdirCallsAfterReject\": 132\n}\n\nThe same test against a patched build with return cb() in the four abort branches stops immediately:\n\n{\n  \"readdirCalls\": 1,\n  \"readdirCallsAtReject\": 1,\n  \"readdirCallsAfterReject\": 0\n}\n\n### Impact\n\nThis is an availability issue.\n\nApplications that expose globbing over attacker-influenced patterns or attacker-controlled directory trees and use AbortSignal / AbortSignal.timeout() as a traversal budget can still perform significant filesystem I/O and CPU work after a request has already timed out or been canceled.\n\nRepeated timed-out requests can stack background glob walks and degrade worker throughput or service availability.\n\nNo confidentiality or integrity impact was observed.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/isaacs/node-glob/security/advisories/GHSA-3g3m-2fjr-6pw4"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-118773"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/isaacs/node-glob/commit/4682e8c9babee1b385202ede36389634e12076d7"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/isaacs/node-glob"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/isaacs/node-glob/releases/tag/v14.0.2"
+          }
+        ],
+        "title": "Glob: AbortSignal cancellation bypass allows post-timeout filesystem traversal"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": true,
+        "version": "14.0.2"
+      },
+      "id": "GHSA-3g3m-2fjr-6pw4@glob-13.0.6",
+      "package": {
+        "ecosystem": "npm",
+        "name": "glob",
+        "purl": "pkg:npm/glob",
+        "version": "13.0.6"
+      },
+      "severity": {
+        "level": "moderate",
+        "type": "CVSS_V4",
+        "vector": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:N/VA:L/SC:N/SI:N/SA:N"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.872Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "4.7.10",
+            "introduced": "4.0.0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-106446"
+        ],
+        "description": "## Summary\n\n`Handlebars.compile()` and `Handlebars.precompile()` accept a pre-parsed AST as well as a template string. Handlebars 4.7.9 added validation for such ASTs. It only checks values on `PathExpression`, `NumberLiteral` and `BooleanLiteral` nodes, and the compiler still writes several other AST values into the generated JavaScript unchecked.\n\nIf an application passes an untrusted object to `compile()` or `precompile()`, such as a parsed JSON request body, that object can carry arbitrary JavaScript. With `compile()`, the code runs on the server when the template renders. With `precompile()`, it ends up in the precompiled output and runs wherever that output is loaded.\n\nApplications that only ever pass template **strings** are not affected.\n\nThis bypasses the AST validation added in 4.7.9 for GHSA-2w6w-674q-4c4q, GHSA-xhpv-hc6g-r9c6 and GHSA-3mfm-83xf-c92r.\n\n## Details\n\nThe 4.7.9 validator runs in `parseWithoutProcessing()` and walks the whole AST. It only checks values on nodes whose `type` is `PathExpression`, `NumberLiteral` or `BooleanLiteral`. It passes over plain objects without a `type`, and over strings and other non-object values. The compiler reads these values from other places and writes them into the generated code as-is:\n\n| AST value | Written into generated code as | Compile options needed |\n| --- | --- | --- |\n| `Program.blockParams.length` | `container.program(<index>, data, <length>)` | none (default options) |\n| `depth` on a param that is not a `PathExpression`, e.g. a `StringLiteral` | `depths[<depth>]` | `stringParams: true` |\n| A `StringLiteral.value` that is not a string | raw JavaScript literal | `stringParams: true` |\n| A `PathExpression.original` that is not a string | raw JavaScript literal | `stringParams: true` |\n\nThe first row works with default options. A `Program` with `blockParams: { \"length\": \"<JS expression>\" }` passes validation because:\n\n1. the `blockParams` object has no `type`, so none of the type-specific checks apply, and\n2. the walker skips the string under `length` because it is not an object.\n\nThe compiler then reads `program.blockParams.length` and writes the string directly into the template function. The `container.program(...)` call is part of the helper options object, which is built before the helper is looked up. The code therefore runs on render even if the block's helper does not exist.\n\n## Proof of Concept\n\n1. Start a server that compiles request input:\n\n```js\nimport express from \"express\";\nimport Handlebars from \"handlebars\";\n\nconst app = express();\napp.use(express.json());\n\napp.post(\"/api/render\", (req, res) => {\n  const template = Handlebars.compile(req.body.text); // `text` may be an object, not a string\n  res.send(template());\n});\n\napp.listen(2123);\n```\n\n2. Save this request body as `poc.json`. `missingHelper` does not need to exist:\n\n```json\n{\n  \"text\": {\n    \"type\": \"Program\",\n    \"loc\": { \"start\": { \"line\": 1, \"column\": 0 } },\n    \"body\": [\n      {\n        \"type\": \"BlockStatement\",\n        \"path\": {\n          \"type\": \"PathExpression\", \"data\": false, \"depth\": 0,\n          \"parts\": [\"missingHelper\"], \"original\": \"missingHelper\",\n          \"loc\": { \"start\": { \"line\": 1, \"column\": 0 } }\n        },\n        \"params\": [],\n        \"program\": {\n          \"type\": \"Program\",\n          \"blockParams\": {\n            \"length\": \"(()=>{throw new Error('Injected code ran as uid ' + process.getuid())})()\"\n          },\n          \"body\": [],\n          \"loc\": { \"start\": { \"line\": 1, \"column\": 0 } }\n        },\n        \"openStrip\": { \"open\": false, \"close\": false },\n        \"inverseStrip\": { \"open\": false, \"close\": false },\n        \"closeStrip\": { \"open\": false, \"close\": false },\n        \"loc\": { \"start\": { \"line\": 1, \"column\": 0 } }\n      }\n    ]\n  }\n}\n```\n\n3. Send the request:\n\n```sh\ncurl -s -X POST 'http://127.0.0.1:2123/api/render' \\\n     -H 'Content-Type: application/json' --data-binary @poc.json\n```\n\nThe server responds with HTTP 500 and an error page showing the injected code ran inside the Node.js process:\n\n```\nError: Injected code ran as uid 1000\n```\n\n## Impact\n\nAn application is affected if untrusted input can reach `Handlebars.compile()` or `Handlebars.precompile()` as an object instead of a string. A common way this happens is passing a field from a JSON request body straight to `compile()`.\n\n- **`compile()`**: arbitrary JavaScript runs in the Node.js process with the application's privileges (remote code execution).\n- **`precompile()`**: the injected code is written into the precompiled template and runs wherever that template is loaded, for example in users' browsers.\n\n\n## Workarounds\n\n- **Validate input type** before calling `Handlebars.compile()`: ensure the argument is always a  `string`, never a plain object or JSON-deserialized value.\n  ```javascript\n  if (typeof templateInput !== 'string') {\n    throw new TypeError('Template must be a string');\n  }\n  ```\n- Use the Handlebars **runtime-only** build (`handlebars/runtime`) on the server if templates are  pre-compiled at build time; `compile()` will be unavailable.\n\n## Credits\n\n### Variant `Program.blockParams`\n- [Nick Mykhailyshyn - @whoareme](https://x.com/whoareme33)\n- [jmoritzc53 ](https://github.com/jmoritzc53)\n- [bhaswanthc ](https://github.com/bhaswanthc)\n- [dinhvaren ](https://github.com/dinhvaren)\n- [n0tra4e ](https://github.com/n0tra4e) \n- [PellaML](https://github.com/PellaML)\n- [kustundag](https://github.com/kustundag)\n- [kagebunsher](https://github.com/kagebunsher)\n- [sanmatte](https://github.com/sanmatte)\n\n### Variant `BooleanLiteral|NumberLiteral.value`\n\n- [sondt99 ](https://github.com/sondt99) Thai Son Dinh from VinSOC Labs (R&D)\n- [Ahmed-Elmahgob ](https://github.com/Ahmed-Elmahgob)\n- [nikolakojic-rasit ](https://github.com/nikolakojic-rasit)\n- [vk-can](https://github.com/vk-can)\n- [shenhuanageshei](https://github.com/shenhuanageshei)\n- [kustundag](https://github.com/kustundag)\n- [kagebunsher](https://github.com/kagebunsher)\n- [ffasterss](https://github.com/ffasterss)\n\n### Variant `PathExpression.depth`\n\n- [hibrian827](https://github.com/hibrian827) Team Atlanta\n- [oss-security-shopify](https://github.com/oss-security-shopify)",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/handlebars-lang/handlebars.js/security/advisories/GHSA-8r5x-fm3f-whwj"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-106446"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/handlebars-lang/handlebars.js/pull/2185"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/handlebars-lang/handlebars.js/commit/703fdcc5fd6cc8d1cc0c33cc19de40c467c4b8d2"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/handlebars-lang/handlebars.js"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/handlebars-lang/handlebars.js/releases/tag/v4.7.10"
+          }
+        ],
+        "title": "Handlebars: JavaScript Injection via AST Type Confusion in compile (bypass of CVE-2026-33937)"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "4.7.10"
+      },
+      "id": "GHSA-8r5x-fm3f-whwj@handlebars-4.7.9",
+      "package": {
+        "ecosystem": "npm",
+        "name": "handlebars",
+        "purl": "pkg:npm/handlebars",
+        "version": "4.7.9"
+      },
+      "severity": {
+        "level": "critical",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.872Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "4.7.10",
+            "introduced": "3.0.0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-106445"
+        ],
+        "description": "## Summary\n\nHandlebars can expose the `Function` constructor despite its prototype-access deny list. When a template reaches `Function.prototype`, its own `constructor` property is returned before the deny list is checked. An attacker who can render a controlled template with `allowProtoMethodsByDefault: true` can inject and execute arbitrary JavaScript, leading to Remote Code Execution on the server.\n\n## Description\n\n`lookupProperty` trusts own properties:\n\n```js\nif (Object.prototype.hasOwnProperty.call(parent, propertyName)) {\n  return result;\n}\n```\n\nNormally, prototype-derived values reach `resultIsAllowed`, which blocks dangerous method names such as `constructor`. However, `constructor` is itself an own property of prototype objects:\n\n```js\nFunction.prototype.constructor === Function;\nString.prototype.constructor === String;\nObject.prototype.constructor === Object;\n```\n\nAs a result, once a template reaches `Function.prototype`, looking up `constructor` returns `Function` without consulting the deny list.\n\n## Proof of Concept\n\nAn attacker needs to reach any prototype object where constructor is an own property, then access constructor to obtain Function. The shortest path requires only an accessible function in the template context:\n\n1. Access a function's prototype: {{lookup myFunction \"proto\"}} resolves to Function.prototype. The proto property is not in the deny list and is permitted when allowProtoMethodsByDefault is true (since the result is a function).\n2. Access constructor via own property bypass: {{lookup (lookup myFunction \"\\_\\_proto__\") \"constructor\"}} resolves to Function. Because Function.prototype.constructor is an own property of Function.prototype, hasOwnProperty returns true and lookupProperty returns the value without calling resultIsAllowed. The deny list entry constructor: false is never evaluated.\n3. Construct and execute arbitrary code: The attacker uses Function to create a function with attacker-controlled body content and triggers its execution through Handlebars' template rendering mechanics (e.g., #with calling functions, lambda processing, or #each iteration combined with apply).\n\n```javascript\nconst Handlebars = require('handlebars');\n\n// constructor deny list bypass via hasOwnProperty check in lookupProperty\nconst template = Handlebars.compile(\n    // construct code array from template string literal\n    '{{#with a}}' +\n      '{{lookup \"\" (push \"return process.mainModule.require(\\'child_process\\').execSync(\\'id\\').toString()\")}}' +\n      '{{lookup \"\" (pop)}}' +\n      '{{lookup \"\" (shift)}}' +\n    '{{/with}}' +\n\n    // access Function via own property bypass on Function.prototype.constructor\n    '{{lookup \"\" (@root.a.push (lookup (lookup fn \"__proto__\") \"constructor\"))}}' +\n\n    // #each sets depth0=Function without calling it, apply avoids hash body\n    '{{#each @root}}{{#if @index}}{{else}}' +\n      '{{#with (this.apply null @root.a)}}{{this}}{{/with}}' +\n    '{{/if}}{{/each}}'\n);\n\nconst result = template(\n    { fn: function(){}, a: [0] },\n    { allowProtoMethodsByDefault: true }\n);\n\nconsole.log(result.trim());\n\n// output: uid=1000(node) gid=1000(node) groups=1000(node)\n```\n\n## Workarounds\n\nDo not set `allowProtoMethodsByDefault: true` when compiling untrusted templates with untrusted data.\n\nIf you are using packages like [hbs](https://www.npmjs.com/package/hbs) which set `allowProtoMethodsByDefault: true` by default, you have to update Handlebars to the latest version.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/handlebars-lang/handlebars.js/security/advisories/GHSA-p8wg-vrv2-v86f"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-106445"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/handlebars-lang/handlebars.js/pull/2185"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/handlebars-lang/handlebars.js/commit/ceec388abe1d1aac8f6369860d5f390fa71ef4fa"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/handlebars-lang/handlebars.js"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/handlebars-lang/handlebars.js/releases/tag/v4.7.10"
+          }
+        ],
+        "title": "Handlebars: JavaScript Injection via Own Property Check Bypass"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "4.7.10"
+      },
+      "id": "GHSA-p8wg-vrv2-v86f@handlebars-4.7.9",
+      "package": {
+        "ecosystem": "npm",
+        "name": "handlebars",
+        "purl": "pkg:npm/handlebars",
+        "version": "4.7.9"
+      },
+      "severity": {
+        "level": "critical",
+        "type": "CVSS_V4",
+        "vector": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.873Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "4.7.10",
+            "introduced": "4.0.0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-106444"
+        ],
+        "description": "## Summary\n\n`Handlebars.precompile()` generates JavaScript source that is commonly embedded in browser `<script>` elements. Before the fix, static template text containing `</script>` was emitted unchanged. HTML parsers recognize `</script>` even inside a JavaScript string literal, closing the surrounding script element and allowing following attacker-controlled markup to be parsed and executed.\n\nThis affects applications that precompile attacker-controlled templates and embed the generated source directly in an HTML `<script>` element. It does not affect ordinary server-side rendering or precompiled templates delivered as external JavaScript files.\n\n## Details\n\nStatic text is serialized by `quotedString()` in `lib/handlebars/compiler/code-gen.js`. The generated JavaScript is valid, but JavaScript quoting alone does not make it safe to embed in HTML. In HTML script data, the sequence `</script>` terminates the element regardless of JavaScript string context.\n\nOn affected releases, this template:\n\n```handlebars\nsafe</script><script>alert(\"XSS\")</script><script>\n```\n\ncould produce generated source containing:\n\n```js\nreturn 'safe</script><script>alert(\"XSS\")</script><script>';\n```\n\nWhen included inline in an HTML document, the first `</script>` closes the script containing the precompiled template. The next `<script>` element is then parsed as HTML and executes.\n\n## Proof of Concept\n\n```js\nconst Handlebars = require('handlebars');\n\nconst template = 'safe</script><script>alert(\"XSS\")</script><script>';\nconst output = Handlebars.precompile(template);\n\nconsole.log(output.includes('</script>'));\n```\n\nAffected versions print `true`. Embedding `output` directly in an inline `<script>` element allows the injected script tag to be parsed by the browser.\n\n## Workarounds\n\n- Do not inline precompiled output from untrusted templates into HTML documents.\n- Serve generated precompiled templates as external JavaScript files where practical.\n\n## Credits\n\nReported by Curly-Haired-Baboon Aka Laplas",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/handlebars-lang/handlebars.js/security/advisories/GHSA-xw65-4hp5-5hc7"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-106444"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/handlebars-lang/handlebars.js/pull/2185"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/handlebars-lang/handlebars.js/commit/609d1b11c833c9a3e00f56f2f34d22f425446725"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/handlebars-lang/handlebars.js"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/handlebars-lang/handlebars.js/releases/tag/v4.7.10"
+          }
+        ],
+        "title": "Handlebars: JavaScript Injection via Unsafe Inline Embedding of Precompiled Templates"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "4.7.10"
+      },
+      "id": "GHSA-xw65-4hp5-5hc7@handlebars-4.7.9",
+      "package": {
+        "ecosystem": "npm",
+        "name": "handlebars",
+        "purl": "pkg:npm/handlebars",
+        "version": "4.7.9"
+      },
+      "severity": {
+        "level": "moderate",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:C/C:L/I:L/A:N"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.873Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "11.0.1",
+            "introduced": "7.0.0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-118764"
+        ],
+        "description": "minimatch 10.2.6 contains an attacker-controlled pattern amplification in firstPhasePreProcess() when optimizationLevel >= 2.\n\nresearcher: Reid Downing (b1nv0id)\nfiles: \n\n- src/index.ts: 690-770\n- src/index.ts: 780-796\n\nissue:\ninput-controlled growth of globParts during first-phase preprocessing, followed by quadratic second-phase processing.\n\nthe **/../ transformation clones a globparts entry and appends the clone to the same globparts array:\n```\nparts.splice(gs, 1)\nconst other = parts.slice(0)\nother[gs] = '**'\nglobParts.push(other)\n```\nthis occurs inside a do...while (didSomething) fixpoint loop, allowing generated entries to be processed again.\n\nthe expanded globparts array is subsequently processed by secondPhasePreProcess(), which performs pairwise comparisons:\n```\nfor (let i = 0; i < globParts.length - 1; i++) {\n  for (let j = i + 1; j < globParts.length; j++) {\n    this.partsMatch(...)\n  }\n}\n```\nan attacker who can supply a glob pattern can therefore cause additional pattern entries to be generated during preprocessing, followed by quadratic pairwise processing, resulting in excessive cpu and memory consumption.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/isaacs/minimatch/security/advisories/GHSA-g3hv-75wg-m249"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-118764"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/isaacs/minimatch/commit/297b6c1a01f2410b3ba1ebed14ba222d0c3c1033"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/isaacs/minimatch/commit/77a0f5c4b80bdc641c3c930a1d9edf5ad2db57f8"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/isaacs/minimatch/commit/fd0b3ab9cbc5bf1aff1c99f1f46e413c2b3340da"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/isaacs/minimatch"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/isaacs/minimatch/releases/tag/v11.0.1"
+          }
+        ],
+        "title": "minimatch has potential denial of service via globparts amplification"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": true,
+        "version": "11.0.1"
+      },
+      "id": "GHSA-g3hv-75wg-m249@minimatch-10.2.5",
+      "package": {
+        "ecosystem": "npm",
+        "name": "minimatch",
+        "purl": "pkg:npm/minimatch",
+        "version": "10.2.5"
+      },
+      "severity": {
+        "level": "moderate",
+        "type": "CVSS_V4",
+        "vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:L/SC:N/SI:N/SA:N"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.873Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "11.0.1",
+            "introduced": "7.0.0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-118764"
+        ],
+        "description": "minimatch 10.2.6 contains an attacker-controlled pattern amplification in firstPhasePreProcess() when optimizationLevel >= 2.\n\nresearcher: Reid Downing (b1nv0id)\nfiles: \n\n- src/index.ts: 690-770\n- src/index.ts: 780-796\n\nissue:\ninput-controlled growth of globParts during first-phase preprocessing, followed by quadratic second-phase processing.\n\nthe **/../ transformation clones a globparts entry and appends the clone to the same globparts array:\n```\nparts.splice(gs, 1)\nconst other = parts.slice(0)\nother[gs] = '**'\nglobParts.push(other)\n```\nthis occurs inside a do...while (didSomething) fixpoint loop, allowing generated entries to be processed again.\n\nthe expanded globparts array is subsequently processed by secondPhasePreProcess(), which performs pairwise comparisons:\n```\nfor (let i = 0; i < globParts.length - 1; i++) {\n  for (let j = i + 1; j < globParts.length; j++) {\n    this.partsMatch(...)\n  }\n}\n```\nan attacker who can supply a glob pattern can therefore cause additional pattern entries to be generated during preprocessing, followed by quadratic pairwise processing, resulting in excessive cpu and memory consumption.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/isaacs/minimatch/security/advisories/GHSA-g3hv-75wg-m249"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-118764"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/isaacs/minimatch/commit/297b6c1a01f2410b3ba1ebed14ba222d0c3c1033"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/isaacs/minimatch/commit/77a0f5c4b80bdc641c3c930a1d9edf5ad2db57f8"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/isaacs/minimatch/commit/fd0b3ab9cbc5bf1aff1c99f1f46e413c2b3340da"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/isaacs/minimatch"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/isaacs/minimatch/releases/tag/v11.0.1"
+          }
+        ],
+        "title": "minimatch has potential denial of service via globparts amplification"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": true,
+        "version": "11.0.1"
+      },
+      "id": "GHSA-g3hv-75wg-m249@minimatch-10.2.6",
+      "package": {
+        "ecosystem": "npm",
+        "name": "minimatch",
+        "purl": "pkg:npm/minimatch",
+        "version": "10.2.6"
+      },
+      "severity": {
+        "level": "moderate",
+        "type": "CVSS_V4",
+        "vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:L/SC:N/SI:N/SA:N"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.873Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "1.4.1",
+            "introduced": "0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-118776"
+        ],
+        "description": "### Summary\n`decipher.finish()` in CBC and ECB mode accepted malformed PKCS#7 padding: only the last byte was checked, against a limit of four blocks, so mismatched padding bytes, a zero count and oversized counts were accepted and up to four blocks of plaintext could be silently removed. Fixed in node-forge 1.4.1.\n\n### Details\n`modes.cbc.prototype.unpad()` and `modes.ecb.prototype.unpad()` in `lib/cipherModes.js` read the last decrypted byte as the PKCS#7 padding count, rejected it only if it was larger than `blockSize << 2` (64 for AES, 32 for DES), and then removed that many bytes. They did not reject a count of 0 or a count larger than one block, and did not check that every padding byte equals the count, as PKCS#7 (RFC 5652 section 6.3) requires. On the Wycheproof AES-CBC-PKCS5 test vectors, 69 of 144 invalid vectors decrypted successfully.\n\nCBC and ECB without a MAC do not provide integrity: an attacker who can modify ciphertext can already make the final block decrypt to any padding. The effect of this bug is that malformed ciphertext is accepted as valid and that oversized counts silently truncate up to four blocks of plaintext. The fix does not protect against padding oracle attacks; applications that decrypt untrusted CBC data need to authenticate it (for example with an HMAC) or use AES-GCM.\n\nThe fix requires a count from 1 to the block size and checks every padding byte. Data with other padding schemes that only use the last byte as the count (ANSI X.923, ISO 10126, XML Encryption) now fails to decrypt with default unpadding; set `decipher.mode.unpad = false` before `finish()` and remove such padding in application code.\n\n#### Patches\nFixed in node-forge 1.4.1. CBC and ECB decryption requires valid PKCS#7 padding.\n\n#### Workarounds\nAuthenticate CBC/ECB ciphertext before decrypting it, or use AES-GCM. To check padding on 1.4.0, set `decipher.mode.unpad = false` and validate the padding in application code.\n\n#### References\n- https://www.rfc-editor.org/rfc/rfc5652#section-6.3 (PKCS#7 content-encryption padding)\n- https://github.com/C2SP/wycheproof/blob/master/testvectors_v1/aes_cbc_pkcs5_test.json\n- https://cwe.mitre.org/data/definitions/354.html (CWE-354: Improper Validation of Integrity Check Value)\n\n#### Severity\nCVSS 3.1: CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N (3.7, Low)\nCVSS 4.0 (informational): CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:L/VA:N/SC:N/SI:N/SA:N (6.3)\nCVSS 4.0 rates this Moderate because its integrity weighting is higher; the severity rating follows CVSS 3.1.\n\n#### Credits\nReported by Oren Yomtov (@orenyomtov, Fireblocks), @zebbern, and Brian Lee (@hibrian827, Georgia Tech SSLab, Team Atlanta), who also suggested the fix.\n\n### Proof of concept\n    var forge = require('node-forge');\n    // Wycheproof aes_cbc_pkcs5_test tcId 26: zero padding instead of PKCS#7\n    var d = forge.cipher.createDecipher('AES-CBC',\n      forge.util.hexToBytes('db4f3e5e3795cc09a073fa6a81e5a6bc'));\n    d.start({iv: forge.util.hexToBytes('23468aa734f5f0f19827316ff168e94f')});\n    d.update(forge.util.createBuffer(\n      forge.util.hexToBytes('aa62606a287476777b92d8e4c4e53028')));\n    console.log(d.finish()); // 1.4.0: true; 1.4.1: false\n\nDirectly, `unpad()` on 1.4.0 also accepts a final block ending in `03 02 01 04` (removing 4 bytes) and a count of 0x20 on 16-byte blocks (removing 32 bytes).\n\nRegression tests are in tests/unit/aes.js (\"PKCS#7 padding checks\").\n\n### Impact\nApplications that decrypt AES or DES data in CBC or ECB mode and use the result of `decipher.finish()` to decide whether the data is valid could accept malformed ciphertext, with up to four blocks of trailing plaintext removed. This also affects PKCS#7 EncryptedData/EnvelopedData decryption, PKCS#12 and encrypted private keys. Because CBC and ECB without a MAC are malleable, the additional capability given to an attacker is small. There is no confidentiality or availability impact.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/security/advisories/GHSA-2vgq-wchc-25w7"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-118776"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/commit/81774ff99e2da64aec9a43591df45a360040c136"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/digitalbazaar/forge"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/releases/tag/v1.4.1"
+          }
+        ],
+        "title": "Forge: Incomplete PKCS#7 padding validation in AES/DES CBC and ECB decryption"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "1.4.1"
+      },
+      "id": "GHSA-2vgq-wchc-25w7@node-forge-1.4.0",
+      "package": {
+        "ecosystem": "npm",
+        "name": "node-forge",
+        "purl": "pkg:npm/node-forge",
+        "version": "1.4.0"
+      },
+      "severity": {
+        "level": "low",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.873Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "1.4.1",
+            "introduced": "0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-118780"
+        ],
+        "description": "### Summary\n\nWhen a CA store created by `pki.createCaStore()` holds two or more certificates with the same subject name, `pki.verifyCertificateChain()` permanently removes those certificates from the store while trying each one as the issuer. A peer can send any certificate that names that subject as its issuer to make all later verifications against those CA certificates fail. Fixed in node-forge 1.4.1.\n\n### Details\n\n`pki.verifyCertificateChain()` (`lib/x509.js`) asks the CA store for the issuer of each certificate with `caStore.getIssuer()`. When the store holds several certificates with the same subject, `caStore.getIssuer()` returns the store's own internal array of those certificates (`caStore.certs[hash]`, built by `addCertificate()`). `verifyCertificateChain()` used that array directly as its list of candidate parents and called `parents.shift()` on it while trying each candidate. Every candidate it tried, including the one that finally verified the certificate, was removed from the store.\n\nOnce the array is empty, `getIssuer()` returns an empty list, no candidate is tried, and verification fails with \"Certificate signature is invalid.\" `hasCertificate()` and `listAllCertificates()` no longer see the removed certificates. The store stays in this state for as long as the object is used.\n\nThe attacker's certificate only needs an issuer name equal to the shared subject name, which is public. Its signature and key can be arbitrary: every candidate is tried and shifted out because none verifies, and errors from `parent.verify()` are caught by the loop. Verification of the attacker's chain fails as expected. Verifying valid chains has a similar effect: the CA certificate that verified the chain and any tried before it are removed.\n\nNo chain is accepted that should be rejected. Removing candidates can only turn a success into a failure.\n\nRFC 5280, Section 6.1.1(d) treats trust anchor information as an input to path validation. Validation should not consume it.\n\nThe fix copies the array returned by `getIssuer()` before iterating over it, so the CA store is no longer modified. `getIssuer()` itself is unchanged.\n\n### Patches\nFixed in node-forge 1.4.1. `pki.verifyCertificateChain()` now works on a copy of the candidate issuer list instead of shifting entries out of the CA store.\n\n### Workarounds\n- Pass a fresh CA store to each `pki.verifyCertificateChain()` call (for example `pki.createCaStore(trustedCerts)`), or pass `caStore` to `forge.tls.createConnection()` as an array of certificates instead of a store object, so that forge creates a new store per connection.\n- Or wrap the store so that `getIssuer()` returns a copy:\n\n      var getIssuer = caStore.getIssuer;\n      caStore.getIssuer = function(cert) {\n        var r = getIssuer(cert);\n        return Array.isArray(r) ? r.slice() : r;\n      };\n\n### Proof of concept\n\nTwo trusted self-signed CA certificates, `rootA` and `rootB`, share the subject `CN=Root`. `bogus` is any certificate whose issuer is `CN=Root`, signed with an unrelated key. `leafA` is a valid certificate issued by `rootA`.\n\n    var caStore = forge.pki.createCaStore([rootA, rootB]);\n    caStore.listAllCertificates().length;  // 2\n    try { forge.pki.verifyCertificateChain(caStore, [bogus]); } catch(e) {}\n    // rejected as expected (\"Certificate signature is invalid.\")\n    caStore.listAllCertificates().length;  // 0: both CA certificates are gone\n    forge.pki.verifyCertificateChain(caStore, [leafA]);\n    // throws \"Certificate signature is invalid.\" (valid chain now rejected)\n\nWithout the attacker certificate, verifying `leafA` twice against a fresh store gives the same result: the first call succeeds and removes `rootA`, the second fails. With the fix, the store keeps both certificates and every valid chain verifies. The regression tests are in `tests/unit/x509.js` (\"CA store\" section).\n\n### Impact\n\nApplications that keep a long-lived CA store holding several trusted certificates with the same subject name, and that verify certificate chains received from other parties with `pki.verifyCertificateChain()`. This includes `forge.tls` clients that pass the same `caStore` object to several connections. Duplicate subject names occur with re-keyed or renewed CAs that kept their name, or a CA next to a cross-signed version of itself, mostly in private PKIs.\n\nA remote, unauthenticated peer (for example a malicious TLS server or a party submitting a signed document) can send a certificate naming the shared subject as its issuer. This removes every certificate with that subject from the store, so later verifications of valid chains issued by those CA certificates fail until the store is recreated. This is a persistent denial of service for certificate verification against those CA certificates. Verification against other trusted CAs keeps working, no invalid chain is accepted, and stores without duplicate subject names are not affected.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/security/advisories/GHSA-4487-j8r4-4g2f"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-118780"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/commit/f6555609bd30f442fbfacd543155928ceccf98d0"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/digitalbazaar/forge"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/releases/tag/v1.4.1"
+          }
+        ],
+        "title": "Forge: verifyCertificateChain() removes trusted CA certificates with the same subject from the CA store"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "1.4.1"
+      },
+      "id": "GHSA-4487-j8r4-4g2f@node-forge-1.4.0",
+      "package": {
+        "ecosystem": "npm",
+        "name": "node-forge",
+        "purl": "pkg:npm/node-forge",
+        "version": "1.4.0"
+      },
+      "severity": {
+        "level": "low",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:L"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.873Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "1.4.1",
+            "introduced": "0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-118775"
+        ],
+        "description": "### Summary\n\n`asn1.oidToDer()` did not range-check the first two arcs of an OID string, so an OID such as `0.42.840.113549.1.1.1` or `4294977127.18.840.113549.1.1.1` was encoded as the DER of a different OID (here rsaEncryption, `1.2.840.113549.1.1.1`). This is an incomplete fix of CVE-2025-66030. Fixed in node-forge 1.4.1.\n\n### Details\n\nX.690 section 8.19 encodes the first two arcs of an OID as one subidentifier, `40 * arc1 + arc2`, where the first arc is 0, 1 or 2 and the second arc is at most 39 when the first is 0 or 1. `asn1.oidToDer()` in `lib/asn1.js` computed that value with no range check and wrote it with `putByte()`, which keeps only the low 16 bits. Out-of-range first arcs therefore produced the encoding of a different OID: `0.42.840.113549.1.1.1` gives `40 * 0 + 42 = 42` and `4294977127.18.840.113549.1.1.1` wraps to 42, both the first byte of rsaEncryption. The fix for CVE-2025-66030 (GHSA-65ch-62r8-g69g, node-forge 1.3.2) added a 32-bit check for the later arcs only.\n\nA related encoding bug made valid OIDs with a first subidentifier above 127 (`2.48` and higher, e.g. `2.999`) encode and decode incorrectly, because the first subidentifier was always written and read as a single byte.\n\nThe fix rejects out-of-range first arcs and encodes and decodes the first subidentifier in base 128 like the others (the latter from public PR #1148).\n\n### Patches\nFixed in node-forge 1.4.1. `asn1.oidToDer()` throws for OIDs with out-of-range first arcs, and the first subidentifier is encoded and decoded correctly.\n\n### Workarounds\nValidate OID strings from untrusted input before passing them to node-forge: the first arc must be 0, 1 or 2, and the second arc at most 39 when the first arc is 0 or 1.\n\n### Credits\nReported by wzc. The first subidentifier encoding fix is from PR #1148 by @spokodev.\n\n### Proof of concept\n\n    var forge = require('node-forge');\n    var der = forge.asn1.oidToDer('0.42.840.113549.1.1.1');\n    console.log(der.toHex()); // 2a864886f70d010101\n    console.log(forge.asn1.derToOid(der)); // 1.2.840.113549.1.1.1\n\nOn 1.4.0 the out-of-range OID string encodes to exactly the DER of rsaEncryption (the same happens with `4294977127.18.840.113549.1.1.1`). On 1.4.1 `oidToDer()` throws \"Invalid OID; the first two arcs are out of range.\".\n\nRegression tests are in tests/unit/asn1.js (\"should reject OIDs with out of range first arcs\").\n\n### Impact\n\nApplications that accept OID strings from untrusted input, check or authorize them as strings, and then encode them with node-forge (for example when building certificates, CSRs or other ASN.1 structures from user-supplied extension or attribute OIDs) can be made to emit a different, trusted OID than the one that was checked. Parsing DER is not affected. There is no confidentiality or availability impact.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/security/advisories/GHSA-4642-5mcj-2rqw"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-118775"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/commit/e56a3dde8e4e63bae566bb32546eeaf92f515e1e"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/digitalbazaar/forge"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/releases/tag/v1.4.1"
+          }
+        ],
+        "title": "Forge: ASN.1 OID first arc truncation in asn1.oidToDer"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "1.4.1"
+      },
+      "id": "GHSA-4642-5mcj-2rqw@node-forge-1.4.0",
+      "package": {
+        "ecosystem": "npm",
+        "name": "node-forge",
+        "purl": "pkg:npm/node-forge",
+        "version": "1.4.0"
+      },
+      "severity": {
+        "level": "low",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.873Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "1.4.1",
+            "introduced": "0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-118778"
+        ],
+        "description": "### Summary\nThe forge TLS client's check for a missing server certificate read the wrong property and never ran. A malicious TLS server, or an on-path attacker who removes the server's Certificate message, can make `connection.process()` throw a `TypeError`, which crashes applications that use the forge TLS client. Fixed in node-forge 1.4.1.\n\n### Details\nAfter ServerHelloDone, `tls.handleServerHelloDone()` in `lib/tls.js` is meant to reject a server that sent no certificate with a fatal `insufficient_security` alert, after consulting the application's `verify` callback. The check tested `c.serverCertificate`, which is never set (the certificate is stored as `c.session.serverCertificate`), so it never ran. The client state machine allows ServerHelloDone directly after ServerHello, so the handshake continued to `tls.createClientKeyExchange()`, which reads `c.session.serverCertificate.publicKey` and throws a `TypeError` on the null certificate. The exception propagates out of `connection.process()` without calling the `verify` or `error` callbacks.\n\nThere is no authentication bypass: without a server certificate the client cannot build its RSA key exchange, so the handshake cannot complete.\n\nThe fix reads `c.session.serverCertificate` and always fails the handshake in that case, still calling `verify` so the application can customize the alert. Failing even when `verify` returns `true` is needed because the key exchange requires the certificate.\n\n#### Patches\nFixed in node-forge 1.4.1. The TLS client fails the handshake with an `insufficient_security` alert when the server sends no certificate.\n\n#### Workarounds\nCatch exceptions thrown by `connection.process()` in the code that feeds it network data, and close the connection when one occurs.\n\n#### Credits\nReported by @arpitjain099.\n\n### Proof of concept\nConnect a forge TLS client (`forge.tls.createConnection({server: false, ...})`) to a server whose first flight contains ServerHello and ServerHelloDone but no Certificate message. For example, run a forge TLS server and remove the Certificate handshake message (type 11) from its first flight before passing it to the client's `process()`.\n\nOn 1.4.0 the client's `process()` throws \"TypeError: Cannot read properties of null (reading 'publicKey')\", and the `verify` and `error` callbacks are not called. On 1.4.1 the client calls `verify` with `insufficient_security` and no certificates, calls `error` with \"No server certificate provided. Not enough security.\", sends a fatal alert and closes the connection.\n\nRegression tests are in tests/unit/tls.js (\"missing server certificate\").\n\n### Impact\nApplications that use the forge TLS client (`forge.tls.createConnection` with `server: false`) are affected. A malicious server the application connects to, or an on-path attacker who can modify the unauthenticated handshake, can make the client throw from `connection.process()`. Since `process()` is normally called from a socket data handler, the uncaught exception terminates a Node.js process. There is no confidentiality or integrity impact. Applications using Node.js's own TLS implementation are not affected.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/security/advisories/GHSA-525v-9gp9-w22h"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-118778"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/commit/7be9fbd40df2e2f15f29fea2846b1c87d58f6888"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/digitalbazaar/forge"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/releases/tag/v1.4.1"
+          }
+        ],
+        "title": "Forge: TLS client crash when the server sends no certificate"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "1.4.1"
+      },
+      "id": "GHSA-525v-9gp9-w22h@node-forge-1.4.0",
+      "package": {
+        "ecosystem": "npm",
+        "name": "node-forge",
+        "purl": "pkg:npm/node-forge",
+        "version": "1.4.0"
+      },
+      "severity": {
+        "level": "moderate",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.874Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "1.4.1",
+            "introduced": "0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-119186"
+        ],
+        "description": "### Summary\n\nThe AES-GCM mode in forge.cipher does not validate the tagLength option passed to start(). With a tagLength of 0 or a value that converts to 0 (such as null, false, '' or '0'), the authentication tag is empty, and decipher.finish() returns true for any ciphertext and additional data when the supplied tag is empty or missing. Fixed in node-forge 1.4.1.\n\n### Details\n\n`modes.gcm.prototype.start()` in `lib/cipherModes.js` stored the `tagLength` option without validation, and `lib/cipher.js` documented it as accepting \"0-128\". After processing the data, `afterFinish()` truncates the 16-byte tag with `truncate(16 % (tagLength / 8))`. For a `tagLength` that converts to 0, this is `16 % 0 = NaN`, and truncating by `NaN` empties the tag. On decryption, the start-time check that the supplied `tag` has `tagLength / 8` bytes passes for an empty tag, and the final tag comparison compares two empty strings, so `decipher.finish()` returns `true` for any ciphertext and additional data.\n\nNIST SP 800-38D section 5.2.1.2 allows only tag lengths of 128, 120, 112, 104 and 96 bits, plus 64 and 32 bits for certain applications.\n\nThe fix validates `tagLength` in `start()`, for both encryption and decryption. A missing, `null` or `undefined` `tagLength` uses the default of 128 bits. Any other value is converted with `Number()` and must be one of 128, 120, 112, 104, 96, 64 or 32; otherwise `start()` throws \"Invalid tag length.\". Numeric strings such as `'128'` are still accepted. With a validated `tagLength`, an empty tag no longer matches the expected tag length and is rejected.\n\n### Patches\nFixed in node-forge 1.4.1. `cipher.start()` now throws an error unless `tagLength` is one of the tag lengths allowed by NIST SP 800-38D (128, 120, 112, 104, 96, 64 or 32 bits); a `null` or `undefined` `tagLength` means the default of 128 bits.\n\n### Workarounds\nDo not derive `tagLength` from received data. Pass a fixed `tagLength` (or omit it to use the default of 128 bits), and check that the received tag has the expected length before calling `start()`, for example `if(tag.length !== 16) { throw new Error('Invalid tag.'); }` before `decipher.start({iv: iv, tag: tag});`.\n\n### Proof of concept\n\nStart an AES-GCM decipher with `tagLength: 0` and an empty tag, as an application does when it derives the tag length from a received empty tag, and feed it arbitrary bytes that were never encrypted under the key:\n\n```js\nvar decipher = forge.cipher.createDecipher('AES-GCM', key);\ndecipher.start({iv: iv, tag: '', tagLength: 0});\ndecipher.update(forge.util.createBuffer('any attacker-chosen bytes'));\ndecipher.finish();\n// <= 1.4.0: true\n// 1.4.1: start() throws \"Invalid tag length.\"\n```\n\n`tagLength` values `null`, `false` and `'0'` (with an empty tag), and `tagLength: 0` with no `tag` option, give the same result on <= 1.4.0. The fix adds regression tests in `tests/unit/aes.js`.\n\n### Impact\n\nApplications that decrypt AES-GCM data with `forge.cipher.createDecipher()` (`'AES-GCM'`) and pass a zero-like `tagLength` are affected. Typical cases are a tag length derived from the received tag, or an unset configuration value:\n\n```js\nvar decipher = forge.cipher.createDecipher('AES-GCM', key);\ndecipher.start({iv: iv, tag: receivedTag, tagLength: receivedTag.length * 8});\ndecipher.update(forge.util.createBuffer(receivedCiphertext));\nif(decipher.finish()) { /* attacker-supplied data accepted */ }\n```\n\nAn attacker who can send a ciphertext with an empty tag to such an application can make it accept attacker-chosen ciphertext as authentic. Because GCM encryption is a stream cipher, an attacker who knows (part of) a captured message's plaintext can also change that plaintext to chosen values. The default (no `tagLength` option, 128 bits) and any fixed valid `tagLength` are not affected.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/security/advisories/GHSA-5cwg-6vw7-rj6p"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-119186"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/commit/236845d96c71207259f91638d0138bba8e2fd624"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/digitalbazaar/forge"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/releases/tag/v1.4.1"
+          }
+        ],
+        "title": "Forge: AES-GCM authentication bypass via unvalidated tagLength option"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "1.4.1"
+      },
+      "id": "GHSA-5cwg-6vw7-rj6p@node-forge-1.4.0",
+      "package": {
+        "ecosystem": "npm",
+        "name": "node-forge",
+        "purl": "pkg:npm/node-forge",
+        "version": "1.4.0"
+      },
+      "severity": {
+        "level": "moderate",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:H/A:N"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.874Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "1.4.1",
+            "introduced": "0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-119190"
+        ],
+        "description": "### Summary\nnode-forge parses certificate extensions with the deprecated OIDs `2.5.29.10` and `2.5.29.13` as `basicConstraints`, and `forge.pki.verifyCertificateChain()` used the first extension with that name. A certificate with a forged deprecated-OID extension (`cA` TRUE) before its genuine `basicConstraints` extension (`cA` FALSE) is accepted as a CA certificate, and the same technique can hide a `pathLenConstraint`. Fixed in node-forge 1.4.1.\n\n### Details\n`lib/oids.js` maps the deprecated certificate extension OIDs `2.5.29.10` and `2.5.29.13` to the name `basicConstraints`, the same name as the RFC 5280 extension `2.5.29.19`. `certificateExtensionFromAsn1()` in `lib/x509.js` decodes extensions by name, so these extensions are decoded into the same `cA` and `pathLenConstraint` fields. `cert.getExtension()` returns the first extension with a matching name, and `pki.verifyCertificateChain()` looked up `basicConstraints` by name.\n\nAs a result, a certificate that contains a `2.5.29.10` (or `2.5.29.13`) extension with `cA` TRUE before its genuine `basicConstraints` extension with `cA` FALSE is accepted as a CA certificate. The same technique can hide a CA certificate's `pathLenConstraint`. A deprecated-OID extension on its own also satisfies the check added for GHSA-2328-f5f3-gj25 (CVE-2026-33896) that `basicConstraints` is present. RFC 5280 section 4.2.1.9 defines basicConstraints only as `id-ce 19` (`2.5.29.19`), and the path validation checks in section 6.1.4 apply to that extension.\n\nThe fix makes chain verification look up basicConstraints by OID (`cert.getExtension({id: '2.5.29.19'})`). This covers both the `cA` and the `pathLenConstraint` checks. Certificate parsing, the OID table and `cert.getExtension('basicConstraints')` are unchanged.\n\n#### Patches\nFixed in node-forge 1.4.1. Chain verification now uses only the `basicConstraints` extension with OID `2.5.29.19`.\n\n#### Workarounds\nNone in node-forge itself. Applications that pass an `options.verify` callback to `pki.verifyCertificateChain()` (or `verify` to `forge.tls.createConnection()`) can reject chains in which a non-leaf certificate has no `2.5.29.19` extension with `cA` TRUE, for example with `cert.getExtension({id: '2.5.29.19'})`. CA operators can avoid copying unrecognized extensions from certificate requests.\n\n#### Credits\n\nWorkOS Security Team· [security@workos.com](mailto:security@workos.com) (@nickcollisson-workos)\n\n### Proof of concept\nHave a trusted CA issue an end-entity certificate whose extensions are, in this order: a `2.5.29.10` (or `2.5.29.13`) extension with the value of a basicConstraints `cA` TRUE (DER `30 03 01 01 FF`), then the CA's own `2.5.29.19` basicConstraints with `cA` FALSE, and no `keyUsage`. For example, `openssl x509 -req -copy_extensions copy` with an extensions file that sets `basicConstraints = CA:FALSE` copies the extension from the CSR and produces this order. Use that certificate's key to sign a leaf certificate for any name.\n\nOn node-forge <= 1.4.0, `forge.pki.verifyCertificateChain(caStore, [leaf, eeCert])` accepts the chain, and `eeCert.getExtension('basicConstraints')` returns the `2.5.29.10` extension with `cA` true. The same certificate without the deprecated-OID extension is rejected (\"Certificate basicConstraints indicates the certificate is not a CA.\"). A certificate with only the deprecated-OID extension is also accepted.\n\nThe fix adds regression tests in `tests/unit/x509.js` and the reporter's PoC as `tests/pocs/ghsa-5x38-2vff-x55p.js`.\n\n### Impact\nApplications that verify certificate chains with `forge.pki.verifyCertificateChain()`, including TLS peer certificate verification in `forge.tls`, are affected.\n\nExploitation requires a CA trusted by the application to issue a certificate that contains the attacker-supplied deprecated-OID extension, typically a CA that copies extensions from certificate signing requests. For example, `openssl x509 -req -copy_extensions copy` (or `copyall`) with an extensions file that sets `basicConstraints = CA:FALSE` and no `keyUsage` produces such a certificate. If the issuing CA adds a `keyUsage` extension without `keyCertSign`, node-forge rejects the chain.\n\nThe holder of such a certificate can then issue certificates for any name that `pki.verifyCertificateChain()` accepts. In forge's own TLS stack this allows impersonating servers (or clients, where client certificates are verified) and intercepting traffic.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/security/advisories/GHSA-5x38-2vff-x55p"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-119190"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/commit/58c06bc251856b409c30ecb35a93f5f6c9bbc84a"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/digitalbazaar/forge"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/releases/tag/v1.4.1"
+          }
+        ],
+        "title": "Forge: X.509 basicConstraints bypass in verifyCertificateChain() via deprecated extension OIDs 2.5.29.10 and 2.5.29.13"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "1.4.1"
+      },
+      "id": "GHSA-5x38-2vff-x55p@node-forge-1.4.0",
+      "package": {
+        "ecosystem": "npm",
+        "name": "node-forge",
+        "purl": "pkg:npm/node-forge",
+        "version": "1.4.0"
+      },
+      "severity": {
+        "level": "high",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:N"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.874Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "1.4.3",
+            "introduced": "0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-125335"
+        ],
+        "description": "### Summary\n`ed25519.verify()` does not reject public keys of small order, such as the identity point. Under such a key, a signature with `S = 0` and a small-order `R` verifies for many messages, or for every message with the identity key, without any private key. Fixed in node-forge 1.4.3.\n\n### Details\n`crypto_sign_open()` in `lib/ed25519.js` decodes the public key `A` with `unpackneg()`, which only checks that the point is on the curve, and then checks `R == [S]B - [k]A` with `k = SHA-512(R || A || M)`. Nothing rejects public keys of small order: the identity point, the other 7 points of order 2, 4 or 8, and their non-canonical encodings with `y >= p`.\n\nWith `S = 0`, the check becomes `R == [k](-A)`. For a small-order `A`, `[k](-A)` is one of at most 8 small-order points, so an attacker can make a valid signature by trying the small-order values of `R`. For the identity key (`01 00 … 00`), `R = identity` and `S = 0` verifies for every message. For the other small-order keys, a given message can be forged with high probability. No private key is involved. The `S < L` check added for CVE-2026-33895 (GHSA-q67f-28xg-22rw) doesn't apply, because `S = 0` is canonical.\n\nKeys produced by Ed25519 key generation (`ed25519.generateKeyPair()` or any RFC 8032 implementation) are never small-order, so signatures under them cannot be forged this way. Applications are affected when they verify signatures against a public key an attacker can choose (for example a key included with the signed data, a self-registered key, or a key in an attacker-controlled document) and rely on the signature being bound to the message: proof of possession, attribution, non-repudiation or deduplication.\n\nRFC 8032 doesn't require rejecting small-order public keys, and implementations differ. libsodium rejects them, and Node.js `crypto.verify()` (OpenSSL) rejects these signatures.\n\nThe fix rejects a public key `A` when `[8]A` is the identity point. This covers all small-order points and their non-canonical encodings.\n\n#### Patches\nFixed in node-forge 1.4.3. `ed25519.verify()` returns `false` for small-order public keys.\n\n#### Workarounds\nBefore calling `ed25519.verify()` with a public key from untrusted input, reject keys whose 32-byte encoding is one of the small-order points (the identity `01 00 … 00` and the other encodings that libsodium blocks), or only verify against keys you generated or have otherwise validated.\n\n#### Resources\n- RFC 8032, Section 5.1.7 (Ed25519 verification): https://www.rfc-editor.org/rfc/rfc8032#section-5.1.7\n- GHSA-q67f-28xg-22rw / CVE-2026-33895 (a different Ed25519 verification issue, fixed in 1.4.0): https://github.com/digitalbazaar/forge/security/advisories/GHSA-q67f-28xg-22rw\n\n#### Severity\nCVSS 3.1: CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N (3.7, Low)\nCVSS 4.0 (informational): CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:L/VA:N/SC:N/SI:N/SA:N (6.3)\nCVSS 4.0 rates this Moderate because its integrity weighting is higher; the severity rating follows CVSS 3.1.\n\n#### Credits\nReported by @analisaperlengkapan.\n\n### Proof of concept\nIdentity public key `A = 01 00 … 00` (32 bytes) and signature `R = 01 00 … 00`, `S = 00 … 00` (64 bytes):\n\n    forge.ed25519.verify({message: 'admin=true', encoding: 'utf8',\n      signature: SIG, publicKey: IDENTITY});\n    // <= 1.4.2: true for any message; node:crypto.verify(): false\n    // 1.4.3: false\n\nOther small-order public keys (orders 2, 4 and 8, and non-canonical encodings) give forgeries for many messages with `S = 0` and a small-order `R`.\n\nRegression tests are in tests/unit/ed25519.js, and the reporter's PoC is in tests/pocs/ghsa-6889-vf6x-f3g5.js.\n\n### Impact\nApplications that verify Ed25519 signatures with node-forge against a public key that an attacker can choose are affected. An attacker can provide a small-order public key and then produce signatures that verify for many or all messages without a private key, defeating checks that rely on a signature being bound to its message under that key (proof of possession, attribution, non-repudiation, deduplication). Signatures under keys from honest key generation cannot be forged, and applications that only verify against their own or otherwise trusted keys are not affected.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/security/advisories/GHSA-6889-vf6x-f3g5"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/pull/1169"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/commit/1b77e6f20082d7484479303d0252d5f427651295"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/digitalbazaar/forge"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/releases/tag/v1.4.3"
+          }
+        ],
+        "title": "Forge: Ed25519 signature verification accepts small-order public keys"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "1.4.3"
+      },
+      "id": "GHSA-6889-vf6x-f3g5@node-forge-1.4.0",
+      "package": {
+        "ecosystem": "npm",
+        "name": "node-forge",
+        "purl": "pkg:npm/node-forge",
+        "version": "1.4.0"
+      },
+      "severity": {
+        "level": "low",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.874Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "1.4.3",
+            "introduced": "0.1.2"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-125333"
+        ],
+        "description": "`forge.http` trims response header and `Set-Cookie` values with the regular expression `/\\s*$/`, which takes quadratic time on a long run of whitespace followed by another character. A server or on-path attacker can block a `forge.http` client for minutes with one large response header. Fixed in node-forge 1.4.3.\n\n### Details\n`_trimString()` in `lib/http.js` removes trailing whitespace with `str.replace(/\\s*$/, '')`. On a string of n whitespace characters followed by a non-whitespace character, the regular expression engine tries a match at each of the n positions and scans the rest of the run each time, so the work is O(n^2). `forge.http` calls `_trimString()` on every response header value read by `response.readHeader()`, and again on cookie names and values in `response.getCookies()`. There is no limit on header size.\n\nWith Node.js 24, an 80 KB header value takes about 4 seconds to parse, and 1 MB about 10 minutes, during which the event loop (or browser tab) is blocked.\n\n`forge.http` is not loaded by `require('node-forge')`. It is part of the `forge.all` bundle and needs a socket pool provided by the application (historically Flash sockets via `forge.xhr`), so few applications use it.\n\nThe fix trims trailing whitespace with a loop, as `lib/pem.js` has done since 1.4.1. The trimmed result is unchanged.\n\n#### Patches\nFixed in node-forge 1.4.3.\n\n#### Workarounds\nLimit the size of HTTP response headers before passing them to `forge.http`, for example in the socket pool's data handler.\n\n#### Resources\n- Related: GHSA-7wch-p9px-956x (ReDoS in PEM decoding, fixed in 1.4.1): https://github.com/digitalbazaar/forge/security/advisories/GHSA-7wch-p9px-956x\n\n#### Severity\nCVSS 3.1: CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H (5.9, Moderate)\nCVSS 4.0 (informational): CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N (8.2)\nCVSS 4.0 has no counterpart to 3.1's AC:H beyond AT:P and scores this higher; the severity rating follows CVSS 3.1.\n\n#### Credits\nReported by @manus-pi.\n\n### Proof of concept\n    var response = forge.http.createResponse();\n    var ws = new Array(40001).join('\\t ');\n    response.readHeader(forge.util.createBuffer(\n      'HTTP/1.1 200 OK\\r\\nX-A: a' + ws + 'X\\r\\n\\r\\n'));\n    // <= 1.4.2: about 4 seconds (quadratic in the whitespace length)\n    // 1.4.3: about 1 ms\n\nRegression tests are in tests/security/ghsa-6cv4-p8m7-4r25.js.\n\n### Impact\nApplications that use `forge.http` to talk to servers they don't control are affected. The server, or an on-path attacker, can send a response header that blocks the client's event loop for minutes, denying service to everything else in the process. There is no confidentiality or integrity impact.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/security/advisories/GHSA-6cv4-p8m7-4r25"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/pull/1169"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/commit/326a4d0903ee46358bc849a5c3fd96d9c21489bd"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/digitalbazaar/forge"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/releases/tag/v1.4.3"
+          }
+        ],
+        "title": "Forge: ReDoS in forge.http response header and cookie trimming"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "1.4.3"
+      },
+      "id": "GHSA-6cv4-p8m7-4r25@node-forge-1.4.0",
+      "package": {
+        "ecosystem": "npm",
+        "name": "node-forge",
+        "purl": "pkg:npm/node-forge",
+        "version": "1.4.0"
+      },
+      "severity": {
+        "level": "moderate",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.874Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "1.4.1",
+            "introduced": "0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-119192"
+        ],
+        "description": "### Summary\nRSASSA-PKCS1-v1_5 signature verification (`publicKey.verify()` with the default scheme, also used by X.509 certificate and PKCS#7 verification) accepted non-canonical BER encodings of the DigestInfo, such as NULL parameters with content and non-minimal lengths. These leave attacker-controlled bytes inside an accepted DigestInfo, which allows signatures to be forged without the private key for RSA keys with a low public exponent (e=3). Fixed in node-forge 1.4.1.\n\n### Details\nIn `lib/rsa.js`, `key.verify()` with the default `RSASSA-PKCS1-V1_5` scheme removes the padding, parses the recovered DigestInfo with the lenient BER parser `asn1.fromDer()` and checks its structure with `asn1.validate()` against `digestInfoValidator`. Neither requires a canonical DER encoding, so verification accepted, among others:\n- NULL parameters with content bytes (e.g. `05 40 <64 bytes>`)\n- non-NULL or constructed values in the parameters position\n- non-minimal (long form) and indefinite lengths\n- non-canonical OID encodings (padded subidentifiers, trailing bytes)\n\nThese leave attacker-controlled bytes inside an accepted DigestInfo. For RSA keys with a low public exponent (e=3) this allows signatures to be forged without the private key (BERserk / Bleichenbacher-style forgery, see CVE-2014-1568).\n\nRFC 8017 section 8.2.2 verifies a signature by encoding the expected EMSA-PKCS1-v1_5 message and comparing it with the recovered one; section 9.2 defines the DigestInfo encoding.\n\nThe fix adds `_encodeDigestInfo()`, which DER-encodes the expected DigestInfo from the digest algorithm OID and the digest (with and without NULL parameters). Verification now requires the recovered DigestInfo to match one of these encodings byte for byte. The same change fixes GHSA-2g46-22mc-6gwp (CVE-2026-85393).\n\n#### Patches\nFixed in node-forge 1.4.1. Verification now re-encodes the expected DigestInfo and requires a byte-for-byte match (RFC 8017 section 8.2.2).\n\n#### Workarounds\nDo not use RSA keys with a low public exponent (e=3) for signature verification.\n\n#### References\n- https://www.rfc-editor.org/rfc/rfc8017#section-8.2.2\n- https://www.rfc-editor.org/rfc/rfc8017#section-9.2\n- CVE-2026-85393 / GHSA-2g46-22mc-6gwp (related, same fix)\n- CVE-2026-33894 / https://github.com/digitalbazaar/forge/security/advisories/GHSA-ppp5-5v6c-4jwp\n- https://www.cve.org/CVERecord?id=CVE-2014-1568 (BERserk)\n\n#### Severity\nCVSS 3.1: CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N (7.5, High)\nCVSS 4.0 (informational): CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:H/VA:N/SC:N/SI:N/SA:N (8.2)\nBoth versions rate this High. The severity rating follows CVSS 3.1.\n\n#### Credits\nIndependently reported by Oren Yomtov (@orenyomtov, Fireblocks), Bronson Yen (Calif.io, in collaboration with Claude and Anthropic Research), Kamil Hałajda, @pzartech, @antonlissone and @Brechard.\n\n### Proof of concept\nDigestInfo encodings accepted before 1.4.1 (SHA-256; OID = 06 09 60 86 48 01 65 03 04 02 01, H = the 32-byte digest):\n\n    NULL parameters with content:  30 33 30 0F <OID> 05 02 BE EF 04 20 <H>\n    non-minimal DigestInfo length: 30 81 31 30 0D <OID> 05 00 04 20 <H>\n    (canonical form:               30 31 30 0D <OID> 05 00 04 20 <H>)\n\nLong-form lengths are accepted the same way for the DigestAlgorithm, OID, NULL and digest fields. A signature whose EMSA-PKCS1-v1_5 block (00 01 FF..FF 00 || DigestInfo) contains such an encoding verified as valid: `publicKey.verify(digest, signature)` returned true. Content bytes in the NULL parameters (reports used e.g. `05 40 <64 bytes>`) and similar slack give an attacker room to construct a forged signature for an e=3 key. With 1.4.1, verification throws \"ASN.1 object does not contain a valid RSASSA-PKCS1-v1_5 DigestInfo value.\"\n\nRegression tests: tests/unit/rsa.js, \"canonical DigestInfo checks\". They use an e=1 key, so the signature equals the encoded block, with one test per non-canonical shape (also indefinite length, constructed and non-NULL parameters, padded OID subidentifiers) and two tests that the canonical encodings with and without NULL parameters still verify. Included in the 1.4.1 release.\n\n### Impact\nApplications that verify RSASSA-PKCS1-v1_5 signatures with node-forge: `publicKey.verify()` with the default scheme, and X.509 certificate and PKCS#7 signature verification, which use it. If the verifying RSA public key has a low public exponent (e=3), an attacker can forge a signature that verifies as valid, without the private key. Only keys with a small public exponent such as e=3 are practically affected.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/security/advisories/GHSA-2g46-22mc-6gwp"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/security/advisories/GHSA-6qrw-m8cv-hcxf"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/commit/2bce9d477a2ff436e86ff9694ae999f1552aa2bb"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/digitalbazaar/forge"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/releases/tag/v1.4.1"
+          }
+        ],
+        "title": "Forge: RSA PKCS#1 v1.5 signature forgery via non-canonical DigestInfo encoding"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "1.4.1"
+      },
+      "id": "GHSA-6qrw-m8cv-hcxf@node-forge-1.4.0",
+      "package": {
+        "ecosystem": "npm",
+        "name": "node-forge",
+        "purl": "pkg:npm/node-forge",
+        "version": "1.4.0"
+      },
+      "severity": {
+        "level": "high",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.874Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "1.4.1",
+            "introduced": "0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-118777"
+        ],
+        "description": "### Summary\nThe `forge.http` client stored cookies from `Set-Cookie` response headers in a plain object keyed by cookie name and path. A malicious server could use the cookie name `__proto__` to add properties to `Object.prototype`, use inherited names such as `constructor` to add properties to `Object`, and send an empty cookie value to delete `Object.prototype` properties. Fixed in node-forge 1.4.1.\n\n### Details\n`client.setCookie()` in `lib/http.js` stored a cookie with `client.cookies[cookie.name][cookie.path] = cookie`, creating `client.cookies[cookie.name]` only when `!(cookie.name in client.cookies)`. Both values come from the server's `Set-Cookie` header via `response.getCookies()`. Because `in` also sees inherited properties:\n\n- a cookie named `__proto__` skipped the initialization, `client.cookies['__proto__']` returned `Object.prototype`, and the cookie path was written as a new `Object.prototype` property, visible on every object;\n- a cookie named `constructor` wrote onto the global `Object` function the same way;\n- a cookie with an empty value calls `client.removeCookie(name, path)`, which used the same `in` checks and then `delete client.cookies[name][path]`, so `Set-Cookie: __proto__=; path=toString` deleted `Object.prototype.toString`. This path skipped the cookie's secure-flag and domain checks, so it also worked for `http://` clients.\n\n`forge.http` is not loaded by `require('node-forge')`. It is included in the `forge.all` browser bundle and is used with a socket pool, for example by `forge.xhr`.\n\nThe fix uses own-property checks for the cookie store and ignores cookies named `__proto__` or with the path `__proto__`.\n\n#### Patches\nFixed in node-forge 1.4.1. Cookies from a server can no longer add or remove properties of `Object.prototype` or `Object`.\n\n#### Workarounds\nDon't use `forge.http` or `forge.xhr` with servers that aren't trusted, or filter `Set-Cookie` headers named `__proto__`, `constructor` or other `Object.prototype` property names before they reach the client.\n\n#### Credits\nReported by @arunmozhivarman-dtx and @Dremig.\n\n### Proof of concept\nA server response for a `forge.http` client (`http.createClient({url: 'https://...', socketPool: ...})`) containing:\n\n    Set-Cookie: __proto__=evil; path=polluted\n\nOn 1.4.0, after the client processes the response, `({}).polluted` is the cookie object. With `Set-Cookie: __proto__=; path=toLocaleString`, `Object.prototype.toLocaleString` is deleted (for `http://` and `https://` clients). On 1.4.1 these cookies are ignored and `Object.prototype` is unchanged.\n\nRegression tests are in tests/security/ghsa-6wvx-3r32-xmcg.js.\n\n### Impact\nApplications that use the `forge.http` client (directly, or through `forge.xhr` in the `forge.all` browser bundle) against a server that can be malicious are affected. The server can add properties to `Object.prototype` and `Object` for the whole JavaScript realm, which can change application logic that reads properties from plain objects, and can delete built-in `Object.prototype` methods, breaking the page or process. Applications that don't use `forge.http` are not affected.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/security/advisories/GHSA-6wvx-3r32-xmcg"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-118777"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/commit/797c3f816a22748a96fceebb34eb3a6716853991"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/digitalbazaar/forge"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/releases/tag/v1.4.1"
+          }
+        ],
+        "title": "Forge: Prototype Pollution in forge.http cookie handling via a malicious Set-Cookie"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "1.4.1"
+      },
+      "id": "GHSA-6wvx-3r32-xmcg@node-forge-1.4.0",
+      "package": {
+        "ecosystem": "npm",
+        "name": "node-forge",
+        "purl": "pkg:npm/node-forge",
+        "version": "1.4.0"
+      },
+      "severity": {
+        "level": "moderate",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:L"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.874Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "1.4.1",
+            "introduced": "0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-118779"
+        ],
+        "description": "### Summary\n`pem.decode()`, which every node-forge API that parses PEM input uses, split messages with a regular expression that takes polynomial time on input without a matching END line, and parsed encapsulated headers with regular expressions that take quadratic time on long header lines. A remote attacker can block the Node.js event loop for seconds to minutes with a crafted input of a few tens of kilobytes. Fixed in node-forge 1.4.1.\n\n### Details\n`pem.decode()` in `lib/pem.js` found PEM messages with this regular expression:\n\n    /\\s*-----BEGIN ([A-Z0-9- ]+)-----\\r?\\n?([\\x21-\\x7e\\s]+?(?:\\r?\\n\\r?\\n))?([:A-Za-z0-9+\\/=\\s]+?)-----END \\1-----/g\n\nThe optional headers group and the body group are adjacent, lazy, and share characters (whitespace and the base64 alphabet), and the match must end with an END line whose label equals the BEGIN label (`\\1`). When no such END line follows, the engine tries every split of the text between the two groups, for every label split and at every BEGIN line in the input. The work grows polynomially with the input length (roughly cubic for repeated BEGIN/END lines with mismatched labels, quadratic for a BEGIN line followed by many newlines).\n\nThe encapsulated header parsing in the same function had two smaller quadratic cases: trimming each header line with `/\\s+$/`, and an unanchored header regex `([\\x21-\\x7e]+):...` that retries at every position of a long line without a colon. These are reachable when a message does match.\n\nAll PEM entry points call `pem.decode()`, including `pki.certificateFromPem()`, `pki.privateKeyFromPem()`, `pki.publicKeyFromPem()`, `pki.certificationRequestFromPem()`, `pki.encryptedPrivateKeyFromPem()`, `pki.decryptRsaPrivateKey()` and `pkcs7.messageFromPem()`.\n\nThe fix replaces the message regular expression with a scanner that indexes the END lines once and matches each BEGIN line in linear time, finding the same messages as before. The one difference: a label containing `-----` (`-----BEGIN A-----B-----`) was matched as `A-----B` if possible; now only the shortest label, `A`, is used. RFC 7468 labels can't contain `--`. Header parsing now trims lines with a loop and only starts a header match at the beginning of a run of printable characters, which gives the same result.\n\n#### Patches\nFixed in node-forge 1.4.1. PEM messages and encapsulated headers are now parsed in linear time.\n\n#### Workarounds\nRejecting untrusted PEM input larger than a few kilobytes before passing it to node-forge limits the delay but doesn't remove it: on 1.4.0, about 7 KB of crafted input blocked for 0.4 s, and 29 KB for 24 s.\n\n#### Credits\nReported by Ahmed Mokhtari (@AhmedMokhtari), @mwlik and @imenyoo2, and independently by @offset, @bibu123456 (coordinated by @Kayiz-PT), and @Mucahic.\n\n### Proof of concept\n    var forge = require('node-forge');\n    var pem = ' -----BEGIN I-----G-----END B'.repeat(1000) + '\\x00'; // 29 KB\n    try {\n      forge.pki.certificateFromPem(pem);\n    } catch(e) {}\n\nOn 1.4.0 (Node.js 24) this call blocks for about 24 seconds before throwing \"Invalid PEM formatted message.\"; 14 KB takes about 3 seconds. A BEGIN line followed by 32 KB of newlines and no END line takes about 1.5 seconds, and the time grows quadratically from there. On 1.4.1 each of these inputs is rejected in a few milliseconds, and 1 MB inputs of any of these shapes take under 100 ms.\n\nThe PoC is in tests/pocs/ghsa-7wch-p9px-956x.js. Regression tests are in tests/unit/pem.js (\"GHSA-7wch-p9px-956x ReDoS checks\").\n\n### Impact\nAny application that passes untrusted PEM text to node-forge is affected: for example, services that accept uploaded certificates, keys or certificate signing requests, or that parse certificates from configuration, SAML metadata or other user-supplied documents. A remote, unauthenticated attacker can send a small crafted input that blocks the Node.js event loop for seconds to minutes per request, so the process stops serving other requests. Repeated requests keep it unavailable. There is no confidentiality or integrity impact.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/security/advisories/GHSA-7wch-p9px-956x"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-118779"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/commit/412345db583cd28a9d23636d0d93e9f751b935f3"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/digitalbazaar/forge"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/releases/tag/v1.4.1"
+          }
+        ],
+        "title": "Forge: Regular expression denial of service in PEM decoding (pem.decode)"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "1.4.1"
+      },
+      "id": "GHSA-7wch-p9px-956x@node-forge-1.4.0",
+      "package": {
+        "ecosystem": "npm",
+        "name": "node-forge",
+        "purl": "pkg:npm/node-forge",
+        "version": "1.4.0"
+      },
+      "severity": {
+        "level": "high",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.874Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "introduced": "0",
+            "lastAffected": "1.4.0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-85393"
+        ],
+        "description": "node-forge through 1.4.0 fails to validate element count in nested DigestAlgorithm sequences during RSA PKCS#1 v1.5 signature verification. Attackers can embed garbage bytes inside the DigestAlgorithm sequence to forge valid signatures for arbitrary messages using low-exponent RSA keys. This is an incomplete fix for CVE-2026-33894.",
+        "references": [
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-85393"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/issues/1149"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/pull/1152"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://github.com/advisories/GHSA-ppp5-5v6c-4jwp"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/digitalbazaar/forge"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/blob/v1.4.0/lib/asn1.js"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/blob/v1.4.0/lib/rsa.js"
+          },
+          {
+            "type": "WEB",
+            "url": "https://www.vulncheck.com/advisories/node-forge-through-1.4.0-rsa-pkcs-1-1.5-signature-forgery-via-nested-digestalgorithm-padding"
+          }
+        ],
+        "title": "node-forge RSA PKCS#1 v1.5 signature verification accepts extra nested DigestAlgorithm elements"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "id": "GHSA-86w9-cpqp-85rv@node-forge-1.4.0",
+      "package": {
+        "ecosystem": "npm",
+        "name": "node-forge",
+        "purl": "pkg:npm/node-forge",
+        "version": "1.4.0"
+      },
+      "severity": {
+        "level": "high",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.874Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "1.4.1",
+            "introduced": "0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-119188"
+        ],
+        "description": "### Summary\n\nA connection created with `forge.tls.createConnection()` throws an uncaught `TypeError` from `process()` when it receives a record of another content type while waiting for the rest of a handshake message that was split across records. A peer can trigger this with 18 bytes before the handshake, without authentication, which terminates Node.js processes that use the documented socket wiring. Fixed in node-forge 1.4.1.\n\n### Details\n\nIn `lib/tls.js`, `_readRecord()` handles a record that arrives while a handshake message split across records is incomplete. If the record has any other content type (change_cipher_spec, alert, application_data or heartbeat), forge correctly reports \"Invalid fragmented record.\" through `c.error()` with a fatal `unexpected_message` alert. That fatal error closes and resets the connection, which sets `c.record` to `null`. `_readRecord()` then continues with `c.record.ready = true` and throws `TypeError: Cannot set properties of null (setting 'ready')` out of `process()`. The code is unchanged since the first release.\n\nRFC 5246 section 6.2.1 allows a handshake message to be fragmented across records, and RFC 8446 section 5.1 forbids interleaving handshake messages with other record types. Failing the connection with `unexpected_message` is the intended behavior; the bug is the crash after the error.\n\nnode-forge reports TLS protocol errors through the `error` callback, so applications do not normally wrap `process()` in `try`/`catch`. When `process()` is called from a Node.js socket `data` handler, as in the documented usage, the exception is uncaught and terminates the process.\n\nThe fix returns from `_readRecord()` right after the fatal error. The connection is failed, the alert is sent and the `error` callback is called as before, and `process()` no longer throws.\n\n### Patches\nFixed in node-forge 1.4.1. The connection still fails with a fatal `unexpected_message` alert and the `error` callback, but `process()` no longer throws.\n\n### Workarounds\nWrap every call to `connection.process()` in `try`/`catch`. The connection has already been failed and closed when the exception is thrown, so the exception can be ignored or the socket destroyed.\n\n### Proof of concept\n\nInput (server mode), two records, 18 bytes:\n\n  16 03 01 00 06 01 00 00 10 03 01   handshake record: ClientHello header announcing 16 bytes, 2 present\n  15 03 01 00 02 02 28               alert record\n\n  // c = forge.tls.createConnection({server: true, ...})\n  c.process(forge.util.hexToBytes('1603010006010000100301' + '15030100020228'));\n\nOn 1.4.0 the `error` callback receives \"Invalid fragmented record.\", then `process()` throws `TypeError: Cannot set properties of null (setting 'ready')`. A change_cipher_spec, application_data or heartbeat record in place of the alert has the same effect, and a client connection behaves the same with a fragment of a ServerHello. In a Node.js server that calls `c.process(data.toString('binary'))` from `socket.on('data', ...)`, a client sending these 18 bytes terminates the server process. On 1.4.1 the connection fails with a fatal `unexpected_message` alert and `process()` returns normally.\n\nRegression tests in tests/unit/tls.js, \"fragmented handshake messages\": each of the four other record types after a handshake fragment, in server and client mode, plus same-type continuation records that are still accepted.\n\n### Impact\n\nApplications that use node-forge's TLS implementation: connections from `forge.tls.createConnection()`, including those created by `forge.tls.wrapSocket()` and the `forge.http` / `forge.xhr` TLS connections. Any peer that can connect to a forge TLS server, or any server a forge TLS client connects to, can send 18 bytes before the handshake, without authentication. In Node.js applications using the documented usage, the uncaught exception terminates the process, which drops every connection it serves, and the attacker can repeat it on every restart. There is no confidentiality or integrity impact.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/security/advisories/GHSA-8hrf-8g6f-7xwp"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-119188"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/commit/700d977d39f9f8f896c55b0763eebb940a2c087e"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/digitalbazaar/forge"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/releases/tag/v1.4.1"
+          }
+        ],
+        "title": "Forge: Denial of service in TLS record processing via a record interleaved with a fragmented handshake message"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "1.4.1"
+      },
+      "id": "GHSA-8hrf-8g6f-7xwp@node-forge-1.4.0",
+      "package": {
+        "ecosystem": "npm",
+        "name": "node-forge",
+        "purl": "pkg:npm/node-forge",
+        "version": "1.4.0"
+      },
+      "severity": {
+        "level": "high",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.874Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "1.4.1",
+            "introduced": "0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-118774"
+        ],
+        "description": "### Summary\n\nWhen verifying a certificate, node-forge chose the RSA padding scheme (PKCS#1 v1.5 or RSASSA-PSS) and PSS parameters from the issuer certificate's own signature algorithm instead of the certificate being verified. A certificate labeled as signed with RSASSA-PSS could pass `verifyCertificateChain()` with a PKCS#1 v1.5 signature. Fixed in node-forge 1.4.1.\n\n### Details\n\n`certificate.verify(child)` in `lib/x509.js` hashes the child's TBSCertificate with the digest of the child's signature algorithm, then calls `_verifySignature()` with the issuer certificate. `_verifySignature()` selected the padding scheme from that certificate's `signatureOid` and `signatureParameters`, so the child was verified with the issuer's own scheme rather than the one the child declares.\n\nAs a result, a child certificate whose signature algorithm says RSASSA-PSS was accepted with a PKCS#1 v1.5 signature when the issuer itself was signed with PKCS#1 v1.5. The outer `signatureAlgorithm` field of a certificate is not covered by the signature, so an existing PKCS#1 v1.5 (SHA-256) certificate can be relabeled as RSASSA-PSS and still pass verification. The signature itself must still be made with the issuer's private key over the certificate's contents; no certificate can be forged.\n\nThe same cause made correctly signed chains fail: a PKCS#1 v1.5 certificate issued by an RSASSA-PSS-signed certificate, or the reverse, was rejected.\n\nThe fix verifies with the child certificate's signature scheme and parameters and the issuer's public key.\n\n### Patches\nFixed in node-forge 1.4.1. Certificate signatures are verified with the scheme of the certificate's own signature algorithm.\n\n### Workarounds\nApplications that make decisions based on a certificate's signature algorithm can verify the signature themselves with that algorithm's scheme and the issuer's public key.\n\n### References\n- https://www.rfc-editor.org/rfc/rfc4055#section-3 (RSASSA-PSS signature algorithm in certificates)\n- https://www.rfc-editor.org/rfc/rfc5280#section-4.1.1.2 (Certificate signatureAlgorithm)\n- https://cwe.mitre.org/data/definitions/347.html (CWE-347: Improper Verification of Cryptographic Signature)\n\n### Severity\nCVSS 3.1: CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N (3.7, Low)\nCVSS 4.0 (informational): CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:L/VA:N/SC:N/SI:N/SA:N (6.3)\nCVSS 4.0 rates this Moderate because its integrity weighting is higher; the severity rating follows CVSS 3.1.\n\n### Credits\nReported by Brian Lee (@hibrian827, Georgia Tech SSLab, Team Atlanta), who also suggested the fix.\n\n### Proof of concept\n\nCreate a CA certificate signed with sha256WithRSAEncryption, and a leaf certificate whose signature algorithm fields (outer and in the TBSCertificate) are RSASSA-PSS with SHA-256/MGF1-SHA-256/salt 32, but sign the leaf's TBSCertificate with the CA key using PKCS#1 v1.5 (`caKey.sign(sha256)`).\n\nOn 1.4.0, `forge.pki.verifyCertificateChain(forge.pki.createCaStore([ca]), [leaf])` returns `true`, although verifying the leaf's signature with RSASSA-PSS fails. On 1.4.1 it throws \"Certificate signature is invalid.\".\n\nNo private key is needed for the same result: take any certificate signed by the CA with sha256WithRSAEncryption and replace only its outer signatureAlgorithm (outside the signed TBSCertificate) with the RSASSA-PSS identifier above. On 1.4.0 it still verifies and reports `signatureOid` as RSASSA-PSS; on 1.4.1 it is rejected.\n\nRegression tests are in tests/unit/x509.js (\"signature scheme of the child certificate\").\n\n### Impact\n\nApplications that rely on a certificate's declared signature algorithm, for example a policy that only accepts RSASSA-PSS-signed certificates, can be given a certificate labeled RSASSA-PSS whose signature was verified as PKCS#1 v1.5. The certificate must still have been signed by the trusted issuer's key, so the identity it certifies cannot be forged. There is no confidentiality or availability impact.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/security/advisories/GHSA-9wg5-mj3p-v49q"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-118774"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/commit/c7f42614d5166a77ddf11ce174b2601b14f6956b"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/digitalbazaar/forge"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/releases/tag/v1.4.1"
+          }
+        ],
+        "title": "Forge: Certificate signature verified with the issuer's RSA signature scheme"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "1.4.1"
+      },
+      "id": "GHSA-9wg5-mj3p-v49q@node-forge-1.4.0",
+      "package": {
+        "ecosystem": "npm",
+        "name": "node-forge",
+        "purl": "pkg:npm/node-forge",
+        "version": "1.4.0"
+      },
+      "severity": {
+        "level": "low",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.874Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "1.4.1",
+            "introduced": "0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-119189"
+        ],
+        "description": "### Summary\n`forge.pki.verifyCertificateChain()` enforces the `pathLenConstraint` of a CA certificate's `basicConstraints` extension only when that certificate also has a `keyUsage` extension. For a CA certificate with a `pathLenConstraint` and no `keyUsage`, chains with more intermediate CA certificates below it than the constraint allows are accepted. Fixed in node-forge 1.4.1.\n\n### Details\nIn `pki.verifyCertificateChain()` (`lib/x509.js`), the path length check for a CA certificate was guarded by `keyUsageExt !== null && 'pathLenConstraint' in bcExt`. The `keyUsage` test was originally a proxy for \"a basicConstraints extension exists\". Since node-forge 1.4.0 (GHSA-2328-f5f3-gj25), basicConstraints is required for every certificate that reaches this check, so the only remaining effect of the guard is to skip `pathLenConstraint` enforcement for CA certificates without `keyUsage`.\n\nRFC 5280 permits CA certificates without `keyUsage`, and path length processing in section 6.1.4 (l)-(m) does not depend on `keyUsage`; section 4.2.1.9 defines `pathLenConstraint` as part of basicConstraints only. For example, with a trusted root, an intermediate CA with `pathLenConstraint=0` and no `keyUsage`, a sub-CA issued by that intermediate, and a leaf issued by the sub-CA, node-forge accepts the chain. It correctly rejects the same chain when the intermediate has `keyUsage`.\n\nThe fix checks `pathLenConstraint` whenever the basicConstraints extension is present, regardless of `keyUsage` (based on PR #1142).\n\n#### Patches\nFixed in node-forge 1.4.1. `pathLenConstraint` is now enforced for CA certificates without a `keyUsage` extension.\n\n#### Workarounds\nNone in node-forge itself. Applications that pass an `options.verify` callback to `pki.verifyCertificateChain()` (or `verify` to `forge.tls.createConnection()`) can reject chains in which a CA certificate at `depth` d has `basicConstraints.pathLenConstraint < d - 1`. Re-issuing constrained CA certificates with a `keyUsage` extension that includes `keyCertSign` also restores enforcement.\n\n#### References\n- RFC 5280, sections 4.2.1.9 and 6.1.4: https://www.rfc-editor.org/rfc/rfc5280#section-6.1.4\n- Related: GHSA-2328-f5f3-gj25 / CVE-2026-33896 (basicConstraints bypass, fixed in 1.4.0)\n- https://github.com/digitalbazaar/forge/pull/1142\n\n#### Severity\nCVSS 3.1: CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:H/A:N (5.9, Moderate)\nCVSS 4.0 (informational): CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:H/VA:N/SC:N/SI:N/SA:N (8.2)\nCVSS 4.0 weights the attack preconditions differently and scores this higher; the severity rating follows CVSS 3.1.\n\n#### Credits\n@offset, @eddieran, also reported independently by Zion Boggan (@zionboggan) and @EchoSkorJjj.\n\n### Proof of concept\nBuild the chain root <- int <- subCA <- leaf, where `int` has basicConstraints `cA=true, pathLenConstraint=0` and no `keyUsage`, `subCA` is a CA certificate issued by `int`, and `leaf` is issued by `subCA`:\n\n```js\nvar caStore = forge.pki.createCaStore([root]);\nforge.pki.verifyCertificateChain(caStore, [leaf, subCA, int]);\n// <= 1.4.0: true (pathLenConstraint=0 ignored)\n// 1.4.1: throws \"Certificate basicConstraints pathLenConstraint violated.\"\n```\n\nThe same chain is rejected on <= 1.4.0 when `int` also has a `keyUsage` extension with `keyCertSign`. The fix adds regression tests in `tests/unit/x509.js` and the reporter's PoC as `tests/pocs/ghsa-h46v-rmh6-fq4f.js`.\n\n### Impact\nApplications that verify certificate chains with `forge.pki.verifyCertificateChain()`, including TLS peer certificate verification in `forge.tls`, are affected when a CA they trust (directly or through a chain) has a `pathLenConstraint` and no `keyUsage` extension.\n\nExploitation requires such a path-length-constrained CA certificate that chains to a root the application trusts. The attacker must either hold that CA's private key or obtain a CA certificate from it. That CA can then create subordinate CAs, and certificates issued by those subordinate CAs are accepted by `pki.verifyCertificateChain()`. Public web PKI CA certificates normally include `keyUsage`. Private PKIs whose CA certificates were created without `keyUsage` are most likely to be affected.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/security/advisories/GHSA-h46v-rmh6-fq4f"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-119189"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/commit/696db92348623e88cc63c35f0a89ede481d55ad0"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/digitalbazaar/forge"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/releases/tag/v1.4.1"
+          }
+        ],
+        "title": "Forge: X.509 pathLenConstraint not enforced by verifyCertificateChain() for CA certificates without keyUsage"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "1.4.1"
+      },
+      "id": "GHSA-h46v-rmh6-fq4f@node-forge-1.4.0",
+      "package": {
+        "ecosystem": "npm",
+        "name": "node-forge",
+        "purl": "pkg:npm/node-forge",
+        "version": "1.4.0"
+      },
+      "severity": {
+        "level": "moderate",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:H/A:N"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.874Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "1.4.1",
+            "introduced": "0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-118781"
+        ],
+        "description": "### Summary\n\n`BigInteger.prototype.modInverse()` in node-forge's bundled jsbn library enters an infinite loop when the value or the modulus is negative, for example when a negative public exponent is passed to `forge.pki.rsa.generateKeyPair()`. This is an incomplete fix of CVE-2026-33891 (GHSA-5m6q-g25r-mvwx), which handled only a zero value. Fixed in node-forge 1.4.1.\n\n### Details\n\n`bnModInverse()` (`lib/jsbn.js`, exposed as `forge.jsbn.BigInteger.prototype.modInverse`) implements the binary extended Euclidean algorithm (Handbook of Applied Cryptography, Algorithm 14.61), which is defined for positive integers. With a negative operand the loop cannot terminate: `rShiftTo` is an arithmetic shift, so a negative value never moves towards zero, and the loop's exit condition (`u` reaching zero) is never met. The calling thread spins at 100% CPU indefinitely; in Node.js this blocks the event loop. Memory does not grow.\n\nnode-forge 1.4.0 fixed CVE-2026-33891 (GHSA-5m6q-g25r-mvwx) by returning zero early when `this.signum() == 0`, although its changelog describes the check as \"<= 0\". Negative values were not covered, and a negative modulus was never handled. Every negative input that did terminate already returned zero.\n\nWithin node-forge, RSA key generation is the only path to a negative operand: the caller's public exponent `e` becomes `BigInteger.fromInt(e)`, and `state.e.modInverse(state.phi)` is called with it. `gcd()` works on absolute values, so the coprimality checks pass and the loop is reached. Any exponent other than 3 or 65537 uses the pure JavaScript implementation, even when `forge.options.usePureJavaScript` is not set. RFC 8017, Section 3.1 requires the RSA public exponent to be at least 3.\n\nValues that node-forge parses (DER, PEM, JWK, PKCS#12, X.509, TLS) are always read as unsigned integers and cannot produce a negative operand.\n\nThe fix makes `modInverse()` return zero when the value or the modulus is zero or negative, as it already does when no inverse exists. Results for positive inputs are unchanged.\n\nThis issue was reported by wzc.\n\n### Patches\nFixed in node-forge 1.4.1. `modInverse()` now returns zero when the value or the modulus is zero or negative.\n\n### Workarounds\n- Pass only fixed, valid RSA public exponents (e.g. 65537) to key generation, or validate caller-supplied exponents first: an odd integer `>= 3`.\n- Do not call `BigInteger#modInverse()` with negative operands. Reduce the value modulo a positive modulus first (`x.mod(m).modInverse(m)`).\n\n### Proof of concept\n\nA negative public exponent passed to RSA key generation never returns (also with the callback form and with `createKeyPairGenerationState()` / `stepKeyPairGenerationState()`):\n\n    var forge = require('node-forge');\n    forge.pki.rsa.generateKeyPair({bits: 256, e: -1});  // hangs at 100% CPU\n\nCalling `modInverse()` directly with a negative value or modulus hangs the same way:\n\n    var BigInteger = forge.jsbn.BigInteger;\n    new BigInteger('-1').modInverse(new BigInteger('7'));  // hangs\n    new BigInteger('3').modInverse(new BigInteger('-7'));  // hangs\n\nWith the fix, these calls return zero. The regression tests are in `tests/unit/jsbn.js`.\n\n### Impact\n\nApplications are affected only if they:\n- pass an untrusted value as the RSA public exponent `e` to `forge.pki.rsa.generateKeyPair()`, `forge.pki.rsa.createKeyPairGenerationState()` or `forge.pki.rsa.stepKeyPairGenerationState()`, or\n- call `forge.jsbn.BigInteger#modInverse()` directly with negative values derived from untrusted input.\n\nAn attacker who can supply such a value makes the call hang indefinitely at 100% CPU, which blocks the Node.js event loop (denial of service). Keys and other data parsed by node-forge (DER, PEM, JWK, PKCS#12, X.509, TLS) cannot trigger this issue, and the documented usage of key generation passes a constant exponent (65537). There is no effect on confidentiality or integrity.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/security/advisories/GHSA-h6cr-wjv9-3cpp"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-118781"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/commit/e96c47b7f006dec66fb7bb1934e7375498b04a72"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/digitalbazaar/forge"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/releases/tag/v1.4.1"
+          }
+        ],
+        "title": "Forge: Denial of Service via infinite loop in BigInteger.modInverse() with negative input (incomplete fix of CVE-2026-33891)"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "1.4.1"
+      },
+      "id": "GHSA-h6cr-wjv9-3cpp@node-forge-1.4.0",
+      "package": {
+        "ecosystem": "npm",
+        "name": "node-forge",
+        "purl": "pkg:npm/node-forge",
+        "version": "1.4.0"
+      },
+      "severity": {
+        "level": "low",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:L/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:L"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.874Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "1.4.1",
+            "introduced": "0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-119187"
+        ],
+        "description": "### Summary\n\nConnections created with `forge.tls.createConnection()` processed received TLS records recursively, one stack level per record. A peer can send one chunk of thousands of small records, such as heartbeat records, which are accepted before the handshake, and `process()` throws `RangeError: Maximum call stack size exceeded`, which terminates Node.js processes that use the documented socket wiring. Fixed in node-forge 1.4.1.\n\n### Details\n\nIn `lib/tls.js`, `c.process()` reads one record and passes it to `_update()`, which calls the handler for the record type from `ctTable`. Every handler (`tls.handleHeartbeat`, `tls.handleApplicationData`, `tls.handleHandshake` for fragmented messages, `tls.handleHelloRequest` and the other handshake handlers) ends by calling `c.process()` again to continue with the next buffered record, or the next message in the same record. Each record therefore adds `process` → `_update` → handler to the call stack. In Node.js 24, about 2,300 eight-byte records (under 20 KB) in one chunk are enough for `process()` to throw `RangeError: Maximum call stack size exceeded`.\n\n`ctTable` maps heartbeat records to `tls.handleHeartbeat` in every client and server state, so heartbeat records are processed before the handshake without any extension negotiation. The attack needs no authentication and no valid handshake messages. Both server connections (attacked by a client) and client connections (attacked by the server they connect to) are affected. Other record types recurse the same way: a handshake message fragmented over many records, many HelloRequest messages in one record, or many application data records after the handshake.\n\nnode-forge reports TLS protocol errors through the `error` callback, so applications do not normally wrap `process()` in `try`/`catch`. When `process()` is called from a Node.js socket `data` handler, as in the documented usage, the exception is uncaught and terminates the process. If the exception is caught, the connection is left partially processed and should be discarded.\n\nNo specification is violated; this is an implementation flaw (uncontrolled recursion).\n\nThe fix makes `c.process()` iterative. The record-reading code moves into `_processRecord()`, and `c.process()` runs it in a loop. A handler's call to `c.process()` without new data, made while records are being processed, now only flags that the loop should continue. Calls with new data are processed right away as before, so callback order and return values are unchanged.\n\n### Patches\nFixed in node-forge 1.4.1. Records are now processed in a loop, so the stack depth no longer depends on the number of records.\n\n### Workarounds\nWrap every call to `connection.process()` in `try`/`catch`, and on an exception close the connection (`connection.close()`) and destroy the underlying socket. This prevents the process crash but not the loss of the attacked connection.\n\n### Credits\nReported jointly by Ziyue Wang, Chenchen, Strick Sheng, Liyi Zhou, and Maurice Ng.\n\n### Proof of concept\n\nInput: one chunk of N identical heartbeat records, each 8 bytes:\n\n  18 03 01 00 03 01 00 00\n  (content type 24 = heartbeat, TLS 1.0, length 3, heartbeat_request with a 0-byte payload)\n\n  // c = forge.tls.createConnection({server: true, ...})\n  var rec = forge.util.hexToBytes('1803010003010000');\n  c.process(new Array(5001).join(rec)); // 5,000 records, 40,000 bytes\n\nOn 1.4.0 (Node.js 24), `process()` throws `RangeError: Maximum call stack size exceeded` after about 2,300 records, before any handshake. The same happens for a client connection. In a Node.js server that calls `c.process(data.toString('binary'))` from `socket.on('data', ...)`, a client sending these 40,000 bytes terminates the server process. On 1.4.1 all records are processed and the server keeps running.\n\nRegression tests in tests/unit/tls.js, \"record processing\": 50,000 heartbeat records in one call in server and client mode, a handshake message fragmented over 50,000 records, many HelloRequest messages per record, and checks that byte-by-byte input and exceptions from callbacks behave as before.\n\n### Impact\n\nApplications that use node-forge's TLS implementation: connections from `forge.tls.createConnection()`, including those created by `forge.tls.wrapSocket()` and the `forge.http` / `forge.xhr` TLS connections, which call `process()` on received data. Any peer that can connect to a forge TLS server, or any server a forge TLS client connects to, can send a small chunk of records (under 20 KB) without authentication. In Node.js applications using the documented usage, the uncaught exception terminates the process, which drops every connection it serves; repeated chunks keep it down. In browsers the impact is limited to the attacked connection. There is no confidentiality or integrity impact.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/security/advisories/GHSA-hqq3-7jhf-c5jx"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-119187"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/commit/817e2ce0d0f6d8a25bc9c2670615c38a9ffdc51c"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/digitalbazaar/forge"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/releases/tag/v1.4.1"
+          }
+        ],
+        "title": "Forge: Denial of service in TLS record processing via call stack exhaustion"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "1.4.1"
+      },
+      "id": "GHSA-hqq3-7jhf-c5jx@node-forge-1.4.0",
+      "package": {
+        "ecosystem": "npm",
+        "name": "node-forge",
+        "purl": "pkg:npm/node-forge",
+        "version": "1.4.0"
+      },
+      "severity": {
+        "level": "high",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.874Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "1.4.3",
+            "introduced": "0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-125334"
+        ],
+        "description": "### Summary\nA `forge.tls` client throws an uncaught `TypeError` from `connection.process()` when it receives a ServerHello while it has no session: after a `close_notify` alert or a call to `close()`, or before `handshake()` is called. A malicious server or an on-path attacker can use this to terminate a Node.js process. Fixed in node-forge 1.4.3.\n\n### Details\n`tls.handleHandshake()` in `lib/tls.js` updates the handshake digests with `c.session.md5.update(bytes)` before it calls the message handler. A client creates its session in `handshake()`, and `c.reset()` sets it to `null` when the connection is closed. Closing doesn't set the fail flag, and the client goes back to expecting a ServerHello, so a Handshake record received afterwards still reaches `handleHandshake()`, which throws `TypeError: Cannot read properties of null (reading 'md5')`.\n\nThis happens:\n- after the server sends a `close_notify` alert (at any alert level);\n- after the application calls `close()`;\n- before the application calls `handshake()`.\n\nThe exception propagates out of `connection.process()`. Applications that pass socket data to `process()` from a `data` event handler without catching exceptions, as in the README example, terminate. After a reset the connection uses no encryption, so an on-path attacker can inject the records even when the real server is honest.\n\nServers are not affected: a server creates its session when it receives a ClientHello.\n\nThe fix handles these records like other unexpected records on a closed client: they are ignored.\n\n#### Patches\nFixed in node-forge 1.4.3.\n\n#### Workarounds\nCatch exceptions thrown by `connection.process()` and close the socket, or stop passing socket data to `process()` once the `closed` callback has been called and until `handshake()` is called again.\n\n#### Resources\n- RFC 5246, section 7.2.1 (Closure Alerts): https://www.rfc-editor.org/rfc/rfc5246#section-7.2.1\n- Related: GHSA-525v-9gp9-w22h (another TLS client `TypeError`, fixed in 1.4.1): https://github.com/digitalbazaar/forge/security/advisories/GHSA-525v-9gp9-w22h\n\n#### Severity\nCVSS 3.1: CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H (5.9, Moderate)\nCVSS 4.0 (informational): CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N (8.2)\nCVSS 4.0 has no counterpart to 3.1's AC:H beyond AT:P and scores this higher; the severity rating follows CVSS 3.1.\n\n#### Credits\nReported by @manus-use.\n\n### Proof of concept\n    var c = forge.tls.createConnection({server: false, ...});\n    c.handshake();\n    // warning close_notify alert, then an empty ServerHello, in separate\n    // process() calls\n    c.process(forge.util.hexToBytes('15030100020100'));\n    c.process(forge.util.hexToBytes('160301000402000000'));\n    // <= 1.4.2: TypeError: Cannot read properties of null (reading 'md5')\n    // 1.4.3: the record is ignored\n\nThe reporter's PoC is in tests/pocs/ghsa-j8rw-jp99-435v.js, and regression tests are in tests/unit/tls.js.\n\n### Impact\nApplications that use `forge.tls` as a client and pass data from a network socket to `connection.process()` are affected. The server they connect to, or an on-path attacker, can make `process()` throw; if the application doesn't catch it, the Node.js process terminates, dropping all its connections. Servers built on `forge.tls` are not affected. There is no confidentiality or integrity impact.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/security/advisories/GHSA-j8rw-jp99-435v"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/pull/1169"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/commit/2cfaeb516cb3d4aff1c0569d39394df41c5cb17c"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/digitalbazaar/forge"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/releases/tag/v1.4.3"
+          }
+        ],
+        "title": "Forge: TLS client crash on a handshake record received without a session"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "1.4.3"
+      },
+      "id": "GHSA-j8rw-jp99-435v@node-forge-1.4.0",
+      "package": {
+        "ecosystem": "npm",
+        "name": "node-forge",
+        "purl": "pkg:npm/node-forge",
+        "version": "1.4.0"
+      },
+      "severity": {
+        "level": "moderate",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.874Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "1.4.1",
+            "introduced": "0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-118782"
+        ],
+        "description": "### Summary\n\nforge.pkcs12.pkcs12FromAsn1() accepts a PKCS#12 MAC iteration count of zero (or less) from the input, and the PKCS#12 key derivation function then returns a constant key that does not depend on the password or salt. An attacker who does not know the password can modify a PKCS#12/PFX file and compute a MAC that verifies with any password; PKCS#12 PBE-encrypted private keys prepared the same way decrypt with any password. Fixed in node-forge 1.4.1.\n\n### Details\n\n`p12.pkcs12FromAsn1()` in `lib/pkcs12.js` reads the MAC iteration count (`MacData.iterations`) from the input and passes it to the PKCS#12 key derivation function `pki.pbe.generatePkcs12Key()` in `lib/pbe.js` (also exposed as `forge.pkcs12.generateKey()`) without checking that it is at least 1. The key derivation function (RFC 7292 Appendix B.2) runs its hash loop `iter` times. With an iteration count of 0 (or an empty or negative INTEGER), no hashing is done and the function returns the PKCS#12 diversifier ID byte repeated, for example `0x03` repeated 20 times for an HMAC-SHA1 MAC key. The result does not depend on the password or the salt, so anyone can compute a valid MAC over arbitrary PFX contents.\n\nThe same key derivation function is used by `pki.pbe.getCipherForPKCS12PBE()` for the PKCS#12 password-based encryption schemes `pbeWithSHAAnd3-KeyTripleDES-CBC` and `pbewithSHAAnd40BitRC2-CBC`, whose `pkcs-12PbeParams` iteration count is also read from the input. With an iteration count of 0 or less, the encryption key and IV are constants (`0x01` and `0x02` repeated). This is reached from shrouded key bags and encrypted SafeContents in `pkcs12FromAsn1()`, and from `forge.pki.decryptPrivateKeyInfo()` (for example for `ENCRYPTED PRIVATE KEY` PEM input).\n\nRFC 7292 defines `MacData` with `iterations INTEGER DEFAULT 1`; an iteration count only makes sense as 1 or more (RFC 8018 uses `INTEGER (1..MAX)` for the same concept). PBES2 (PBKDF2) encrypted content is not affected.\n\nThe fix rejects iteration counts less than 1 when verifying a PKCS#12 MAC in `pkcs12FromAsn1()` (\"PKCS#12 MAC iteration count must be >= 1.\") and at the entry of `pki.pbe.generatePkcs12Key()` (\"PKCS#12 key derivation iteration count must be >= 1.\"), which covers the MAC, both PKCS#12 PBE schemes and direct `forge.pkcs12.generateKey()` callers.\n\n### Patches\nFixed in node-forge 1.4.1. Iteration counts less than 1 are now rejected when verifying a PKCS#12 MAC and in the PKCS#12 key derivation function.\n\n### Workarounds\nBefore calling `forge.pkcs12.pkcs12FromAsn1()`, reject inputs whose `MacData.iterations` is present and less than 1. For encrypted private keys using the PKCS#12 PBE schemes, there is no simple workaround other than checking the `pkcs-12PbeParams` iteration count before decryption, or upgrading.\n\n### Credits\nReported by Thai, Calif.io in collaboration with Claude and Anthropic Research.\n\n### Proof of concept\n\nTake any PKCS#12/PFX file, replace its AuthenticatedSafe with attacker-chosen content (for example the attacker's certificate and an unencrypted private key), set `MacData.iterations` to 0 (DER `02 01 00`), and compute the HMAC-SHA1 over the new content with the key `0x03` repeated 20 times. On node-forge <= 1.4.0, `forge.pkcs12.pkcs12FromAsn1(asn1, password)` reports successful MAC verification for whatever password the application supplies and returns the attacker's certificate and key. An empty or negative iteration count behaves the same way. Likewise, a shrouded key bag or `ENCRYPTED PRIVATE KEY` using `pbeWithSHAAnd3-KeyTripleDES-CBC` with iteration count 0 decrypts with any password.\n\nThe constant key is visible directly:\n\n```js\nvar salt = new forge.util.ByteBuffer('anysalt');\nforge.pkcs12.generateKey('any password', salt, 3, 0, 20).toHex();\n// <= 1.4.0: '0303030303030303030303030303030303030303'\n// 1.4.1: throws \"PKCS#12 key derivation iteration count must be >= 1.\"\n```\n\nThe fix adds regression tests in `tests/unit/pkcs12.js` and the reporter's PoC in `tests/pocs/`.\n\n### Impact\n\nApplications that import PKCS#12/PFX files or PKCS#8 encrypted private keys from untrusted sources with `forge.pkcs12.pkcs12FromAsn1()` or `forge.pki.decryptPrivateKeyInfo()`, and rely on the password-based MAC or on successful decryption to establish that the file was produced by someone who knows the password. The default API and call pattern are affected; no password, oracle or user interaction is needed, only one offline HMAC.\n\nAn attacker can supply a PKCS#12 file with certificates and private keys of their choice (for example, replaced certificates or an unencrypted private key) that node-forge reports as verified under the application's password. The attacker does not learn the password or the original private key. PBES2 (PBKDF2) encrypted content is not affected.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/security/advisories/GHSA-jc66-7q78-782g"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-118782"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/commit/d9584aa56824972858366d5187b3d29e46bf3656"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/digitalbazaar/forge"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/releases/tag/v1.4.1"
+          }
+        ],
+        "title": "Forge: PKCS#12 MAC forgery and constant-key PBE via zero iteration count"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "1.4.1"
+      },
+      "id": "GHSA-jc66-7q78-782g@node-forge-1.4.0",
+      "package": {
+        "ecosystem": "npm",
+        "name": "node-forge",
+        "purl": "pkg:npm/node-forge",
+        "version": "1.4.0"
+      },
+      "severity": {
+        "level": "high",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.874Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "1.4.1",
+            "introduced": "0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-119191"
+        ],
+        "description": "### Summary\n`asn1.fromDer()` decodes the contents of BIT STRINGs as ASN.1 by default. That decode ignored the `maxDepth` recursion limit (an incomplete fix of CVE-2025-66031) and also decoded nested BIT STRINGs, keeping a full copy of the decoded contents at each level, so small crafted DER or PEM inputs (certificates, keys, PKCS structures) use excessive CPU time and memory and can abort the Node.js process. Fixed in node-forge 1.4.1.\n\n### Details\n`asn1.fromDer()` attempts by default to decode the contents of primitive BIT STRINGs as ASN.1 (`decodeBitStrings`, default `true`). Two flaws in that decode in `lib/asn1.js` allow resource exhaustion:\n\n1. `_fromDer()` started the BIT STRING decode with a new options object, `{strict: true, decodeBitStrings: true}`, that did not include `maxDepth`. Inside that decode the depth check compared against `undefined` and never triggered, so the recursion limit added for CVE-2025-66031 (GHSA-554w-wpv2-vw27) was not enforced for anything below a decoded BIT STRING. Both the global `asn1.maxDepth` (default 256) and the per-call `maxDepth` option were ignored there. Errors in this speculative decode, including stack overflows, are caught and the contents kept as raw bytes, so deep nesting is parsed instead of rejected. This is an incomplete fix of CVE-2025-66031.\n2. BIT STRINGs nested inside decoded BIT STRING contents were decoded as well, and `asn1.create()` gives each decoded BIT STRING a deep copy of its decoded contents (`obj.original`, used by `toDer()` to detect changes). Memory use therefore grows quadratically with the nesting depth, even within the default depth limit.\n\nNo specification is violated; the parser lacks a resource limit.\n\nThe fix passes `maxDepth` to the BIT STRING decode, and decodes BIT STRING contents with `decodeBitStrings: false`, so only one level of BIT STRING contents is decoded. Contents that would exceed the limit, and BIT STRINGs inside decoded BIT STRING contents, are kept as undecoded BIT STRING values; `toDer()` writes their original bytes. Common structures such as SubjectPublicKeyInfo only use one level. Code that relied on nested decoding can decode the inner value explicitly with `asn1.fromDer()`.\n\n#### Patches\nFixed in node-forge 1.4.1. The `maxDepth` limit now applies to ASN.1 decoded from BIT STRING contents, and only one level of BIT STRING contents is decoded.\n\n#### Workarounds\nCode that calls `forge.asn1.fromDer()` directly and does not need encapsulated BIT STRING contents decoded can pass `{decodeBitStrings: false}`. This changes the parsed structure. The higher-level PKI, PKCS and TLS APIs do not expose this option and rely on the decoded form. For those, the only remedy is upgrading.\n\n#### References\n- CVE-2025-66031 / https://github.com/digitalbazaar/forge/security/advisories/GHSA-554w-wpv2-vw27 (ASN.1 Unbounded Recursion, fixed in 1.3.2)\n- https://cwe.mitre.org/data/definitions/674.html (CWE-674: Uncontrolled Recursion)\n- https://cwe.mitre.org/data/definitions/400.html (CWE-400: Uncontrolled Resource Consumption)\n\n#### Severity\nCVSS 3.1: CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H (7.5, High)\nCVSS 4.0 (informational): CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N (8.7)\nBoth versions rate this High. The severity rating follows CVSS 3.1.\n\n#### Credits\nReported by Ethan Kim (cremit.io), Youngjoon Kim (@acorn421) and Brian Lee (@hibrian827) of Georgia Tech SSLab, @arpitjain099, and Mike Read.\n\n### Proof of concept\nInput shape: n nested primitive BIT STRINGs (`03 <len> 00 <inner>`) around a NULL. For example:\n\n    var asn1 = forge.asn1;\n    var obj = asn1.create(asn1.Class.UNIVERSAL, asn1.Type.NULL, false, '');\n    for(var i = 0; i < 2000; ++i) {\n      obj = asn1.create(asn1.Class.UNIVERSAL, asn1.Type.BITSTRING, false, [obj]);\n    }\n    var der = asn1.toDer(obj).getBytes(); // 9,886 bytes\n    asn1.fromDer(der, {maxDepth: 10});\n\nOn 1.4.0 (Node.js 24) this parses all 2,000 levels despite `maxDepth: 10`, taking about 0.5-1 s and 600 MB. One SEQUENCE holding 20 such chains (about 198 KB) aborts a process with the default heap with \"FATAL ERROR: JavaScript heap out of memory\", which the application cannot catch. Within the depth limit, 80 chains of 254 levels (92 KB) still use about 0.8 GB. The same inputs wrapped as PEM reach `pki.publicKeyFromPem()` and `pki.certificateFromPem()` (a 20 KB certificate PEM used 1.3 GB before being rejected). On 1.4.1 these inputs parse in a few milliseconds and about 55-65 MB.\n\nRegression tests in tests/unit/asn1.js: \"should limit depth in decoded BIT STRINGs (default)\", \"should limit depth in decoded BIT STRINGs (maxDepth)\", \"should only decode one level of BIT STRINGs\" and \"should not decode BIT STRINGs in many BIT STRINGs\".\n\n### Impact\nA remote, unauthenticated attacker can supply a small DER or PEM structure with nested BIT STRINGs to any API that parses with `asn1.fromDer()` using default options. This includes `pki.certificateFromPem()`, `pki.publicKeyFromPem()`, the PKCS#7, PKCS#8 and PKCS#12 loaders, and server certificates received by forge's TLS client. Parsing such input consumes excessive CPU time and memory before the structure is rejected. On Node.js 24 a 10 KB input used about 600 MB and a 25 KB input about 1.4 GB. Inputs of about 25 KB abort a process limited to a 512 MB heap, and about 200 KB abort a process with the default heap, with a fatal out-of-memory error that the application cannot catch. Inputs that stay within the depth limit still reach about 0.8 GB at 92 KB and 1.8 GB at 231 KB. The result is denial of service. There is no confidentiality or integrity impact.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/security/advisories/GHSA-rhr8-3pm8-cq29"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-119191"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/commit/24035c181f41885ea3ec7279e6c0fcf270b6ec4b"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/commit/523c8e74c28457daeff044230dce4a36313c5ab7"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/digitalbazaar/forge"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/releases/tag/v1.4.1"
+          }
+        ],
+        "title": "Forge: ASN.1 resource exhaustion via BIT STRING decoding in asn1.fromDer"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "1.4.1"
+      },
+      "id": "GHSA-rhr8-3pm8-cq29@node-forge-1.4.0",
+      "package": {
+        "ecosystem": "npm",
+        "name": "node-forge",
+        "purl": "pkg:npm/node-forge",
+        "version": "1.4.0"
+      },
+      "severity": {
+        "level": "high",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.874Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "1.4.3",
+            "introduced": "0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-125332"
+        ],
+        "description": "### Summary\nA `forge.tls` client accepts any compression method in the ServerHello, although it only offers no compression. An unknown method makes `connection.process()` throw an uncaught `Error` when the client handles ServerHelloDone, before the server is authenticated. A malicious server or an on-path attacker can use this to terminate a Node.js process. Fixed in node-forge 1.4.3.\n\n### Details\nThe client's ClientHello offers only the `null` compression method. `tls.parseHelloMessage()` in `lib/tls.js` stores the ServerHello's `compression_method` for the client without checking it (the code has a `TODO: handle compression methods`). When the client handles ServerHelloDone it calls `tls.createConnectionState()`, which throws `Error('Unsupported compression algorithm.')` for any method other than `null` (0) and `deflate` (1). The exception propagates out of `connection.process()`.\n\nThe ServerHello isn't authenticated until the server's Finished message, so an on-path attacker can change the compression byte of a genuine ServerHello; the certificate chain still verifies. Applications that pass socket data to `process()` without catching exceptions terminate. This includes `forge.tls.wrapSocket`, which calls `process()` from its socket data handler, and `forge.http`, which uses it. A `deflate` (1) method, also never offered, makes the handshake fail later with an error instead of a crash.\n\nServers are not affected: a server always selects no compression.\n\nThe fix fails the handshake with an `illegal_parameter` alert, through the connection's `error` callback, when the ServerHello selects any compression method other than `null`.\n\n#### Patches\nFixed in node-forge 1.4.3.\n\n#### Workarounds\nCatch exceptions thrown by `connection.process()` and close the socket.\n\n#### Resources\n- RFC 5246, section 7.4.1.3 (Server Hello): https://www.rfc-editor.org/rfc/rfc5246#section-7.4.1.3\n- Related: GHSA-525v-9gp9-w22h (another TLS client crash during the handshake, fixed in 1.4.1): https://github.com/digitalbazaar/forge/security/advisories/GHSA-525v-9gp9-w22h\n\n#### Severity\nCVSS 3.1: CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H (5.9, Moderate)\nCVSS 4.0 (informational): CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:N/VI:N/VA:H/SC:N/SI:N/SA:N (8.2)\nCVSS 4.0 has no counterpart to 3.1's AC:H beyond AT:P and scores this higher; the severity rating follows CVSS 3.1.\n\n#### Credits\nReported by @alienkeric.\n\n### Proof of concept\nA server (or on-path attacker) sends a ServerHello with `compression_method` 0xff, followed by a valid Certificate and ServerHelloDone:\n\n    client.handshake();\n    client.process(serverHello + certificate + serverHelloDone);\n    // <= 1.4.2: throws Error: Unsupported compression algorithm.\n    // 1.4.3: error callback with \"Unsupported compression method.\"\n\nThe reporter's PoC (a CA-issued server certificate and the default verify callback) is in tests/pocs/ghsa-w4xr-hqv8-ch44.js, and regression tests are in tests/unit/tls.js.\n\n### Impact\nApplications that use `forge.tls` as a client (directly, through `forge.tls.wrapSocket`, or through `forge.http`) and pass data from a network socket to `connection.process()` are affected. The server they connect to, or an on-path attacker, can make `process()` throw before the server is authenticated; if the application doesn't catch it, the Node.js process terminates, dropping all its connections. Servers built on `forge.tls` are not affected. There is no confidentiality or integrity impact.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/security/advisories/GHSA-w4xr-hqv8-ch44"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/pull/1169"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/commit/1d9816d333c23c523ef2bd8b24282c87db2654ef"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/digitalbazaar/forge"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/digitalbazaar/forge/releases/tag/v1.4.3"
+          }
+        ],
+        "title": "Forge: TLS client crash on an unsupported ServerHello compression method"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "1.4.3"
+      },
+      "id": "GHSA-w4xr-hqv8-ch44@node-forge-1.4.0",
+      "package": {
+        "ecosystem": "npm",
+        "name": "node-forge",
+        "purl": "pkg:npm/node-forge",
+        "version": "1.4.0"
+      },
+      "severity": {
+        "level": "moderate",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.874Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "6.1.5",
+            "introduced": "0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-104844"
+        ],
+        "description": "### Impact\n\n`.` and `#` are not word delimiters in the tokenizer, so a flat selector such as\n`.a.a.a...` reaches `splitWord()` as a single word token carrying n class or id\nindexes. Three passes scanned those index arrays linearly for every index,\nmaking the parse O(n^2) in the number of indexes rather than in input length:\n`uniqs()`, the `indices.forEach` loop, and the Sass-interpolation filter.\nParsing a 400 KB flat selector took ~34 s on a modern laptop, fully occupying a\nsingle thread. A benign selector of identical byte size parses in tens of\nmilliseconds, so the cost is driven by the index count, not the input size.\nThe nesting depth of such a selector is 0, so the `maxNestingDepth` guard added\nin 7.1.3 offers no protection.\n\nReachability is deployment dependent. Only consumers that parse untrusted,\nattacker-supplied selectors synchronously in a request path are exposed, for\nexample CSS sanitizers, CSS-in-JS services and online playgrounds. Ordinary\nbuild-time use on trusted sources is not affected.\n\n### Patches\n\nFixed in 7.1.6. The three passes now use Set membership tests, making parsing\nlinear in the number of indexes. There is no behaviour change: parsing is\nbyte-identical on a differential corpus of 8413 selectors.\n\n### Workarounds\n\nCap the size of selectors accepted from untrusted sources before parsing.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/postcss/postcss-selector-parser/security/advisories/GHSA-rj75-hqrm-r3gf"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-104844"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/postcss/postcss-selector-parser/pull/346"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/postcss/postcss-selector-parser/commit/62b191792df0a0bc56062e5a875bc74aae2a51cd"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/postcss/postcss-selector-parser/commit/70b0779c843462197380d25daa02d1528bf7eae5"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/postcss/postcss-selector-parser"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/postcss/postcss-selector-parser/releases/tag/6.1.5"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/postcss/postcss-selector-parser/releases/tag/7.1.6"
+          }
+        ],
+        "title": "PostCSS: Quadratic complexity in flat selector parsing allows CPU exhaustion"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "6.1.5"
+      },
+      "id": "GHSA-rj75-hqrm-r3gf@postcss-selector-parser-6.0.10",
+      "package": {
+        "ecosystem": "npm",
+        "name": "postcss-selector-parser",
+        "purl": "pkg:npm/postcss-selector-parser",
+        "version": "6.0.10"
+      },
+      "severity": {
+        "level": "moderate",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.874Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "1.11.0",
+            "introduced": "1.8.4"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-102422"
+        ],
+        "description": "### Impact\n\n`quote()` emits a `{ comment }` token as `#` followed by its text, which comments out the rest of the shell line, including the opening quote of any later string token. A line terminator in that later string ends the comment, and the rest of the string is parsed as shell input:\n\n```js\nquote(['echo', 'ok', { comment: 'x' }, 'a\\nid;#']);\n// echo ok #x 'a\n// id;#'\n```\n\nPassed to `sh`, `bash`, `dash`, `ksh`, or `zsh`, this runs `id`.\n\n`parse()` emits a comment token for a `#` in the middle of a word (for example `http://example.com/#frag`), so callers that combine `parse()` output with another untrusted string, such as `quote(parse(untrustedCommand).concat(untrustedArg))`, are affected. The fix for CVE-2026-9277 rejected line terminators in the comment's own text, but not in the tokens after it.\n\nExploitation requires an attacker-controlled string containing a line terminator that follows a `{ comment }` token in the same `quote()` call.\n\n### Patches\n\nFixed in v1.11.0: `quote()` throws a `TypeError` when a string after a `{ comment }` token contains a line terminator (`\\n`, `\\r`, U+2028, or U+2029).\n\n### Workarounds\n\nDrop every token after a `{ comment }` token before calling `quote()`, or reject line terminators in untrusted strings. Separately, do not append other shell text after `quote()` output that contains a comment, since the comment swallows it.",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/ljharb/shell-quote/security/advisories/GHSA-pqg4-j6r4-53mv"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-102422"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/ljharb/shell-quote/commit/6002b2ed90c6b83095eb272b6b0adaf3a172b0bc"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/ljharb/shell-quote"
+          }
+        ],
+        "title": "shell-quote: `quote()` command injection via a line terminator in a token after a `{ comment }` token"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "1.11.0"
+      },
+      "id": "GHSA-pqg4-j6r4-53mv@shell-quote-1.10.0",
+      "package": {
+        "ecosystem": "npm",
+        "name": "shell-quote",
+        "purl": "pkg:npm/shell-quote",
+        "version": "1.10.0"
+      },
+      "severity": {
+        "level": "high",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.874Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "1.2.2",
+            "introduced": "1.0.0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-93749"
+        ],
+        "description": "source-map-js through 1.2.1 fails to validate the per-section offset line value in indexed source maps, allowing attackers to specify arbitrary numeric values. Attackers can supply extremely large offset line values that cause synchronous event loop blocking for extended periods, preventing the service from handling other requests.",
+        "references": [
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-93749"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/7rulnik/source-map-js/issues/76"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/7rulnik/source-map-js/pull/79"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/7rulnik/source-map-js/commit/cf7658058ceeaa8619d5ae0ec90be6905209d016"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/7rulnik/source-map-js"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/7rulnik/source-map-js/blob/c1cd8904bb7bd0c7fb5879fcda48134d82a27934/lib/source-node.js#L115-L118"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/7rulnik/source-map-js/releases/tag/v1.2.2"
+          },
+          {
+            "type": "WEB",
+            "url": "https://www.vulncheck.com/advisories/source-map-js-through-1.2.1-event-loop-denial-of-service"
+          }
+        ],
+        "title": "source-map-js allows event-loop denial of service through indexed source-map section offsets"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": false,
+        "version": "1.2.2"
+      },
+      "id": "GHSA-68fv-2mgg-jv7q@source-map-js-1.2.1",
+      "package": {
+        "ecosystem": "npm",
+        "name": "source-map-js",
+        "purl": "pkg:npm/source-map-js",
+        "version": "1.2.1"
+      },
+      "severity": {
+        "level": "high",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.874Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "11.1.1",
+            "introduced": "0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-41907",
+          "CVE-2026-41988"
+        ],
+        "description": "### Summary\n\nThe `v3()`, `v5()`, and `v6()` [API methods](https://github.com/uuidjs/uuid#api-summary) (not `uuid` release versions) accept external output buffers but do not reject out-of-range writes (small `buf` or large `offset`).  \nBy contrast, `v4()`, `v1()`, and `v7()` API methods explicitly throw `RangeError` on invalid bounds.\n\nThis inconsistency allows **silent partial writes** into caller-provided buffers.\n\n\n### Affected code\n\n- `src/v35.ts` (`v3()`/`v5()` path) writes `buf[offset + i]` without bounds validation.\n- `src/v6.ts` writes `buf[offset + i]` without bounds validation.\n\n### Reproducible PoC\n\n```bash\ncd /home/StrawHat/uuid\nnpm ci\nnpm run build\n\nnode --input-type=module -e \"\nimport {v4,v5,v6} from './dist-node/index.js';\nconst ns='6ba7b810-9dad-11d1-80b4-00c04fd430c8';\nfor (const [name,fn] of [\n  ['v4()',()=>v4({},new Uint8Array(8),4)],\n  ['v5()',()=>v5('x',ns,new Uint8Array(8),4)],\n  ['v6()',()=>v6({},new Uint8Array(8),4)],\n]) {\n  try { fn(); console.log(name,'NO_THROW'); }\n  catch(e){ console.log(name,'THREW',e.name); }\n}\"\n```\n\nObserved:\n\n- `v4() THREW RangeError`\n- `v5() NO_THROW`\n- `v6() NO_THROW`\n\nExample partial overwrite evidence captured during audit:\n\n```text\nsame true buf [\n  170, 170, 170, 170,\n   75, 224, 100,  63\n]\nv6 [\n  187, 187, 187, 187,\n   31,  19, 185,  64\n]\n```\n\n### Security impact\n\n- **Primary**: integrity/robustness issue (silent partial output).\n- If an application assumes full UUID writes into preallocated buffers, this can produce malformed/truncated/partially stale identifiers without error.\n- In systems where caller-controlled offsets/buffer sizes are exposed indirectly, this may become a security-relevant logic flaw.\n\n### Suggested fix\n\nAdd the same guard used by `v4()`/`v1()`/`v7()`:\n\n```ts\nif (offset < 0 || offset + 16 > buf.length) {\n  throw new RangeError(`UUID byte range ${offset}:${offset + 15} is out of buffer bounds`);\n}\n```\n\nApply to:\n\n- `src/v35.ts` (covers `v3()` and `v5()`)\n- `src/v6.ts`",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/uuidjs/uuid/security/advisories/GHSA-w5hq-g745-h8pq"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-41907"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/uuidjs/uuid/commit/32389c887c9e75f90442ee4cc95bbab0c4e8346e"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/uuidjs/uuid/commit/3d2c5b0342f0fcb52a5ac681c3d47c13e7444b34"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/uuidjs/uuid/commit/3d61d6ac1f782cf6b1dd8661c60f11722cd49a0d"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/uuidjs/uuid/commit/9d27ddf7046ce496ef39569ff84d948eeff9cb2a"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/uuidjs/uuid"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/uuidjs/uuid/releases/tag/v11.1.1"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/uuidjs/uuid/releases/tag/v12.0.1"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/uuidjs/uuid/releases/tag/v13.0.1"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/uuidjs/uuid/releases/tag/v14.0.0"
+          }
+        ],
+        "title": "uuid: Missing buffer bounds check in v3/v5/v6 when buf is provided"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": true,
+        "version": "11.1.1"
+      },
+      "id": "GHSA-w5hq-g745-h8pq@uuid-3.4.0",
+      "package": {
+        "ecosystem": "npm",
+        "name": "uuid",
+        "purl": "pkg:npm/uuid",
+        "version": "3.4.0"
+      },
+      "severity": {
+        "level": "high",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.874Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "11.1.1",
+            "introduced": "0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2026-41907",
+          "CVE-2026-41988"
+        ],
+        "description": "### Summary\n\nThe `v3()`, `v5()`, and `v6()` [API methods](https://github.com/uuidjs/uuid#api-summary) (not `uuid` release versions) accept external output buffers but do not reject out-of-range writes (small `buf` or large `offset`).  \nBy contrast, `v4()`, `v1()`, and `v7()` API methods explicitly throw `RangeError` on invalid bounds.\n\nThis inconsistency allows **silent partial writes** into caller-provided buffers.\n\n\n### Affected code\n\n- `src/v35.ts` (`v3()`/`v5()` path) writes `buf[offset + i]` without bounds validation.\n- `src/v6.ts` writes `buf[offset + i]` without bounds validation.\n\n### Reproducible PoC\n\n```bash\ncd /home/StrawHat/uuid\nnpm ci\nnpm run build\n\nnode --input-type=module -e \"\nimport {v4,v5,v6} from './dist-node/index.js';\nconst ns='6ba7b810-9dad-11d1-80b4-00c04fd430c8';\nfor (const [name,fn] of [\n  ['v4()',()=>v4({},new Uint8Array(8),4)],\n  ['v5()',()=>v5('x',ns,new Uint8Array(8),4)],\n  ['v6()',()=>v6({},new Uint8Array(8),4)],\n]) {\n  try { fn(); console.log(name,'NO_THROW'); }\n  catch(e){ console.log(name,'THREW',e.name); }\n}\"\n```\n\nObserved:\n\n- `v4() THREW RangeError`\n- `v5() NO_THROW`\n- `v6() NO_THROW`\n\nExample partial overwrite evidence captured during audit:\n\n```text\nsame true buf [\n  170, 170, 170, 170,\n   75, 224, 100,  63\n]\nv6 [\n  187, 187, 187, 187,\n   31,  19, 185,  64\n]\n```\n\n### Security impact\n\n- **Primary**: integrity/robustness issue (silent partial output).\n- If an application assumes full UUID writes into preallocated buffers, this can produce malformed/truncated/partially stale identifiers without error.\n- In systems where caller-controlled offsets/buffer sizes are exposed indirectly, this may become a security-relevant logic flaw.\n\n### Suggested fix\n\nAdd the same guard used by `v4()`/`v1()`/`v7()`:\n\n```ts\nif (offset < 0 || offset + 16 > buf.length) {\n  throw new RangeError(`UUID byte range ${offset}:${offset + 15} is out of buffer bounds`);\n}\n```\n\nApply to:\n\n- `src/v35.ts` (covers `v3()` and `v5()`)\n- `src/v6.ts`",
+        "references": [
+          {
+            "type": "WEB",
+            "url": "https://github.com/uuidjs/uuid/security/advisories/GHSA-w5hq-g745-h8pq"
+          },
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-41907"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/uuidjs/uuid/commit/32389c887c9e75f90442ee4cc95bbab0c4e8346e"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/uuidjs/uuid/commit/3d2c5b0342f0fcb52a5ac681c3d47c13e7444b34"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/uuidjs/uuid/commit/3d61d6ac1f782cf6b1dd8661c60f11722cd49a0d"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/uuidjs/uuid/commit/9d27ddf7046ce496ef39569ff84d948eeff9cb2a"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/uuidjs/uuid"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/uuidjs/uuid/releases/tag/v11.1.1"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/uuidjs/uuid/releases/tag/v12.0.1"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/uuidjs/uuid/releases/tag/v13.0.1"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/uuidjs/uuid/releases/tag/v14.0.0"
+          }
+        ],
+        "title": "uuid: Missing buffer bounds check in v3/v5/v6 when buf is provided"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": true,
+        "version": "11.1.1"
+      },
+      "id": "GHSA-w5hq-g745-h8pq@uuid-7.0.3",
+      "package": {
+        "ecosystem": "npm",
+        "name": "uuid",
+        "purl": "pkg:npm/uuid",
+        "version": "7.0.3"
+      },
+      "severity": {
+        "level": "high",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.875Z",
+        "scanner": "osv-scanner"
+      }
+    },
+    {
+      "affectedVersions": {
+        "ranges": [
+          {
+            "fixed": "4.6.6",
+            "introduced": "0"
+          }
+        ]
+      },
+      "details": {
+        "aliases": [
+          "CVE-2023-54404"
+        ],
+        "description": "Zod schema-validation library through 4.6.5 contains an uncontrolled resource consumption vulnerability that allows attackers to exhaust memory by submitting a large array to an application using an array schema without a length constraint. Attackers can exploit the handleArrayResult parse logic in $ZodArray, which accumulates every validation issue for each failing element with no cap or early termination, causing the process to allocate excessive issue objects and crash due to out-of-memory conditions.",
+        "references": [
+          {
+            "type": "ADVISORY",
+            "url": "https://nvd.nist.gov/vuln/detail/CVE-2023-54404"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/colinhacks/zod/issues/1872"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/colinhacks/zod/pull/6475"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/colinhacks/zod/pull/6652"
+          },
+          {
+            "type": "WEB",
+            "url": "https://github.com/colinhacks/zod/commit/a0ebf970f2d752e5f58527cd2942ff48be4f46bd"
+          },
+          {
+            "type": "PACKAGE",
+            "url": "https://github.com/colinhacks/zod"
+          },
+          {
+            "type": "WEB",
+            "url": "https://www.vulncheck.com/advisories/zod-uncontrolled-resource-consumption-via-array-validation"
+          }
+        ],
+        "title": "Zod can exhaust memory while validating oversized constrained collections"
+      },
+      "filePaths": [
+        "pnpm-lock.yaml"
+      ],
+      "fix": {
+        "available": true,
+        "requiresMajorUpdate": true,
+        "version": "4.6.6"
+      },
+      "id": "GHSA-mrhx-c7xc-m3w5@zod-3.25.76",
+      "package": {
+        "ecosystem": "npm",
+        "name": "zod",
+        "purl": "pkg:npm/zod",
+        "version": "3.25.76"
+      },
+      "severity": {
+        "level": "high",
+        "type": "CVSS_V3",
+        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+      },
+      "source": {
+        "scannedAt": "2026-11-30T03:27:48.875Z",
+        "scanner": "osv-scanner"
+      }
+    }
+  ]
+}

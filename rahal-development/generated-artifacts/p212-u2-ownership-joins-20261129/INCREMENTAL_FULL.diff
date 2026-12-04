@@ -1,0 +1,685 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianHoldersA428.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianHoldersA428.node.h
+index cdb3d073fc77180b94ea172cf26287e877947df4..e8efc5b44fe6784d150f0fe70eaac8898afce1ee 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianHoldersA428.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianHoldersA428.node.h
+@@ -12,6 +12,25 @@ typedef struct {
+  uint64_t epoch,namespaceId,generation;
+  unsigned open,unknown,sessions,references,mappings,launches,objects,aliases;
+ } R428Holders;
++static int r438_shared_locally_retired(const R420NativeShared *s){
++ const R420SharedObjectRecord *o=&s->record;
++ const R39Obligation *hold=r39_find(&engine39,o->reservation);
++ if(!o->descriptorClosed||s->fd!=-1||!o->deleteRequested||!o->cleanup||
++   o->quarantined||!hold||hold->object!=o->generation||hold->actorEpoch!=o->epoch||
++   !r421_shared_graph((R420NativeShared *)s,1))return 0;
++ unsigned matches=0;
++ for(unsigned n=0;n<R422_METADATA_SLOTS;n++){
++  const R422MetadataSlot *slot=&metadata_pool422.slots[n];
++  if(slot->reservation!=o->reservation)continue;
++  if(slot->object!=o->generation||slot->epoch!=o->epoch||
++    slot->namespaceId!=o->namespaceId||slot->generation!=o->namespaceGeneration||
++    !((slot->state==R422_META_LOCAL_RETIRED&&hold->state==R39_HELD)||
++      (slot->state==R422_META_RELEASED&&hold->state==R39_DESTROYED))||
++    slot->referenceUnknown||slot->fd>=0)return 0;
++  matches++;
++ }
++ return matches==1; /* Observe paired states; NEVER perform/infer R39 release. */
++}
+ static void r428_local_objects(R428Holders *v,const R40Local *l){
+  if(!l->initialized)return;
+  if(l->namespaceEpoch!=v->epoch||l->namespaceId!=v->namespaceId||
+@@ -32,6 +51,10 @@ static void r428_local_objects(R428Holders *v,const R40Local *l){
+      v->unknown|=R428_IDENTITY;
+    }
+   if(!duplicate)v->objects++;
++  unsigned graphUnknown=0;
++  unsigned references=r438_object_references(o,&graphUnknown);
++  if(!r438_object_hold(o)||graphUnknown||references!=o->rpcConnection)
++   v->unknown|=R428_REFERENCE;
+   const R39Obligation *held=r39_find(&engine39,o->reservation);
+   if(!held||held->object!=o->generation||held->actorEpoch!=o->epoch||
+     held->state==R39_QUARANTINED||
+@@ -62,6 +85,7 @@ static R428Holders r428_local_holders(uint64_t epoch,uint64_t ns,uint64_t genera
+     v.unknown|=R428_SESSION;
+    if(a->socket>=0||a->pidfd>=0||!(a->lifecycle&R418_ACTOR_REAPED))v.open|=R428_SESSION;
+    if(s->poisoned||a->poisoned)v.unknown|=R428_SESSION;
++   if(s->bound&&!r438_session_role(s,1))v.unknown|=R428_IDENTITY;
+    if(s->observation.state&&s->observation.state!=R418_OBS_TERMINAL)v.unknown|=R428_REFERENCE;
+   }
+    /* SCM_RIGHTS may already own a descriptor before reference binding.
+@@ -92,8 +116,30 @@ static R428Holders r428_local_holders(uint64_t epoch,uint64_t ns,uint64_t genera
+   const R420NativeShared *s=&r420_shared_objects[i];
+   if(!s->record.live)continue;
+   v.mappings++;
++  const R39Obligation *child=r39_find(&engine39,s->record.reservation);
++  const R40LocalObject *parent=NULL;unsigned parents=0;
++  /* MAIN is the real parent reservation, not the SHM descriptor/lease ID.
++   * Duplicate mirror observations do not create a second parent charge. */
++  const R40Local *pools[2]={&local40,&source_controls423};
++  for(unsigned p=0;p<2;p++)if(pools[p]->initialized)
++   for(unsigned n=0;n<R40_LOCAL_SLOTS;n++){
++    const R40LocalObject *candidate=&pools[p]->objects[n];
++    if(candidate->reservation!=s->record.mainReservation||
++      candidate->generation!=s->record.mainGeneration)continue;
++    if(!parent){parent=candidate;parents=1;}
++    else if(parent->epoch!=candidate->epoch||parent->category!=candidate->category||
++      parent->sourceToken!=candidate->sourceToken)parents++;
++   }
++  if(parents!=1||!parent||parent->category!=R39_MAIN||!r438_object_hold(parent)||
++    !child||child->object!=s->record.generation||child->actorEpoch!=s->record.epoch||
++    (child->state!=R39_HELD&&child->state!=R39_DESTROYED)||
++    (child->state==R39_DESTROYED&&!r438_shared_locally_retired(s))||
++    child->bytes[R39_MEMORY][R39_SHM]<s->record.capacity||
++    child->bytes[R39_STORAGE][R39_SHM]<s->record.capacity||
++    !r421_shared_graph((R420NativeShared *)s,0))v.unknown|=R428_MAPPING;
+   if(!s->record.reservation||s->record.epoch!=epoch||s->record.namespaceId!=ns||
+-    s->record.namespaceGeneration!=generation||s->record.quarantined||s->record.cleanup)
++    s->record.namespaceGeneration!=generation||s->record.quarantined||
++    (s->record.cleanup&&!r438_shared_locally_retired(s)))
+    v.unknown|=R428_MAPPING;
+   if(s->fd>=0||!s->record.descriptorClosed)v.open|=R428_MAPPING;
+  }
+@@ -110,6 +156,8 @@ static R428Holders r428_local_holders(uint64_t epoch,uint64_t ns,uint64_t genera
+   * terminal consideration during its reserve -> physical handoff. This is
+   * the existing plan, not a second holder registry or a release receipt. */
+  if(metadata_pool422.pending.state)v.unknown|=R428_OBJECT;
++ if(!bootstrap403.references.ready||bootstrap403.references.uncertain)
++  v.unknown|=R428_IDENTITY;
+  for(unsigned i=0;i<R422_METADATA_SLOTS;i++){
+   const R422MetadataSlot *s=&metadata_pool422.slots[i];
+   if(!s->reservation)continue;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h
+index 69a8644c8e6ed81985d9c8cb4f1cc32d816bde89..812667208fafb2a0f54b146f6cf459e7283cd3dd 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h
+@@ -22,6 +22,7 @@ static R415Service r417_services[R417_SESSIONS];
+ static R415Service *r415_active;
+ static uint64_t r417_session_sequence;
+ static uint64_t r418_ofd_sequence;
++#include "guardianOwnershipA438.node.h"
+ static int r418_reference_snapshot(R418ReferenceImage *im){
+  if(!im)return 0;
+  _Static_assert(R418_SESSIONS==R417_SESSIONS&&R418_REFERENCES==R415_REFS,
+@@ -341,6 +342,7 @@ static int r420_delete_physical(R415Reference *r,const R415Frame *q){
+  return SQLITE_OK;
+ }
+ static int r415_physical(R415Reference *r,const R415Frame *q,R415Frame *reply){
++ if(!r438_effect_reference(r415_active,r,q))return SQLITE_AUTH;
+  R40LocalObject *o=r->object;
+  if(q->length<0||q->offset<0||q->offset>INT64_MAX-q->length)return SQLITE_IOERR;
+  /* Revalidate the real hold at the producer, not merely when its ticket was
+@@ -462,6 +464,7 @@ static int r415_physical(R415Reference *r,const R415Frame *q,R415Frame *reply){
+  return SQLITE_NOTFOUND; /* no unsupported physical-operation bypass */
+ }
+ static int r420_issue_reference(const R415Frame *q,R40LocalObject *o,R415Frame *reply){
++ if(!r438_session_role(r415_active,0)||!r438_object_hold(o))return SQLITE_AUTH;
+  if(!o||o->rpcConnection>=R415_REFS*R417_SESSIONS||o->category!=q->category||
+    o->sourceToken!=r403_sites[q->category].token||!r40_local_identity(&local40,o))
+   return SQLITE_CANTOPEN;
+@@ -761,7 +764,7 @@ static int r415_service_dispatch(R415Service *s,R415Packet *packet){
+  if(!engine_retained_workspace39(sizeof(*s))){s->poisoned=1;return 0;}
+  if(!r415_decode(packet,q)||q->kind!=R415_REQUEST||packet->fdCount||
+    q->result||q->systemError||q->rootDev||q->rootIno||q->rootMount||q->capabilities||q->cleanup||
+-   !r417_packet_actor(&s->identity,packet,q,s->seq)||s->poisoned){
++    !r417_packet_actor(&s->identity,packet,q,s->seq)||!r438_session_role(s,0)||s->poisoned){
+   r417_session_quarantine(s);return -1;
+  }
+  s->seq=q->sequence;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/mappingEvidenceA33.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/mappingEvidenceA33.node.ts
+index dd73d59414c85cc82af98a9c52a6a15f229af229..9fce2d8d80c15ab203c44e034d4b8e738416a62c 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/mappingEvidenceA33.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/mappingEvidenceA33.node.ts
+@@ -5,10 +5,13 @@ import {insist} from './model.ts';
+ import {RuntimeObserverBudget} from './runtimeObserverBudget.node.ts';
+ type Event33=Record<string,unknown>;
+ type DescriptorBinding35={generation:number;origin:string;cloexec:boolean|null;uncertain?:boolean};
+-type Mapping33={entry:Event33;exit?:Event33;vma?:Event33};
++export type MappingDescriptor35=Readonly<{actor:number;table:number|null;fd:number;
++  generation:number|null;origin:string|null;uncertain:boolean}>;
++type Mapping33={entry:Event33;exit?:Event33;vma?:Event33;descriptorLineage?:MappingDescriptor35};
+ type Segment34={id:number;mmspace:number;start:bigint;end:bigint;fileOffset:bigint;
+   fdtable:number|null;epoch:number|null;inheritedFromMM?:number;requestedProtection:number|null;
+-  sharingMode:'private'|'shared';cowPages:'UNKNOWN';backingDev:string;backingInode:number;backingSHA256:unknown};
++  sharingMode:'private'|'shared';cowPages:'UNKNOWN';backingDev:string;backingInode:number;backingSHA256:unknown;
++  descriptorLineage:MappingDescriptor35};
+ const uint=(n:unknown)=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0;
+ const positive=(n:unknown)=>uint(n)&&Number(n)>0;
+ export class MappingEvidence33{
+@@ -117,11 +120,15 @@ export class MappingEvidence33{
+       operation:remove?'successful-unmap-or-fixed-replacement':'successful-protection-request',
+       actualPermissionsRevalidated:false});
+   }
+-  observe(e:Event33){
+-    this.#budget.apply(e,owned=>this.#observeOwned(owned));
++  observe(e:Event33,descriptor?:MappingDescriptor35){
++    // Charge/clone the descriptor through the SAME callback-free budget
++    // before reading or retaining it. Do not nest apply() transitions.
++    const captured=descriptor===undefined?undefined:
++      this.#budget.capture(descriptor) as MappingDescriptor35;
++    this.#budget.apply(e,owned=>this.#observeOwned(owned,captured));
+   }
+   close(){this.#budget.close();}
+-  #observeOwned(e:Event33){
++  #observeOwned(e:Event33,descriptor?:MappingDescriptor35){
+     if((e.event==='initial-resource-lineage'||e.event==='exec-resource-lineage')&&
+       positive(e.tid)&&positive(e.mmspace))this.actorMM.set(Number(e.tid),Number(e.mmspace));
+     if(e.event==='exec-tid-transition'){
+@@ -171,7 +178,16 @@ export class MappingEvidence33{
+             uint(args[4])&&pin.fd===args[4],'A33_MAPPING_DESCRIPTOR_BINDING');
+         }
+       }
+-      this.mappings.set(id,{entry:e});
++      let lineage:MappingDescriptor35|undefined;
++      if(e.syscall===9&&(BigInt(Number(args[3]))&32n)===0n){
++        if(descriptor&&descriptor.actor===e.tid&&descriptor.table===e.fdtable&&
++          descriptor.fd===args[4]&&positive(descriptor.generation)&&
++          typeof descriptor.origin==='string'&&descriptor.origin.length>0&&
++          descriptor.uncertain===false){
++          lineage=Object.freeze(descriptor);
++        }else this.unresolved.add(`MAPPING_OWNED_DESCRIPTOR_GENERATION_UNPROVED:${id}`);
++      }
++      this.mappings.set(id,{entry:e,descriptorLineage:lineage});
+       this.active35.set(Number(e.tid),id);
+     }
+     if(e.event==='memory-exit'){
+@@ -230,6 +246,10 @@ export class MappingEvidence33{
+         this.invalidate35(mm,`DESCRIPTOR_VMA_IDENTITY_TRANSLATION_UNPROVED:${id}:${String(pin.dev)}:${String(pin.inode)}:${e.dev}:${String(e.inode)}`);
+         return; // keep evidence, never copy mismatched backing into trusted MM lineage
+       }
++      if(!mapping.descriptorLineage){
++        this.invalidate35(mm,`MAPPING_OWNED_DESCRIPTOR_GENERATION_UNPROVED:${id}`);
++        return; /* Kernel backing agreement alone cannot manufacture FD lineage. */
++      }
+       if((BigInt(args[3])&0x40100n)!==0n){
+         this.unresolved.add(`GROWSDOWN_OR_HUGEPAGE_LIFETIME_UNPROVED:${id}`);
+       }else if(positive(mm)){
+@@ -240,7 +260,8 @@ export class MappingEvidence33{
+           fdtable:positive(mapping.entry.fdtable)?Number(mapping.entry.fdtable):null,
+           epoch:uint(mapping.entry.epoch)?Number(mapping.entry.epoch):null,requestedProtection:args[2],
+           sharingMode:(args[3]&2)?'private':'shared',cowPages:'UNKNOWN',backingDev:String(pin.dev),
+-          backingInode:Number(pin.inode),backingSHA256:pin.sha256});
++          backingInode:Number(pin.inode),backingSHA256:pin.sha256,
++          descriptorLineage:mapping.descriptorLineage});
+         this.normalize35();
+         insist(this.segments.length<=100000,'A34_LIVE_MAPPING_SEGMENT_BOUND');
+       }else this.unresolved.add(`MAPPING_MMSPACE_UNBOUND:${id}`);
+@@ -258,6 +279,7 @@ export class MappingEvidence33{
+         this.unresolved.add(`SUCCESSFUL_FILE_MAPPING_WITHOUT_VMA:${id}`);
+     }
+     return {relationships:[...this.mappings].map(([id,m])=>({id,entry:m.entry,exit:m.exit??null,vma:m.vma??null,
++      descriptorLineage:m.descriptorLineage??null,
+       descriptor:this.pins.get(id)??null})),unresolved:[...this.unresolved],
+       mappingLifetimes:{trackedDomain:'file-backed mappings with causal snapshots, not all anonymous allocations',
+         live:this.segments.map(s=>({...s,start:s.start.toString(),end:s.end.toString(),fileOffset:s.fileOffset.toString()})),
+@@ -283,7 +305,12 @@ export class DescriptorEvidence35{
+   private generations:Map<string,number>;
+   private actorTables:Map<number,number>;
+   private splitEffects:Map<number,{first:number;last:number;cloexec:boolean}>;
+-  #mappingBindings:Map<number,Readonly<{actor:number;table:number|null;fd:number;generation:number|null;origin:string|null;uncertain:boolean}>>;
++  #mappingBindings:Map<number,MappingDescriptor35>;
++  /** Immutable syscall-entry ownership from the existing descriptor table.
++   * Borrowed observation only; no OFD/kernel/all-holder capability. */
++  mappingBinding(id:number):MappingDescriptor35|undefined{
++    return this.#mappingBindings.get(id);
++  }
+   private unresolved:Set<string>;
+   private table(id:number){let t=this.tables.get(id);if(!t){t=new Map();this.tables.set(id,t);}return t;}
+   private put(table:number,fd:number,origin:string,cloexec:boolean|null,uncertain=false){
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts
+index 7c2666ce1ee2c7d26e84d9053001627d81d1322c..177ba24f258b4f3d97a4821653bf77a010bdd579 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts
+@@ -57,6 +57,7 @@ export const DISK_LIFETIMES34=freezeData([
+ export function resourceProof34(catalogSources?:CatalogPayloadSources34,allocationSources?:CatalogAllocationSources,
+   runtimeSources?:RuntimeAllocationSources){
+   const base=resourceProof33();
++  const runtime=runtimeSources===undefined?null:runtimeAllocationProof(runtimeSources);
+   const memoryTerms=base.memory.terms.map(t=>t.id==='NodeV8'?{...t,
+     capacityOrigin:'Canonical Node executable/support identities and SQLite/N-API compatibility accepted; preventive V8/process heap maximum still unproved'}:t);
+   for(const [id,file,payloadBytes,capacityOrigin]of [
+@@ -84,7 +85,14 @@ export function resourceProof34(catalogSources?:CatalogPayloadSources34,allocati
+     reader:READER_LIFETIMES34,diskLifetimes:DISK_LIFETIMES34,
+     catalogReaderPayload:catalogSources===undefined?null:catalogReaderPayloadProof34(catalogSources),
+      catalogSemanticAllocation:allocationSources===undefined?null:catalogAllocationProof(allocationSources),
+-     runtimeSemanticAllocation:runtimeSources===undefined?null:runtimeAllocationProof(runtimeSources),
++     runtimeSemanticAllocation:runtime,
++     sourceResourceOwnership:runtime===null?null:{
++       // Derived views of the SAME semantic sites and actual native issuer.
++       // This is neither another inventory nor a runtime reservation.
++       sites:runtime.sites.map(s=>({site:s.site,producer:s.producer,ownership:s.ownership})),
++       canonicalAuthority:'Existing Guardian R39 ledger only',
++       physicalAccountingComplete:false,allocationApproved:false,
++     },
+      wholeEngineSixCategoryGraph:{
+        // References the SAME obligations used by maximumLive33. No second
+        // allocator/ledger and no unproved phase or cross-process subtraction.
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts
+index ba3ff3e57c75f962088467ddf1414f25afb53189..647a829927cf69b69e34a3e6963c1630646ad162 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts
+@@ -3,11 +3,12 @@
+  * Review is NOT allocation approval, inventory closure or physical release. */
+ import {createHash} from 'node:crypto';
+ import {freezeData} from '../serialization.ts';
++import {resourceOwnershipJoin} from './resourceOwnership.node.ts';
+ 
+ export const RUNTIME_ALLOCATION_BINDINGS=Object.freeze({
+   'productionBackupA426.node.h':'93c8b8743694143afad8a71ea2698e3e3ae8ef7b3951a196177d031b884ef98c',
+-  'runtimeClosureA28.node.ts':'458cdeffaba00b561b20eed264af8dc39f17b7d48f3395e3b43306259d185eb2',
+-  'mappingEvidenceA33.node.ts':'9b9fc7bbc6357bc703c4b5c6a79aee4a103765f50722080f9bc34f244928b084',
++  'runtimeClosureA28.node.ts':'3b510ae78488633e6de322aa452eb1b07ff9bd7aa9a6c68fc945455366894a21',
++  'mappingEvidenceA33.node.ts':'ce639ec396289d749c37f12eff58a180f6c8ae026d30bb0a8a10da1062beb429',
+   'causalTransportA39.node.ts':'dd21830ce8fafb67868b71e0369c6c750271985ab5a188a08c9e1b4f640262fd',
+   'runtimeEvidenceA40.node.ts':'18cbc9b3ffa0af8b10b0de2a227a8fd542bb3090e7ed331c197fd4cd2e317e00',
+   'inspectionSupervisor.node.ts':'f9be84427daaf8ff0b6aee2792dbad8d3a2f7b2815e5c8eb68985af2d3571c7d',
+@@ -20,8 +21,8 @@ export const RUNTIME_ALLOCATION_BINDINGS=Object.freeze({
+   'runtimeTraceA28.node.c':'734abc6a63858d18623c36e4539e922ef8898b2e6badf26dacdf5622e2ab26ec',
+   'inspectionMemory.node.ts':'087b3592568bc94bcfc41f3fc1dea83a6255735ac22a2a188b82d0ad6606cba3',
+   'connectionHostA29.node.c':'ee1dd3dfc24806c9b0cbb0219f81074fde8cbb0ace18616d989535e9bc6f1d03',
+-  'guardianServiceA415.node.h':'6825453311e9ce7b0b64b8b2736b4bd994cd6b81d70d5b07a62c5b98a644938c',
+-  'guardianHoldersA428.node.h':'0167885f987028b28267e8f49a6bbb42cf4a541e7f5cdaef2a5a298e4f0a021d',
++  'guardianServiceA415.node.h':'18692274da7b874a09d0e5b898e61eee518165283c99f716f9142c314e19e1d1',
++  'guardianHoldersA428.node.h':'3326559ff24aeb9868328e937bca76e4589c241851abb4ff63adec7e5df5f905',
+   'catalogReaderA28.node.c':'541b04e4bee9b1e67015b8b54e2d5c869021c75a89d06571130116ecca9778d4',
+   'ownedReadStatement.node.ts':'d85a3ee66c9e9ef2fb2dc6ed786d9dd441ed54d9e31c84800d37fb53c9de91ef',
+   'guardianSharedA420.node.h':'95fb5232457a41e5df00d80414c0f65ff739e7a17b34765a363e9b4cdf6cc233',
+@@ -30,6 +31,9 @@ export const RUNTIME_ALLOCATION_BINDINGS=Object.freeze({
+   'localStorageA40.node.h':'7eb6556798ff8e57412dbb8ba3d4ebf4ae45dfced66be77226c41d2ada9cd1e0',
+   'privateConnectionA29.node.ts':'797c0e7fcb208e922afd86998cbb1ec5e65bca1b7b18a3b5e80a625a9aa30b5a',
+   'pinnedImageA415.node.ts':'ad1eb2dfea2e872d794d5114d3e942768e9eeefd5ea3747fe940868bee5455d6',
++  // Additional CURRENT join dependencies, not regenerated historical sites.
++  'guardianOwnershipA438.node.h':'4c929318a64646b95eaebed2d3d1f4d86c0b5dea5315327202e37c969054ee90',
++  'resourceOwnership.node.ts':'747392202dd40c49f09a19f929ef4fbbe0cb070a26c63083ec02cc305d952f5e',
+ } as const);
+ type File=keyof typeof RUNTIME_ALLOCATION_BINDINGS;
+ export type RuntimeAllocationSources=Readonly<Record<File,string>>;
+@@ -212,6 +216,7 @@ export function runtimeAllocationProof(sources:RuntimeAllocationSources){
+       family==='SERIALIZE'?5:0;
+     return {
+       site:`${prefix+file}:${lexical}:${creator}:${ordinal}`,
++      ownership:resourceOwnershipJoin(file,symbol,family,call),
+       producer:{path:prefix+file,symbol,scannerLexicalSymbol:lexical,semanticAnchor:text,
+         sha256:RUNTIME_ALLOCATION_BINDINGS[file],line:sources[file].slice(0,callOffset).split('\n').length,offset:callOffset},
+       resource:family==='LOADER'?['MEMORY','MAPPING','DESCRIPTOR','KERNEL_OBJECT']:
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts
+index 91a2f811b10d0f7fa9e0f5d0192d3ae17e3c848d..8d823a0cabb72f8b68b2b125a461fe1a5c069c13 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts
+@@ -69,8 +69,8 @@ export function collectCurrentRuntime28(path:string,parent?:RuntimeObserverBudge
+           return JSON.parse(line) as Event;
+         });pendingBytes=0;insist(e&&typeof e.event==='string','A28_TRACE_EVENT');
+         insist(!ended,'A30_EVENT_AFTER_END');
+-        mappingEvidence.observe(e);
+         descriptorEvidence.observe(e);
++        mappingEvidence.observe(e,descriptorEvidence.mappingBinding(Number(e.id)));
+         causalTransport.observe(e);
+         runtime40.observe(e);
+         collectorBudget.apply(e,e=>{
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianOwnershipA438.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianOwnershipA438.node.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..aa7ba5cf6afe7f64be8ef73894528c6dbe77e1fe
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianOwnershipA438.node.h
+@@ -0,0 +1,73 @@
++/* Joins of ACTUAL native tables to the existing R39 issuer. No new records,
++ * registry, capacity, actor permissions, journal layout or terminal issuer. */
++#ifndef RAHAL_GUARDIAN_OWNERSHIP438
++#define RAHAL_GUARDIAN_OWNERSHIP438
++static const R40Local *r438_object_pool(const R40LocalObject *o){
++ const R40Local *pools[2]={&local40,&source_controls423};
++ for(unsigned p=0;p<2;p++)if(pools[p]->initialized)
++  for(unsigned i=0;i<R40_LOCAL_SLOTS;i++)if(o==&pools[p]->objects[i])return pools[p];
++ return NULL; /* Never dereference a foreign/stale object pointer. */
++}
++static const R39Obligation *r438_object_hold(const R40LocalObject *o){
++ const R40Local *pool=r438_object_pool(o);
++ if(!pool||pool->issuer!=&engine39||o->category>=R39_CATEGORIES||
++   !o->reservation||!o->generation||!o->epoch||o->epoch!=pool->namespaceEpoch||
++   !o->sourceToken||!o->maximum||!o->rounded)return NULL;
++ const R40FilePlan *plan=&pool->plans[o->category];
++ const R39Obligation *hold=r39_find(&engine39,o->reservation);
++ if(plan->category!=o->category||plan->sourceToken!=o->sourceToken||
++   !plan->sourceHash||!r40_hash(plan->sourceHash)||o->maximum>plan->maximumBytes||
++   !hold||hold->object!=o->generation||hold->actorEpoch!=o->epoch||
++   (hold->state!=R39_HELD&&hold->state!=R39_QUARANTINED&&hold->state!=R39_DESTROYED)||
++   hold->bytes[R39_STORAGE][o->category]<o->rounded)return NULL;
++ return hold;
++}
++static unsigned r438_session_role(const R415Service *s,int retired){
++ if(!s||!s->identity.live||!s->identity.id||!s->identity.start||
++   s->identity.actor<=0||!s->identity.guardianStart)return 0;
++ unsigned role=0;
++ for(unsigned i=0;i<R420_LAUNCH_SLOTS;i++){
++  const R420LaunchSlot *slot=&r420_launches[i];
++  if(!slot->used||slot->session!=s->identity.id)continue;
++  if(role||slot->actorStart!=s->identity.start||slot->custody.pid!=s->identity.actor||
++    slot->role<R420_ROLE_OWNER||slot->role>R420_ROLE_RECOVERY)return 0;
++  if(slot->custody.state!=R418_LAUNCH_ACTOR_AUTHENTICATED&&
++    !(retired&&slot->custody.state==R418_LAUNCH_REAPED&&
++      (s->identity.lifecycle&R418_ACTOR_REAPED)))return 0;
++  role=slot->role;
++ }
++ return role;
++}
++static int r438_effect_reference(const R415Service *s,const R415Reference *r,
++ const R415Frame *q){
++ if(!s||!s->bound||!r||!q||s->poisoned||s->identity.poisoned||s->identity.lifecycle||
++   !r438_session_role(s,0))return 0;
++ unsigned owned=0;
++ for(unsigned i=0;i<R415_REFS;i++)if(r==&s->refs[i])owned++;
++ if(owned!=1||!r->object||!r->connection||r->terminal)return 0;
++ const R40Local *pool=r438_object_pool(r->object);
++ const R39Obligation *hold=r438_object_hold(r->object);
++ if(!pool||!hold||q->owner!=(uint32_t)s->identity.actor||q->ownerStart!=s->identity.start||
++   q->namespaceId!=pool->namespaceId||q->namespaceGeneration!=pool->namespaceGeneration||
++   q->connection!=r->connection||q->reservation!=hold->id||
++   q->generation!=hold->object||q->category!=r->object->category||
++   q->sourceToken!=r->object->sourceToken||q->maximum!=r->object->maximum)return 0;
++ /* Closing an owned FD is not growth/release. Existing service gates still
++  * apply. This join never creates a cleanup or role capability. */
++ return q->object==R405_VFS_CLOSE?
++  (hold->state==R39_HELD||hold->state==R39_QUARANTINED):hold->state==R39_HELD;
++}
++static unsigned r438_object_references(const R40LocalObject *o,unsigned *unknown){
++ unsigned count=0;
++ for(unsigned s=0;s<R417_SESSIONS;s++)for(unsigned i=0;i<R415_REFS;i++){
++  const R415Reference *r=&r417_services[s].refs[i];
++  if(r->object!=o)continue;
++  if(!r->terminal)count++;
++  if(!r->connection||!r417_services[s].bound||!r438_session_role(&r417_services[s],1)||
++    (r->fd>=0&&(!r->ofdGeneration||r->closed))||
++    (r->terminal&&(!r->closed||r->fd>=0||r->ticket||r->operationState||r->dirty)))
++   *unknown=1;
++ }
++ return count;
++}
++#endif
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/resourceOwnership.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/resourceOwnership.node.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d8af3892cf0e12ff37a9469c38040e73ba59640e
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceOwnership.node.ts
+@@ -0,0 +1,67 @@
++/** Source-to-existing-authority joins, NOT another inventory or allocator.
++ * Runtime identities/holds must still be resolved inside the native issuer.
++ * No JS record, site label or static multiplicity is a reservation. */
++import {freezeData} from '../serialization.ts';
++const guardian=new Set(['guardianServiceA415.node.h','guardianHoldersA428.node.h',
++  'guardianSharedA420.node.h','localStorageA40.node.h','localPoolA405.node.h',
++  'metadataLifecycleWave2.node.h']);
++const owner=new Set(['connectionHostA29.node.c','privateConnectionA29.node.ts',
++  'pinnedImageA415.node.ts','ownedReadStatement.node.ts']);
++const observer=new Set(['runtimeClosureA28.node.ts','mappingEvidenceA33.node.ts',
++  'causalTransportA39.node.ts','runtimeEvidenceA40.node.ts','runtimeReceiptA29.node.ts',
++  'runtimeReceiptIO.node.ts','runtimeReceiptCustody.node.ts','runtimeObserverBudget.node.ts',
++  'readinessEvidenceA24.node.ts','jsonParser.ts','runtimeTraceA28.node.c','inspectionMemory.node.ts']);
++export function resourceOwnershipJoin(file:string,symbol:string,family:string,call:string){
++  const native=guardian.has(file),privateOwner=owner.has(file),
++    reader=file==='catalogReaderA28.node.c'||file==='productionBackupA426.node.h',
++    fixture=file==='inspectionSupervisor.node.ts',post=observer.has(file);
++  if(!native&&!privateOwner&&!reader&&!fixture&&!post)
++    throw Error('RESOURCE_OWNERSHIP_UNCLASSIFIED_SOURCE:'+file);
++  const cleanup=['close','finalize','delete_reference','retire','settle','cleanup','destroy']
++    .some(s=>symbol.toLowerCase().includes(s)||call.toLowerCase().includes(s));
++  const shared=file==='guardianSharedA420.node.h';
++  return freezeData({
++    source:{file,symbol,actualEffect:call},family,
++    actor:native?'GUARDIAN_BROKER':privateOwner?'OWNER_OR_INHERITED_NATIVE_HOST':
++      reader?'OWNER_OR_TRUSTED_INSPECTOR':fixture?'DEVELOPMENT_SUPERVISOR_AND_CHILD':'POST_TRACE_EVIDENCE_CONSUMER',
++    role:native?'native Guardian; RPC child role resolved from launch custody':
++      privateOwner||reader?'exact authenticated Owner/Inspector role required; not issued by source proof':
++      'not an admitted Store/Worker resource role',
++    actualCaller:native?'inspectionGuardianA27.node.c; existing native metadata/storage/RPC dispatch':
++      privateOwner?'privateConnectionA29.node.ts; existing pinned host/private read/inherited image boundary':
++      reader?'catalogAcquireA28.node.ts -> existing native Reader/Backup in the same engine':
++      fixture?'inspectionSupervisor.node.ts dedicated development fixture':
++      'runtimeReceiptA29.node.ts -> collectCurrentRuntime28 and its shared-budget consumers',
++    operationPhase:cleanup?'RETIRE_OR_CLEANUP_NOT_CAPACITY_RELEASE':
++      family==='LOADER'?'PIN_AND_LOAD':family==='SQLITE'?'PREPARE_OR_EXECUTE':
++      family==='FD'||family==='FILESYSTEM'?'ACQUIRE_OR_EFFECT':'CONSTRUCT_OBSERVE_OR_SERIALIZE',
++    resourceCategory:{a22:'site a22Categories; distinct from storage categories',
++      storage:native?(shared?'R39_SHM':'actual native plan.category / object.category'):
++        reader?'original MAIN and private destination/temporary categories from native role':
++        'no admitted storage category is inferred from a JS allocation'},
++    multiplicity:{perSourceEffect:1,scope:native?'existing fixed native tables and reservation, not process-global':
++      'caller invocation; actual retained snapshots/children/engines can overlap',
++      processGlobal:null,simultaneousPhysicalBytes:null},
++    existingReservation:native?{
++      memory:shared?'R420NativeShared.record.reservation -> same R39 ledger':
++        'Existing producer R39 hold; fixed Guardian workspace uses root_reservation39 once, object/metadata holds stay distinct',
++      storage:'actual canonical object.reservation; never re-reserve for an alias',
++      actorJoin:'r415_service_dispatch -> r438_session_role before any bound RPC/BIND effects; native Guardian callbacks otherwise',
++      effectJoin:file==='guardianServiceA415.node.h'?
++        'r438_effect_reference -> r438_object_hold -> existing r39_authorize_effect':
++        file==='guardianHoldersA428.node.h'?'r428_local_holders -> canonical R39/parent/reference reconciliation':
++        shared?'r420_shared_identity -> exact SHM R39 hold and r421_shared_graph':
++        file==='metadataLifecycleWave2.node.h'?'Existing R39 lifecycle/metadata callbacks; not an RPC child grant':
++        'Existing native source-plan R39 reserve/verify and local pool callbacks; not an RPC child grant',
++      terminalJoin:'r428_local_holders -> existing independent native/provider terminal controller',
++    }:null,
++    missingReservation:native?null:
++      'No native R39 role grant is manufactured here; production materialization remains refused until the real supplier is qualified',
++    concurrentLifetime:'Parent native reservation, child refs, FD/OFD/mapping/result aliases, recovery and teardown overlap; no inferred subtraction',
++    releaseOwner:native?'Existing Guardian native all-holder/provider terminal authority ONLY':
++      'Actual caller cleanup consumes its local ownership; canonical native/provider destruction remains separate',
++    nativeGrowthAuthority:native?'EXISTING_ISSUER_REQUIRED':'NOT_ISSUED',
++    sourceRoleClassified:true,runtimePhysicalJoinComplete:false,
++    physicalAccountingComplete:false,allocationApproved:false,
++  });
++}
+diff --git a/scripts/p212/mapping-ownership-joins.test.mjs b/scripts/p212/mapping-ownership-joins.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..95debe8f1cf5c395194b10fc84cc73f6591c2149
+--- /dev/null
++++ b/scripts/p212/mapping-ownership-joins.test.mjs
+@@ -0,0 +1,88 @@
++/** New lifecycle controls, no traced application, Store, Guardian or Owner. */
++import assert from 'node:assert/strict';
++import {createHash} from 'node:crypto';
++import {test} from 'node:test';
++import {readFileSync,writeFileSync,mkdtempSync,rmSync} from 'node:fs';
++import {join,resolve} from 'node:path';
++import {MappingEvidence33,DescriptorEvidence35} from '../../artifacts/rahal/lib/rawEvidence/persistence/mappingEvidenceA33.node.ts';
++import {RuntimeObserverBudget as Budget} from '../../artifacts/rahal/lib/rawEvidence/persistence/runtimeObserverBudget.node.ts';
++import {runtimeAllocationProof,RUNTIME_ALLOCATION_BINDINGS} from '../../artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts';
++import {resourceProof34} from '../../artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts';
++const out=resolve('generated-artifacts/p212-u2-ownership-joins-20261129');
++function controls(work){
++ const root=new Budget(),mapping=new MappingEvidence33(undefined,root),descriptors=new DescriptorEvidence35(undefined,root);
++ const base={tid:41,tgid:41,scope:1,epoch:0,mmspace:2,fdtable:3};let op=0;
++ const feed=e=>{e={...base,...e};descriptors.observe(e);mapping.observe(e,descriptors.mappingBinding(Number(e.id)));};
++ const syscall=(nr,args,result)=>{const operation35=++op;feed({event:'syscall-entry',nr,args,operation35});
++  feed({event:'syscall-exit',nr,args,result,operation35});};
++ feed({event:'initial-resource-lineage'});
++ const mmap=(id,dev='00:01')=>{
++  feed({event:'kernel-pin',id,fd:4,dev:'00:01',inode:17,sha256:'1'.repeat(64)});
++  feed({event:'memory-entry',id,syscall:9,args:[0,4096,3,2,4,0]});
++  feed({event:'memory-exit',id,result:4096,failed:false});
++  feed({event:'causal-vma',id,address:4096,start:4096,end:8192,offset:0,permissions:'rw-p',dev,inode:17});
++ };
++ try{return work({root,mapping,descriptors,feed,syscall,mmap});}
++ finally{mapping.close();descriptors.close();root.close();}
++}
++test('new descriptor generation is captured at mmap entry and survives close/reuse',()=>controls(c=>{
++ c.syscall(257,[-100,0,0,0,0,0],4);c.mmap(1);
++ const before=c.mapping.finish().mappingLifetimes.live[0];assert(before);
++ assert.equal(before.descriptorLineage.generation,1);
++ c.syscall(3,[4,0,0,0,0,0],0);c.syscall(257,[-100,0,0,0,0,0],4);
++ const d=c.descriptors.finish();assert.equal(d.tables[0].bindings[0].generation,2);
++ const after=c.mapping.finish().mappingLifetimes.live[0];
++ assert.equal(after.descriptorLineage.generation,1);
++ assert.notEqual(after.descriptorLineage.origin,d.tables[0].bindings[0].origin);
++ assert.equal(c.mapping.finish().runtimeClosureComplete,false);
++}));
++test('new unknown descriptor lineage cannot populate trusted mapping segments despite equal backing',()=>controls(c=>{
++ c.mmap(1);const p=c.mapping.finish();assert.equal(p.mappingLifetimes.live.length,0);
++ assert(p.unresolved.some(s=>s.includes('OWNED_DESCRIPTOR_GENERATION_UNPROVED')));
++}));
++test('new current device mismatch still refuses a proven descriptor-generation join',()=>controls(c=>{
++ c.syscall(257,[-100,0,0,0,0,0],4);c.mmap(1,'00:02');
++ const p=c.mapping.finish();assert.equal(p.mappingLifetimes.live.length,0);
++ assert(p.unresolved.some(s=>s.includes('DESCRIPTOR_VMA_IDENTITY_TRANSLATION_UNPROVED')));
++}));
++test('new fork/unmap keeps the child mapping and immutable original descriptor edge',()=>controls(c=>{
++ c.syscall(257,[-100,0,0,0,0,0],4);c.mmap(1);
++ c.feed({event:'mmspace-lineage',child:42,parentMM:2,mmspace:4,parentTable:3,fdtable:5,flags:0});
++ assert.equal(c.mapping.finish().mappingLifetimes.live.length,2);
++ c.feed({event:'memory-entry',id:2,syscall:11,args:[4096,4096,0,0,0,0]});
++ c.feed({event:'memory-exit',id:2,result:0,failed:false});
++ const live=c.mapping.finish().mappingLifetimes.live;assert.equal(live.length,1);
++ assert.equal(live[0].mmspace,4);assert.equal(live[0].inheritedFromMM,2);
++ assert.equal(live[0].descriptorLineage.generation,1);assert.equal(live[0].cowPages,'UNKNOWN');
++}));
++test('new descriptor context accessors are rejected without executing the getter',()=>{
++ const m=new MappingEvidence33();let calls=0;
++ try{assert.throws(()=>m.observe({event:'memory-entry'},Object.defineProperty({},'actor',{enumerable:true,get(){calls++;return 1;}})));
++  assert.equal(calls,0);}
++ finally{m.close();}
++});
++test('new descriptor context consumes the same family budget before event retention',()=>{
++ const root=new Budget({events:8,bytes:16,eventBytes:16}),m=new MappingEvidence33(undefined,root);
++ try{assert.throws(()=>m.observe({event:'memory-entry'},{actor:1,table:1,fd:4,generation:1,
++  origin:'x'.repeat(64),uncertain:false}),/BYTE_LIMIT/);
++  assert.equal(root.accounting().physicalReleaseProved,false);}
++ finally{m.close();root.close();}
++});
++test('new populated resource consumer joins all retained semantic sites without inventing capacities',()=>{
++ const p='artifacts/rahal/lib/rawEvidence/persistence/';
++ const sources=Object.fromEntries(Object.keys(RUNTIME_ALLOCATION_BINDINGS).map(n=>[n,
++  readFileSync(p+n,'utf8')]));
++ const model=runtimeAllocationProof(sources),proof=resourceProof34(undefined,undefined,sources);
++ assert.equal(model.sites.length,130);assert.equal(proof.sourceResourceOwnership.sites.length,130);
++ assert(model.sites.every(s=>s.ownership.sourceRoleClassified&&!s.ownership.allocationApproved&&
++  !s.ownership.physicalAccountingComplete&&s.ownership.multiplicity.processGlobal===null));
++ assert.equal(new Set(model.sites.map(s=>s.site)).size,130);
++ const sourceSHA256=createHash('sha256').update(readFileSync(p+'runtimeAllocationProof.node.ts')).digest('hex');
++ writeFileSync(join(out,'current-resource-ownership-'+sourceSHA256+'.json'),
++  JSON.stringify({sourceSHA256,model,proof},null,2),{flag:'wx'});
++ const dir=mkdtempSync(join(out,'ownership-evidence-'));
++ try{const file=join(dir,'ownership.json');writeFileSync(file,JSON.stringify(model));
++  const decoded=JSON.parse(readFileSync(file,'utf8'));assert.equal(decoded.sites.length,130);
++  assert(decoded.sites.every(s=>!s.ownership.allocationApproved));}
++ finally{rmSync(dir,{recursive:true});}
++});
+diff --git a/scripts/p212/ownership-joins.test.c b/scripts/p212/ownership-joins.test.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..59b4b9fdd67d591db9eeb412fefd141880c61013
+--- /dev/null
++++ b/scripts/p212/ownership-joins.test.c
+@@ -0,0 +1,116 @@
++/* NEW table-join/interruption component controls. Not authentication, provider
++ * authority, production admission, a Guardian launch or unit qualification. */
++#define main guardian_entry_not_launched439
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c"
++#undef main
++#include <assert.h>
++static uint64_t reserve439(uint64_t object,unsigned category,uint64_t bytes){
++ uint64_t id=0,request[R39_DOMAINS][R39_CATEGORIES]={{0}};
++ request[R39_MEMORY][category]=request[R39_STORAGE][category]=bytes;
++ assert(r39_reserve(&engine39,object,99,request,&id)==R39_OK);return id;
++}
++int main(void){
++ R39Policy policy={0};
++ for(unsigned d=0;d<R39_DOMAINS;d++){
++  policy.aggregate[d]=(R39Maximum){.bytes=UINT64_C(1)<<34,.instances=256,.knowledge=R39_FINITE};
++  for(unsigned c=0;c<R39_CATEGORIES;c++)policy.category[d][c]=policy.aggregate[d];
++ }
++ r39_init(&engine39,&policy);
++ char path[]="/tmp/rahal-native-joins439-XXXXXX";int fd=mkstemp(path);
++ assert(fd>=0&&write(fd,"unchanged",9)==9);
++ local40.initialized=1;local40.issuer=&engine39;local40.namespaceEpoch=99;
++ local40.namespaceId=7;local40.namespaceGeneration=13;
++ const char *hash="1111111111111111111111111111111111111111111111111111111111111111";
++ R40LocalObject *o=&local40.objects[0];unsigned category=R39_SCRATCH;
++ local40.plans[category]=(R40FilePlan){.category=category,.sourceToken=25,
++  .sourceHash=hash,.maximumBytes=4096};
++ *o=(R40LocalObject){.reservation=reserve439(11,category,4096),.generation=11,.epoch=99,
++  .sourceToken=25,.category=category,.maximum=4096,.rounded=4096,
++  .fd=fd,.state=R39_HELD,.rpcConnection=1};
++ R415Service *s=&r417_services[1];s->bound=1;
++ s->identity=(R417SessionIdentity){.id=23,.actor=getpid(),.start=77,.guardianStart=66,.live=1};
++ r420_launches[1]=(R420LaunchSlot){.used=1,.role=R420_ROLE_WORKER,.session=23,.actorStart=77,
++  .custody={.pid=getpid(),.state=R418_LAUNCH_ACTOR_AUTHENTICATED}};
++ R415Reference *r=&s->refs[0];*r=(R415Reference){.object=o,.connection=31,
++  .fd=dup(fd),.ofdGeneration=41};
++ assert(r->fd>=0);r415_active=s;
++ R415Frame q={.owner=(uint32_t)getpid(),.ownerStart=77,.namespaceId=7,.namespaceGeneration=13,
++  .connection=31,.reservation=o->reservation,.generation=11,.category=category,
++  .sourceToken=25,.maximum=4096,.object=R405_VFS_WRITE,.length=1};
++ assert(r438_effect_reference(s,r,&q));
++ s->bound=0;assert(r438_session_role(s,0)&&!r438_effect_reference(s,r,&q));s->bound=1;
++ puts("{\"case\":\"existing canonical object/session/launch join\",\"componentOnly\":true}");
++ R415Frame reply={0};q.namespaceGeneration++;
++ assert(!r438_effect_reference(s,r,&q)&&r415_physical(r,&q,&reply)==SQLITE_AUTH);
++ q.namespaceGeneration--;r420_launches[1].role=0;
++ assert(!r438_effect_reference(s,r,&q)&&r415_physical(r,&q,&reply)==SQLITE_AUTH);
++ r420_launches[1].role=R420_ROLE_WORKER;
++ R40LocalObject foreign=*o;r->object=&foreign;assert(!r438_effect_reference(s,r,&q));
++ r->object=o;q.sourceToken++;assert(!r438_effect_reference(s,r,&q));q.sourceToken--;
++ char bytes[9];assert(pread(fd,bytes,9,0)==9&&!memcmp(bytes,"unchanged",9));
++ puts("{\"case\":\"wrong namespace/role/source/foreign parent refused before file effects\",\"componentOnly\":true}");
++ unsigned unknown=0;assert(r438_object_references(o,&unknown)==1&&!unknown);
++ o->rpcConnection=0;R428Holders view={0};
++ r428_local_objects(&view,&local40);
++ assert(view.unknown&R428_REFERENCE);o->rpcConnection=1;
++ close(r->fd);r->fd=-1;r->closed=1;
++ unknown=0;assert(r438_object_references(o,&unknown)==1&&!unknown); /* close != settle */
++ r->terminal=1;r->dirty=1;unknown=0;
++ assert(!r438_object_references(o,&unknown)&&unknown);
++ r->dirty=0;r->terminal=0;
++ puts("{\"case\":\"parent count/closed reference/partial terminal retained\",\"componentOnly\":true}");
++ const R39Obligation *held=r39_find(&engine39,o->reservation);assert(held);
++ uint64_t charged=engine39.charged[R39_STORAGE];
++ assert(r39_quarantine(&engine39,o->reservation)==R39_OK);
++ assert(!r438_effect_reference(s,r,&q));
++ q.object=R405_VFS_CLOSE;assert(r438_effect_reference(s,r,&q));
++ assert(engine39.charged[R39_STORAGE]==charged&&held->state==R39_QUARANTINED);
++ puts("{\"case\":\"quarantine join rejects growth; close join does not release a charge\",\"componentOnly\":true}");
++ R40LocalObject *mainObject=&local40.objects[1];
++ local40.plans[R39_MAIN]=(R40FilePlan){.category=R39_MAIN,.sourceToken=29,
++  .sourceHash=hash,.maximumBytes=4096};
++ *mainObject=(R40LocalObject){.reservation=reserve439(43,R39_MAIN,4096),.generation=43,
++  .epoch=99,.sourceToken=29,.category=R39_MAIN,.maximum=4096,.rounded=4096,.fd=-1,.state=R39_HELD};
++ /* A real descriptor is consumed locally, then exact existing metadata and
++  * the SAME canonical child hold are reconciled. No mapping is asserted. */
++ R420NativeShared *b=&r420_shared_objects[0];
++ int shared=(int)syscall(SYS_memfd_create,"rahal-shm-component439",MFD_CLOEXEC|MFD_ALLOW_SEALING);
++ assert(shared>=0&&!ftruncate(shared,R420_SHM_CAPACITY));
++ struct stat st;struct statx sx={0};assert(!fstat(shared,&st));
++ assert(!syscall(SYS_statx,shared,"",AT_EMPTY_PATH,STATX_MNT_ID,&sx));
++ uint64_t child=reserve439(51,R39_SHM,R420_SHM_CAPACITY);
++ b->record=(R420SharedObjectRecord){.live=1,.reservation=child,.generation=51,.epoch=99,
++  .namespaceId=7,.namespaceGeneration=13,.mainReservation=mainObject->reservation,.mainGeneration=43,
++  .dev=st.st_dev,.ino=st.st_ino,.mount=sx.stx_mnt_id,.capacity=R420_SHM_CAPACITY,
++  .descriptorClosed=1,.deleteRequested=1,.cleanup=71};
++ assert(!close(shared));b->fd=-1;
++ R422MetadataSlot *slot=&metadata_pool422.slots[0];
++ *slot=(R422MetadataSlot){.reservation=child,.object=51,.epoch=99,.namespaceId=7,
++  .generation=13,.state=R422_META_LOCAL_RETIRED,.fd=-1};
++ fprintf(stderr,"Actual memfd retirement observation: reservation=%llu ino=%llu mount=%llu mask=%u graph=%d metadataRetired=%d\n",
++  (unsigned long long)child,(unsigned long long)st.st_ino,(unsigned long long)sx.stx_mnt_id,
++  sx.stx_mask,r421_shared_graph(b,1),r438_shared_locally_retired(b));
++ if(!sx.stx_mnt_id){
++  assert(!r438_shared_locally_retired(b));
++  puts("{\"case\":\"actual anonymous mount identity unavailable; exact refusal preserved\",\"componentOnly\":true}");
++  /* Separate regular-file-backed TUPLE control for the local graph predicate.
++   * NOT a memfd producer control and NOT r420_shared_identity/admission. */
++  char tuplePath[]="/tmp/rahal-shared-tuple439-XXXXXX";int tuple=mkstemp(tuplePath);
++  assert(tuple>=0&&!unlink(tuplePath)&&!ftruncate(tuple,R420_SHM_CAPACITY));
++  assert(!fstat(tuple,&st)&&!syscall(SYS_statx,tuple,"",AT_EMPTY_PATH,STATX_MNT_ID,&sx));
++  assert((sx.stx_mask&STATX_MNT_ID)&&sx.stx_mnt_id);
++  b->record.dev=st.st_dev;b->record.ino=st.st_ino;b->record.mount=sx.stx_mnt_id;
++  assert(!close(tuple));
++ }
++ assert(r438_shared_locally_retired(b));slot->referenceUnknown=1;
++ assert(!r438_shared_locally_retired(b));slot->referenceUnknown=0;slot->object++;
++ assert(!r438_shared_locally_retired(b));slot->object--;
++ assert(r438_shared_locally_retired(b));
++ slot->state=R422_META_RELEASED;assert(!r438_shared_locally_retired(b));
++ slot->state=R422_META_LOCAL_RETIRED;assert(r438_shared_locally_retired(b));
++ assert(r39_find(&engine39,child)->state==R39_HELD);
++ puts("{\"case\":\"SHM descriptor retirement requires exact metadata; canonical charge stays held\",\"componentOnly\":true}");
++ assert(!close(fd)&&!unlink(path));
++ puts("{\"productionAuthenticationProven\":false,\"physicalReleaseProven\":false,\"U2\":\"OPEN\"}");
++ return 0;
++}

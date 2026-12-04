@@ -1,0 +1,355 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.test.ts b/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..3beed67845358626a4a4e5582682e43a1ad5efd8
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.test.ts
+@@ -0,0 +1,149 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {readFileSync} from 'node:fs';
++import {createHash} from 'node:crypto';
++import {CATALOG_BOUNDS28} from './inspectionLimitsA33.node.ts';
++import {CATALOG_PAYLOAD_SOURCES34,resourceProof34,READER_LIFETIMES34,
++  type CatalogPayloadSources34} from './resourceProofA34.node.ts';
++import {requireA22MemoryAdmission} from './inspectionMemory.node.ts';
++
++// Read source text only. No database, native module, worker, filesystem
++// allocation witness or GC experiment. These tests establish source facts.
++const sources=Object.fromEntries(Object.keys(CATALOG_PAYLOAD_SOURCES34).map(file=>
++  [file,readFileSync(new URL('./'+file,import.meta.url),'utf8')])) as CatalogPayloadSources34;
++const proof=()=>resourceProof34(sources).catalogReaderPayload!;
++const mutate=(file:keyof CatalogPayloadSources34,text:string)=>({...sources,[file]:text});
++const digest=(text:string)=>createHash('sha256').update(text,'utf8').digest('hex');
++for(const [symbol,key] of [['ROWMAX','rowBytes'],['CELLMAX','cellBytes'],['TOTALMAX','bodyBytes']] as const){
++  test('Catalog payload source equality: '+symbol+' / '+key,()=>{
++    const row=proof().consistency.find(v=>v.symbol===symbol)!;
++    assert.equal(row.nativeBytes,row.tsBytes);assert.equal(row.tsBytes,CATALOG_BOUNDS28[key]);
++    assert.ok(row.nativeExpression.length>0);assert.ok(row.tsExpression.length>0);
++  });
++}
++test('Catalog payload Reader cardinality is per loaded image, not per process',()=>{
++  const p=proof(),row=p.terms[0];
++  assert.equal(p.perExtensionImage.readerWorkspaces,1);
++  assert.equal(p.perExtensionImage.readerDefinitionsPerCombinedImage,1);
++  assert.match(p.perExtensionImage.imageScope,/not a claim about arbitrary unreviewed build products/);
++  assert.equal(row.maximumInstances,1);assert.equal(row.scope,'PER_EXTENSION_IMAGE_KNOWN');
++  assert.equal(p.perExtensionImage.fixedRowPayloadBytes,CATALOG_BOUNDS28.rowBytes);
++  assert.equal(READER_LIFETIMES34[0].maximumInstances,null);
++  assert.match(READER_LIFETIMES34[0].release,/does not free image storage/);
++  assert.match(row.lifetimeStart,/before claim/);assert.equal(row.physicalReleaseProved,false);
++});
++test('Catalog payload competing claim source guard refuses before workspace initialization',()=>{
++  const c=sources['catalogReaderA28.node.c'];
++  assert.match(c,/if\(atomic_flag_test_and_set_explicit\(&reader_claim405,memory_order_acquire\)\)\s*return SQLITE_BUSY;\s*Reader \*s=&reader_arena405/);
++  assert.match(proof().perExtensionImage.claim,/not before static storage exists/);
++  assert.throws(()=>resourceProof34(mutate('catalogReaderA28.node.c',
++    c.replace('return SQLITE_BUSY;','return SQLITE_OK;'))),/STALE_SOURCE_HASH/);
++});
++test('Catalog payload frame relationship preserves the looser existing TypeScript guard',()=>{
++  const f=proof().frame;
++  assert.equal(f.nativeFrameUpperBound,f.rows+f.projections);
++  assert.ok(f.nativeFrameUpperBound<=CATALOG_BOUNDS28.frames);
++  assert.equal(f.tsFrameGuard,CATALOG_BOUNDS28.frames);
++  assert.match(f.relationship,/not an equality/);
++  assert.equal(f.wireBytes,f.bodyBytes+f.headerBytes);
++});
++test('Catalog payload arena derives its exact fixed allocation from the source expression',()=>{
++  const p=proof(),arena=p.terms.find(t=>t.sourceSymbol==='acquirePrivateRowBody28 arena')!;
++  assert.equal(arena.payloadBytes,CATALOG_BOUNDS28.bodyBytes+p.frame.headerBytes);
++  assert.equal(arena.maximumInstances,1);assert.equal(arena.scope,'PER_INVOCATION_KNOWN');
++  assert.equal(p.perInvocation.arenaPayloadBytes,arena.payloadBytes);
++  assert.equal(arena.sourceHash,digest(sources['catalogAcquireA28.node.ts']));
++});
++test('Catalog payload receiver derives a maximum, not a claim that every receive is full-sized',()=>{
++  const p=proof(),receiver=p.terms.find(t=>t.sourceSymbol==='BoundedV2PhysicalObservation.receiver')!;
++  assert.equal(receiver.payloadBytes,p.frame.wireBytes);assert.equal(receiver.maximumInstances,1);
++  assert.match(p.perInvocation.receiverActualExpression,/length = at/);
++  assert.equal(p.perInvocation.offsetPayloadBytes,p.perInvocation.offsetElements*Uint32Array.BYTES_PER_ELEMENT);
++  assert.equal(receiver.sourceHash,digest(sources['boundedObservation.node.ts']));
++});
++test('Catalog payload retains two distinct wire backing stores during receiver copy/comparison',()=>{
++  const p=proof();
++  assert.equal(p.perInvocation.knownFullPayloadBuffers,2);
++  assert.equal(p.perInvocation.simultaneousWirePayloadMaximum,2*p.frame.wireBytes);
++  assert.match(p.terms.find(t=>t.sourceSymbol==='acquirePrivateRowBody28 arena')!.releaseEvidence,/subarray retains/);
++  assert.match(p.terms.find(t=>t.sourceSymbol==='BoundedV2PhysicalObservation.receiver')!.overlap,/Second distinct backing store/);
++});
++test('Catalog payload transient-copy and native-to-JS overlap is conservative, not measured',()=>{
++  const p=proof(),copy=p.terms.find(t=>t.sourceSymbol==='send_row28')!;
++  assert.equal(copy.payloadBytes,p.frame.rowBytes);assert.equal(copy.scope,'PER_ACTIVE_RESULT_KNOWN');
++  assert.equal(p.perInvocation.transientAndJSConversionOverlap,'CONSERVATIVE_NOT_MEASURED');
++  assert.equal(p.perInvocation.historicalChunkRetentionMaximum,null);
++  assert.match(copy.releaseEvidence,/not an allocator\/OS release receipt/);
++});
++test('Catalog payload global image, actor and invocation multiplicity remain unknown',()=>{
++  const p=proof();
++  assert.equal(p.perExtensionImage.loadedImageCount,null);
++  assert.equal(p.perExtensionImage.globalRowPayloadMaximum,null);
++  assert.equal(p.unknown.globalImageCount,null);assert.equal(p.unknown.globalActorCount,null);
++  assert.equal(p.unknown.globalInvocationCount,null);
++  assert.ok(p.terms.every(t=>t.globalMaximumInstances===null));
++  assert.ok(p.classification.includes('GLOBAL_MAXIMUM_UNKNOWN'));
++});
++test('Catalog payload allocator, Reader remainder, SQLite and kernel overheads remain unknown',()=>{
++  const p=proof();
++  assert.equal(p.perExtensionImage.readerStructureOtherBytes,null);
++  assert.equal(p.unknown.allocatorMetadata,null);assert.equal(p.unknown.SQLiteInternal,null);
++  assert.equal(p.unknown.kernelAndIPC,null);assert.ok(p.terms.every(t=>t.allocatorOverheadBytes===null));
++  assert.ok(p.classification.includes('ALLOCATOR_OVERHEAD_UNKNOWN'));
++});
++test('Catalog payload V8/WeakMap reachability never proves physical memory release',()=>{
++  const p=proof();
++  assert.equal(p.unknown.V8Retention,null);assert.ok(p.terms.every(t=>t.runtimeRetentionBytes===null));
++  assert.ok(p.terms.every(t=>t.physicalReleaseProved===false));
++  assert.match(p.transport.wireReturn,/unknown GC/);assert.ok(p.classification.includes('RUNTIME_RETENTION_UNKNOWN'));
++});
++test('Catalog payload transport accounts for a separate framed receiver without a cross-actor maximum',()=>{
++  const p=proof();
++  assert.equal(p.transport.receiverCountPerFrame,1);
++  assert.equal(p.transport.receiverPayloadMaximum,p.frame.wireBytes);
++  assert.equal(p.transport.crossActorSimultaneousMaximum,null);
++  assert.equal(p.transport.ipcKernelAndStreamPayloadMaximum,null);
++  assert.equal(p.transport.processSupervisorOtherBuffersMaximum,null);
++  assert.ok(p.transport.headerPayloadBytes>p.frame.headerBytes);
++  assert.ok(p.bindings.some(b=>b.file==='workerTransformA28.node.mjs'));
++  assert.ok(p.bindings.some(b=>b.file==='inspectionProtocolA24.node.ts'));
++});
++test('Catalog payload rejects stale source hashes, even a nonsemantic source change',()=>{
++  assert.throws(()=>resourceProof34(mutate('catalogAcquireA28.node.ts',
++    sources['catalogAcquireA28.node.ts']+'\n')),/STALE_SOURCE_HASH:catalogAcquireA28/);
++});
++test('Catalog payload rejects changed C limits and retains both conflicting values',()=>{
++  const variant=sources['catalogReaderA28.node.c'].replace(/^#define ROWMAX[^\n]+/m,
++    '#define ROWMAX '+(CATALOG_BOUNDS28.rowBytes+1));
++  assert.notEqual(variant,sources['catalogReaderA28.node.c']);
++  assert.throws(()=>resourceProof34(mutate('catalogReaderA28.node.c',variant)),error=>{
++    assert.match(String(error),/LIMIT_CONFLICT:ROWMAX/);
++    assert.ok(String(error).includes(String(CATALOG_BOUNDS28.rowBytes+1)));
++    assert.ok(String(error).includes(String(CATALOG_BOUNDS28.rowBytes)));return true;
++  });
++});
++test('Catalog payload rejects changed TypeScript limits without modifying imported authority',()=>{
++  const variant=sources['inspectionLimitsA33.node.ts'].replace(/rowBytes:[^,]+/,
++    'rowBytes:'+(CATALOG_BOUNDS28.rowBytes+1));
++  assert.notEqual(variant,sources['inspectionLimitsA33.node.ts']);
++  assert.throws(()=>resourceProof34(mutate('inspectionLimitsA33.node.ts',variant)),/LIMIT_CONFLICT:ROWMAX/);
++});
++for(const file of Object.keys(CATALOG_PAYLOAD_SOURCES34) as (keyof CatalogPayloadSources34)[]){
++  test('Catalog payload binds unchanged current input '+file,()=>{
++    assert.equal(digest(sources[file]),CATALOG_PAYLOAD_SOURCES34[file]);
++    assert.throws(()=>resourceProof34(mutate(file,sources[file]+'\n')),/STALE_SOURCE_HASH/);
++  });
++}
++test('Catalog payload missing source input fails closed',()=>{
++  assert.throws(()=>resourceProof34({...sources,'boundedObservation.node.ts':undefined} as unknown as CatalogPayloadSources34),/SOURCE_INPUT/);
++});
++test('Catalog payload remains part of existing incomplete resource proof, never A22 admission',()=>{
++  const p=resourceProof34(sources);
++  assert.equal(resourceProof34().catalogReaderPayload,null);
++  assert.equal(p.accountingComplete,false);assert.equal(p.memory.maximumBytes,null);
++  assert.equal(p.maximumEngineBytes,null);assert.equal(p.nativeMaterialization,'REFUSED');
++  assert.equal(p.catalogReaderPayload!.accountingComplete,false);
++  assert.equal(p.catalogReaderPayload!.maximumEngineBytes,null);assert.ok(Object.isFrozen(p.catalogReaderPayload));
++  assert.equal(p.U2,'OPEN');assert.equal(p.U3,'NOT_ACTIVATED');assert.equal(p.U4,'NOT_ACTIVATED');
++  assert.throws(()=>requireA22MemoryAdmission(Number.MAX_SAFE_INTEGER),/MAXIMUM_LIVE_UNPROVED/);
++});
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..49b31b0bddb3670ad7c0a594371400dae370d3bc
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts
+@@ -0,0 +1,157 @@
++/** Offline source-bound submodel of resourceProof34, never an admission token.
++ * No filesystem, SQLite, loader, actor or allocation/GC experiment is run. */
++import {createHash} from 'node:crypto';
++import {freezeData} from '../serialization.ts';
++import {CATALOG_BOUNDS28} from './inspectionLimitsA33.node.ts';
++
++export const CATALOG_PAYLOAD_SOURCES34=Object.freeze({
++  'catalogReaderA28.node.c':'a32214695b64f95bdaf87a938e093e87b9073871bb33b82c25f2d391f5367273',
++  'catalogCombinedA28.node.c':'7165330745c61c1763d1c8daf0bf2e63f5ec7d285c492e7cd06f36cfc587a6e3',
++  'catalogAcquireA28.node.ts':'14b81ea1b648e47f3926a2edbc83ba4e072a335a74f4e629088517fc4be4dcd6',
++  'boundedObservation.node.ts':'c6bf1e2c40177b7a8a77b96a226436f432b853c1f7876608f299fa4ee343e1f2',
++  'inspectionLimitsA33.node.ts':'9b642b7bd8fc589a9dc61712a04057f4a0aa8f730fabc90f0897190606e3e506',
++  'sourcePolicyA40.node.h':'c03f27fc75473c7c42364977386393207648ff2314edd2b863e59c437a92bc6e',
++  'workerTransformA29.node.mjs':'0d5baa2ecc2ec0add6ee1f942deb723f2922823b2623636ec76228503b020bc8',
++  'workerTransformA28.node.mjs':'66d91e7d4d502a6f7b5d0fab460acaed003e608f101d28502fe8dd5a23b48486',
++  'inspectionProcessA24.node.ts':'09f143aae3775bd2cf0dd3111ea67d26bb9406b70adfcc6a89af0ec88ebfba95',
++  'inspectionProtocolA24.node.ts':'f83fe09d2233d964f95f9110ae92f92526e0dec9e21c1192ad17d0df0a4118f8',
++  'inspectionSupervisorA24.node.ts':'3b7e3f8a5b6c10fd08fafc20bffd02c591771cfa8fc37c7be1ceb25cf52b97d2',
++  'boundedComparator.node.ts':'0fb12a506e6c5f060180a9bd6e3f6150188c3abee7e5e3ae7077570fa079a554',
++} as const);
++export type CatalogPayloadSources34=Readonly<Record<keyof typeof CATALOG_PAYLOAD_SOURCES34,string>>;
++const insist=(ok:unknown,why:string):void=>{if(!ok)throw new Error('A34_CATALOG_'+why);};
++function capture(text:string,pattern:string){
++  const hits=[...text.matchAll(new RegExp(pattern,'gm'))];
++  insist(hits.length===1,'SOURCE_SHAPE:'+pattern);return hits[0][1];
++}
++/** Deliberately small source-expression grammar; never evals supplied code. */
++function integer(expression:string):number{
++  const compact=expression.replace(/\s/g,''),tokens=compact.match(/\d+|[()+-]/g)??[];
++  insist(tokens.join('')===compact&&tokens.length>0,'EXPRESSION:'+expression);let at=0;
++  function atom():bigint{
++    const token=tokens[at++];
++    if(token==='('){const n=sum();insist(tokens[at++]===')','EXPRESSION:'+expression);return n;}
++    insist(typeof token==='string'&&/^\d+$/.test(token),'EXPRESSION:'+expression);
++    return BigInt(token);
++  }
++  function sum():bigint{
++    let n=atom();
++    while(tokens[at]==='+'||tokens[at]==='-'){const op=tokens[at++],v=atom();n=op==='+'?n+v:n-v;}
++    return n;
++  }
++  const result=sum();insist(at===tokens.length&&result>=0n&&result<=BigInt(Number.MAX_SAFE_INTEGER),'EXPRESSION:'+expression);
++  return Number(result);
++}
++
++export function catalogReaderPayloadProof34(sources:CatalogPayloadSources34){
++  const c=sources['catalogReaderA28.node.c'],limits=sources['inspectionLimitsA33.node.ts'];
++  insist(typeof c==='string'&&typeof limits==='string','SOURCE_INPUT');
++  const pairs=[['ROWMAX','rowBytes'],['CELLMAX','cellBytes'],['TOTALMAX','bodyBytes']] as const;
++  const consistency=pairs.map(([symbol,key])=>{
++    const nativeExpression=capture(c,'^#define '+symbol+'[ \\t]+([^\\n]+)'),
++      tsExpression=capture(limits,'\\b'+key+':([^,}]+)'),
++      nativeBytes=integer(nativeExpression),tsBytes=integer(tsExpression);
++    // Report both sides before hash validation; never repair a source conflict.
++    insist(nativeBytes===tsBytes,'LIMIT_CONFLICT:'+symbol+':'+nativeExpression+'='+nativeBytes+
++      ';'+key+':'+tsExpression+'='+tsBytes);
++    insist(tsBytes===CATALOG_BOUNDS28[key],'LOADED_LIMIT_CONFLICT:'+key);
++    return {symbol,key,nativeExpression,tsExpression,nativeBytes,tsBytes};
++  });
++  const bindings=Object.entries(CATALOG_PAYLOAD_SOURCES34).map(([file,expected])=>{
++    const text=sources[file as keyof CatalogPayloadSources34];insist(typeof text==='string','SOURCE_INPUT:'+file);
++    const actual=createHash('sha256').update(text,'utf8').digest('hex');
++    insist(actual===expected,'STALE_SOURCE_HASH:'+file+':expected='+expected+':actual='+actual);
++    return {file,sha256:actual};
++  });
++  const acq=sources['catalogAcquireA28.node.ts'],observation=sources['boundedObservation.node.ts'];
++  const bound=(key:keyof typeof CATALOG_BOUNDS28)=>{
++    const value=integer(capture(limits,'\\b'+key+':([^,}]+)'));
++    insist(value===CATALOG_BOUNDS28[key],'LOADED_LIMIT_CONFLICT:'+key);return value;
++  };
++  const rowBytes=bound('rowBytes'),cellBytes=bound('cellBytes'),bodyBytes=bound('bodyBytes');
++  const rows=integer(capture(c,'s->rows>=(\\d+)')),projections=integer(capture(c,'for\\(unsigned p=0;p<(\\d+);p\\+\\+\\)'));
++  insist(rows===bound('rows')&&projections===bound('projections'),'CARDINALITY_CONFLICT');
++  const nativeFrames=rows+projections,frameGuard=bound('frames');
++  insist(nativeFrames<=frameGuard,'FRAME_GUARD_CONFLICT');
++  const expression=capture(acq,'Buffer\\.allocUnsafeSlow\\(([^)]+)\\)');
++  const arenaBytes=integer(expression.replace(/CATALOG_BOUNDS28\.(\w+)/g,(_,key:keyof typeof CATALOG_BOUNDS28)=>String(bound(key))));
++  const headerBytes=integer(capture(acq,'let at=(\\d+),frames=0;'));
++  insist(arenaBytes===bodyBytes+headerBytes,'WIRE_HEADER_CONFLICT');
++  const receiver=observation.slice(observation.indexOf('static receiver('),observation.indexOf('static #finish('));
++  const receiverHeader=integer(capture(receiver,'length>=(\\d+)'));
++  const receiverTail=integer(capture(receiver,'length<=CATALOG_BOUNDS28\\.bodyBytes\\+(\\d+)'));
++  insist(receiverHeader===headerBytes&&receiverTail===headerBytes,'RECEIVER_HEADER_CONFLICT');
++  const workspaceCount=[...c.matchAll(/^static Reader reader_arena405;/gm)].length;
++  const combinedDefinitions=[...sources['catalogCombinedA28.node.c'].matchAll(/^#include "catalogReaderA28\.node\.c"/gm)].length;
++  insist(workspaceCount===1&&/unsigned char row\[ROWMAX\];/.test(c),'STATIC_WORKSPACE');
++  insist(combinedDefinitions===1,'COMBINED_WORKSPACE');
++  insist(/if\(atomic_flag_test_and_set_explicit\(&reader_claim405,memory_order_acquire\)\)\s*return SQLITE_BUSY;\s*Reader \*s=&reader_arena405;/.test(c),'COMPETING_CLAIM');
++  insist(/memset\(s,0,sizeof\(\*s\)\);atomic_flag_clear_explicit\(&reader_claim405,memory_order_release\)/.test(c),'CLAIM_RELEASE');
++  insist(/sqlite3_result_blob\(c,s->row,\(int\)length,SQLITE_TRANSIENT\)/.test(c),'TRANSIENT_COPY');
++  const arenaCount=[...acq.matchAll(/Buffer\.allocUnsafeSlow\(/g)].length,
++    receiverCount=[...receiver.matchAll(/Buffer\.allocUnsafeSlow\(length\)/g)].length;
++  insist(arenaCount===1&&receiverCount===1,'WIRE_ALLOCATION_SITES');
++  insist(acq.includes('arena.set(chunk,at)')&&acq.includes('arena.subarray(0,at)')&&
++    acq.includes('sink.write(bytes);const observation=sink.end();nativeWire28.set(observation,bytes)'),'WIRE_OWNERSHIP');
++  const offsetElements=integer(capture(observation,'new Uint32Array\\((\\d+)\\)'));
++  const offsetPayload=offsetElements*Uint32Array.BYTES_PER_ELEMENT;
++  const transportHeader=integer(capture(sources['inspectionProtocolA24.node.ts'],'A24_HEADER_BYTES=(\\d+)'));
++  const term=(file:keyof CatalogPayloadSources34,symbol:string,limitExpression:string,payloadBytes:number,
++    maximumInstances:number,scope:string,start:string,end:string,overlap:string,releaseEvidence:string)=>({
++    sourceSymbol:symbol,sourceFile:file,sourceHash:CATALOG_PAYLOAD_SOURCES34[file],
++    limitExpression,payloadBytes,maximumInstances,scope,lifetimeStart:start,lifetimeEnd:end,overlap,releaseEvidence,
++    allocatorOverheadBytes:null,physicalReleaseProved:false,globalMaximumInstances:null,runtimeRetentionBytes:null,
++  });
++  return freezeData({
++    bindings,consistency,
++    classification:['PER_INVOCATION_KNOWN','PER_EXTENSION_IMAGE_KNOWN','GLOBAL_MAXIMUM_UNKNOWN',
++      'ALLOCATOR_OVERHEAD_UNKNOWN','RUNTIME_RETENTION_UNKNOWN'],
++    frame:{rowBytes,cellBytes,bodyBytes,headerBytes,wireBytes:arenaBytes,rows,projections,
++      nativeFrameUpperBound:nativeFrames,tsFrameGuard:frameGuard,
++      relationship:'native row-plus-projection bound <= TS guard; not an equality'},
++    terms:[
++      term('catalogReaderA28.node.c','Reader.row / reader_arena405','ROWMAX',rowBytes,workspaceCount,
++        'PER_EXTENSION_IMAGE_KNOWN','image static storage exists before claim','image unload/process teardown; residency unmeasured',
++        'Static payload can coexist with all invocation payloads',
++        'destroy resets contents/claim only; permanent loaded image is not freed by Reader close'),
++      term('catalogReaderA28.node.c','send_row28','length <= ROWMAX; SQLITE_TRANSIENT',rowBytes,1,
++        'PER_ACTIVE_RESULT_KNOWN','sqlite3_result_blob copies the current row','SQLite/binding releases result; physical timing unknown',
++        'Conservatively overlaps native row and JS conversion; actual overlap not measured',
++        'SQLITE_TRANSIENT is a copy contract, not an allocator/OS release receipt'),
++      term('catalogAcquireA28.node.ts','scalar/get chunk','chunk.length <= CATALOG_BOUNDS28.rowBytes',rowBytes,1,
++        'PER_ACTIVE_SCALAR_KNOWN','binding returns chunk','iteration reference ends; GC/residency unknown',
++        'Copied into arena; unreachable earlier chunks may remain resident',
++        'Statement close is not proof of Buffer/GC physical release'),
++      term('catalogAcquireA28.node.ts','acquirePrivateRowBody28 arena',expression,arenaBytes,arenaCount,
++        'PER_INVOCATION_KNOWN','Buffer.allocUnsafeSlow','all wire/WeakMap/caller retainers lost; GC unknown',
++        'Source arena remains reachable while receiver allocates and copies',
++        'subarray retains the original full arena; weak key is not a physical-release proof'),
++      term('boundedObservation.node.ts','BoundedV2PhysicalObservation.receiver','length <= bodyBytes + headerBytes',arenaBytes,receiverCount,
++        'PER_INVOCATION_KNOWN','Buffer.allocUnsafeSlow(length)','all sink/observation/BinaryCell retainers lost; GC unknown',
++        'Second distinct backing store coexists with source wire during sink.write/end/comparison',
++        'owned WeakMap retains private bytes; no deterministic reclamation receipt'),
++    ],
++    perInvocation:{arenaPayloadBytes:arenaBytes,receiverPayloadMaximum:arenaBytes,
++      receiverActualExpression:'length = at <= arena.length; not always maximum-sized',
++      knownFullPayloadBuffers:arenaCount+receiverCount,
++      simultaneousWirePayloadMaximum:(arenaCount+receiverCount)*arenaBytes,
++      offsetElements,offsetPayloadBytes:offsetPayload,
++      transientAndJSConversionOverlap:'CONSERVATIVE_NOT_MEASURED',
++      historicalChunkRetentionMaximum:null,comparatorCacheMaximum:null},
++    perExtensionImage:{readerWorkspaces:workspaceCount,readerDefinitionsPerCombinedImage:combinedDefinitions,fixedRowPayloadBytes:rowBytes,
++      imageScope:'Reviewed Reader translation unit or Combined including it once; not a claim about arbitrary unreviewed build products',
++      readerStructureOtherBytes:null,claim:'atomic competing claim returns SQLITE_BUSY before workspace initialization/use, not before static storage exists',
++      loadedImageCount:null,globalRowPayloadMaximum:null},
++    transport:{headerPayloadBytes:transportHeader,receiverPayloadMaximum:arenaBytes,
++      receiverCountPerFrame:receiverCount,crossActorSimultaneousMaximum:null,
++      path:'A29 -> A28 source transform -> acquirePrivateRowWire28 -> captured; writes header and borrowed wire in chunks; A24FrameReceiver allocates its own receiver',
++      wireReturn:'returns subarray retaining full source arena; discarded observation may remain resident until unknown GC',
++      ipcKernelAndStreamPayloadMaximum:null,processSupervisorOtherBuffersMaximum:null},
++    unknown:{globalActorCount:null,globalImageCount:null,globalInvocationCount:null,readerStructureOverhead:null,
++      allocatorMetadata:null,V8Retention:null,SQLiteInternal:null,kernelAndIPC:null,comparatorCaches:null},
++    nativePolicy:{sourceHash:CATALOG_PAYLOAD_SOURCES34['sourcePolicyA40.node.h'],
++      role:'Existing Worker/CatalogArena/RowDecoding/ExternalBuffers terms remain authoritative; this submodel grants no R39 evidence'},
++    accountingComplete:false,maximumEngineBytes:null,applicationAdmission:'CLOSED',
++    nativeMaterialization:'REFUSED',capacityStatus:'NOT_RESERVED',
++  } as const);
++}
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts
+index a1b530c0dcd1224c0e2f20068ea9aee34a47d938..cfe6108d49355c7debf6890b7eca14206de99ddf 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts
+@@ -2,10 +2,13 @@
+ import {freezeData} from '../serialization.ts';
+ import {CATALOG_BOUNDS28} from './inspectionLimitsA33.node.ts';
+ import {resourceProof33,maximumLive33} from './resourceProofA33.node.ts';
++import {catalogReaderPayloadProof34,type CatalogPayloadSources34} from './resourceCatalogProofA34.node.ts';
++export {CATALOG_PAYLOAD_SOURCES34,type CatalogPayloadSources34} from './resourceCatalogProofA34.node.ts';
+ export const READER_LIFETIMES34=freezeData([
+   {term:'native Reader row arena',source:'catalogReaderA28.node.c#Reader.row',maximumInstances:null,perInvocationMaximumInstances:1,
+-    maximumPayload:CATALOG_BOUNDS28.rowBytes,overhead:null,start:'begin',end:'destroy',
+-    overlap:'SQLite transient result and JS native-to-Buffer conversion may coexist',release:'sqlite3 destructor after final reference',enforcement:'ROWMAX, send, fail'},
++    perExtensionImageMaximumInstances:1,
++    maximumPayload:CATALOG_BOUNDS28.rowBytes,overhead:null,start:'image static storage, before claim',end:'image/process lifetime; physical residency unmeasured',
++    overlap:'SQLite transient result and JS native-to-Buffer conversion may coexist',release:'destroy resets static workspace/claim; does not free image storage',enforcement:'ROWMAX, atomic per-image claim; global image count unknown'},
+   {term:'SQLite result transient copy',source:'catalogReaderA28.node.c#send',maximumInstances:null,
+     maximumPayload:CATALOG_BOUNDS28.rowBytes,overhead:null,start:'sqlite3_result_blob SQLITE_TRANSIENT',end:'SQLite releases result',
+     overlap:'Native row arena and next JS Buffer must coexist conservatively',release:'same-engine statement release',enforcement:'ROWMAX; SQLite allocator total unproved'},
+@@ -48,7 +51,7 @@ export const DISK_LIFETIMES34=freezeData([
+     bound:'LOGMAX=268435456 trace payload only; helper artifacts/counts and filesystem metadata still unknown',
+     start:'tracer/helper bootstrap',end:'all retainers, descendants and physical artifacts reconciled',payload:null,overhead:null},
+ ]);
+-export function resourceProof34(){
++export function resourceProof34(catalogSources?:CatalogPayloadSources34){
+   const base=resourceProof33();
+   const memoryTerms=base.memory.terms.map(t=>t.id==='NodeV8'?{...t,
+     capacityOrigin:'Canonical Node executable/support identities and SQLite/N-API compatibility accepted; preventive V8/process heap maximum still unproved'}:t);
+@@ -61,6 +64,7 @@ export function resourceProof34(){
+     maximumInstances:null,capacityOrigin});
+   return freezeData({...base,memory:{...base.memory,terms:memoryTerms,...maximumLive33(memoryTerms)},
+     reader:READER_LIFETIMES34,diskLifetimes:DISK_LIFETIMES34,
++    catalogReaderPayload:catalogSources===undefined?null:catalogReaderPayloadProof34(catalogSources),
+     derivations:{maximumFrames:CATALOG_BOUNDS28.rows+CATALOG_BOUNDS28.projections,
+       maximumCells:CATALOG_BOUNDS28.rows*8,
+       simultaneousWirePayloadBytes:2*(CATALOG_BOUNDS28.bodyBytes+32),

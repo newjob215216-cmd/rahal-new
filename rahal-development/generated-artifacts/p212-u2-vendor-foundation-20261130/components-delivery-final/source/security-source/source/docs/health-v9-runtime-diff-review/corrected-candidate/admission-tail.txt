@@ -1,0 +1,28 @@
+// Neither a TypeScript brand nor a caller's copyBytes implementation is a
+// certificate. Only the actual private registration populates these maps.
+const captures=new WeakMap<object,{scope:Scope;guard:string}>();
+const computed=new WeakMap<object,{owner:string;bike:string;instant:number;capture:any;result:any}>();
+export function assertCaptureCurrent(initial:any,current:any,scope:Scope) {
+  const a=captures.get(initial),b=captures.get(current);
+  if(!a||!b||a.scope.owner!==scope.owner||b.scope.owner!==scope.owner||
+    a.scope.bike!==scope.bike||b.scope.bike!==scope.bike||
+    a.scope.instant!==scope.instant||b.scope.instant!==scope.instant||
+    a.guard!==b.guard||!initial.copyBytes().equals(current.copyBytes()))
+    throw Object.assign(Error("Health input changed"),{code:"HEALTH_INPUT_CHANGED"});
+}
+export function calculateDetachedHealth(capture:any):object {
+  const admitted=captures.get(capture);
+  if(!admitted)throw Object.assign(Error("Health source not admitted"),{code:"HEALTH_ADMISSION_FAILED"});
+  // Sole calculation call: detached original input; no wrapper/proof/context
+  // guard can alter the frozen Health 9.0.0 calculation.
+  const result=calculateHealth(capture.numericalInput());
+  const handle=Object.freeze({});
+  computed.set(handle,{owner:admitted.scope.owner,bike:admitted.scope.bike,
+    instant:admitted.scope.instant,capture,result:structuredClone(result)});
+  return handle;
+}
+export function computedHealth(handle:object) {
+  const value=computed.get(handle);
+  if(!value)throw Object.assign(Error("Unadmitted calculation"),{code:"HEALTH_ADMISSION_FAILED"});
+  return {...value,result:structuredClone(value.result)};
+}

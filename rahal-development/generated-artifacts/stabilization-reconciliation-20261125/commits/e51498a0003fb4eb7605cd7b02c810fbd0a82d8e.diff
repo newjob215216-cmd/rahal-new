@@ -1,0 +1,370 @@
+commit e51498a0003fb4eb7605cd7b02c810fbd0a82d8e
+Author:     Replit Agent <agent@replit.com>
+AuthorDate: Wed Nov 25 14:21:56 2026 +0000
+Commit:     Replit Agent <agent@replit.com>
+CommitDate: Wed Nov 25 14:21:56 2026 +0000
+
+    Implement health check qualification scripts and documentation
+    
+    Replit-Commit-Author: Agent
+
+diff --git a/artifacts/api-server/package.json b/artifacts/api-server/package.json
+index 189065f..24994cc 100644
+--- a/artifacts/api-server/package.json
++++ b/artifacts/api-server/package.json
+@@ -7,7 +7,7 @@
+     "dev": "export NODE_ENV=development && pnpm run build && pnpm run start",
+     "build": "node ./build.mjs",
+     "start": "node --enable-source-maps ./dist/index.mjs",
+-    "typecheck": "tsc -p tsconfig.json --noEmit",
++    "typecheck": "node scripts/typecheck.mjs",
+     "import:vpic": "pnpm run build && NODE_ENV=development node dist/lib/vpicCatalogImporter.mjs",
+     "catalog:quality": "pnpm run build && NODE_ENV=development node dist/lib/catalogQuality.mjs",
+     "catalog:register-simulator-bike": "tsx src/scripts/registerSimulatorMotorcycle.ts",
+diff --git a/artifacts/api-server/scripts/qualificationDb.d.ts b/artifacts/api-server/scripts/qualificationDb.d.ts
+new file mode 100644
+index 0000000..b355e3d
+--- /dev/null
++++ b/artifacts/api-server/scripts/qualificationDb.d.ts
+@@ -0,0 +1,11 @@
++import type { Pool } from "pg";
++import type { NodePgDatabase } from "drizzle-orm/node-postgres";
++import * as schema from "../../../docs/health-v9-final-temporal-implementation/b/lib/db/src/schema/rahal";
++
++// Static declaration of docs/health-v9-native-qualification/db-adapter.ts.
++// That immutable runtime adapter uses createRequire for these two exports;
++// preserve its archived schema rather than substituting the current schema.
++export declare const pool: Pool;
++export declare const db: NodePgDatabase<typeof schema>;
++export * from "../../../docs/health-v9-final-temporal-implementation/b/lib/db/src/schema/rahal";
++export * from "../../../lib/db/src/migrationReadiness";
+diff --git a/artifacts/api-server/scripts/typecheck.mjs b/artifacts/api-server/scripts/typecheck.mjs
+new file mode 100644
+index 0000000..cf01140
+--- /dev/null
++++ b/artifacts/api-server/scripts/typecheck.mjs
+@@ -0,0 +1,85 @@
++import ts from "typescript";
++import path from "node:path";
++import { fileURLToPath } from "node:url";
++
++const apiRoot = fileURLToPath(new URL("../", import.meta.url));
++const workspaceRoot = path.resolve(apiRoot, "../..");
++const historicalDrivers = [
++  "src/test/healthV9Oracle/currentOperationDriver.config.ts",
++  "src/test/healthV9Oracle/currentOperationDriver.test.ts",
++].map(file => path.resolve(apiRoot, file));
++
++export function compilationInputs(fileNames) {
++  const historical = new Set(historicalDrivers);
++  return {
++    current: fileNames.filter(file => !historical.has(path.resolve(file))),
++    historical: fileNames.filter(file => historical.has(path.resolve(file))),
++  };
++}
++
++export function compileBoundary(name, fileNames, options, historical = false) {
++  const host = ts.createCompilerHost(options);
++  // Ambient type lookup must use the API package context even when a caller
++  // invokes this module from the workspace root.
++  host.getCurrentDirectory = () => apiRoot;
++  if (historical) {
++    // The archived tree intentionally has no node_modules. Use the same
++    // installed dependency context as the native Vitest qualification driver,
++    // without executing that driver or replacing its relative source imports.
++    const dependencyAnchor = path.join(apiRoot, "__historical_dependencies__.ts");
++    host.resolveModuleNames = (names, containingFile) => names.map(specifier => {
++      const primary = ts.resolveModuleName(specifier, containingFile, options, host).resolvedModule;
++      if (primary || specifier.startsWith(".") || path.isAbsolute(specifier)) return primary;
++      return ts.resolveModuleName(specifier, dependencyAnchor, options, host).resolvedModule ??
++        ts.resolveModuleName(specifier, path.join(workspaceRoot, "lib/db/__dependencies__.ts"), options, host).resolvedModule;
++    });
++  }
++  const program = ts.createProgram(fileNames, options, host);
++  const diagnostics = ts.getPreEmitDiagnostics(program);
++  console.log(`[${name}] ${fileNames.length} root files; ${diagnostics.length} diagnostics`);
++  if (diagnostics.length) console.log(ts.formatDiagnosticsWithColorAndContext(diagnostics, {
++    getCurrentDirectory: () => apiRoot,
++    getCanonicalFileName: file => file,
++    getNewLine: () => "\n",
++  }));
++  return diagnostics.length;
++}
++
++export function main() {
++  const configPath = path.join(apiRoot, "tsconfig.json");
++  const config = ts.readConfigFile(configPath, ts.sys.readFile);
++  if (config.error) throw new Error(ts.flattenDiagnosticMessageText(config.error.messageText, "\n"));
++  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, apiRoot);
++  if (parsed.errors.length) throw new Error(ts.formatDiagnostics(parsed.errors, {
++    getCurrentDirectory: () => apiRoot,
++    getCanonicalFileName: file => file,
++    getNewLine: () => "\n",
++  }));
++  const inputs = compilationInputs(parsed.fileNames);
++  if (inputs.historical.length !== historicalDrivers.length ||
++      inputs.current.length + inputs.historical.length !== parsed.fileNames.length) {
++    throw new Error("Typecheck boundary omitted an existing source input");
++  }
++  // This is a no-emit check; cross-package test imports must retain their real
++  // source identity rather than pretending to be under the API output root.
++  const options = { ...parsed.options, rootDir: workspaceRoot, noEmit: true,
++    incremental: false, tsBuildInfoFile: undefined, allowImportingTsExtensions: true };
++  const current = compileBoundary("application and current tests", inputs.current, options);
++  const historical = compileBoundary("historical Health qualification", inputs.historical, {
++    ...options,
++    typeRoots: [
++      path.join(apiRoot, "node_modules/@types"),
++      path.join(workspaceRoot, "lib/db/node_modules/@types"),
++      path.join(workspaceRoot, "node_modules/@types"),
++    ],
++    paths: {
++      ...options.paths,
++      "@workspace/db": [path.join(apiRoot, "scripts/qualificationDb.d.ts")],
++      "@workspace/db/schema": [path.join(workspaceRoot,
++        "docs/health-v9-final-temporal-implementation/b/lib/db/src/schema/rahal.ts")],
++    },
++  }, true);
++  process.exitCode = current || historical ? 1 : 0;
++}
++
++if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+diff --git a/artifacts/api-server/scripts/typecheck.test.mjs b/artifacts/api-server/scripts/typecheck.test.mjs
+new file mode 100644
+index 0000000..c953913
+--- /dev/null
++++ b/artifacts/api-server/scripts/typecheck.test.mjs
+@@ -0,0 +1,82 @@
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
++import { tmpdir } from "node:os";
++import path from "node:path";
++import ts from "typescript";
++import { compilationInputs, compileBoundary } from "./typecheck.mjs";
++
++const apiRoot = path.resolve(import.meta.dirname, "..");
++
++test("all original roots belong to exactly one compilation boundary", () => {
++  const files = [
++    "src/app.ts", "src/test/phase9.integration.test.ts",
++    "src/test/healthV9Oracle/currentOperationDriver.config.ts",
++    "src/test/healthV9Oracle/currentOperationDriver.test.ts",
++  ].map(file => path.join(apiRoot, file));
++  const split = compilationInputs(files);
++  assert.deepEqual(split.current, files.slice(0, 2));
++  assert.deepEqual(split.historical, files.slice(2));
++  assert.deepEqual([...split.current, ...split.historical].sort(), [...files].sort());
++});
++
++test("the live API config loses no compilation roots", () => {
++  const config = ts.readConfigFile(path.join(apiRoot, "tsconfig.json"), ts.sys.readFile);
++  assert.equal(config.error, undefined);
++  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, apiRoot);
++  assert.deepEqual(parsed.errors, []);
++  const split = compilationInputs(parsed.fileNames);
++  assert.equal(split.historical.length, 2);
++  assert.deepEqual([...split.current, ...split.historical].sort(), [...parsed.fileNames].sort());
++  assert.equal(new Set([...split.current, ...split.historical]).size, parsed.fileNames.length);
++});
++
++function check(source, historical = false, options = {}) {
++  const dir = mkdtempSync(path.join(tmpdir(), "rahal-typecheck-"));
++  const file = path.join(dir, "input.ts");
++  writeFileSync(file, source);
++  try {
++    return compileBoundary("regression fixture", [file], {
++      noEmit: true, strict: true, skipLibCheck: true,
++      target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext,
++      moduleResolution: ts.ModuleResolutionKind.Bundler, types: [],
++      ...options,
++    }, historical);
++  } finally { rmSync(dir, { recursive: true, force: true }); }
++}
++
++test("current compilation rejects an ordinary type error", () => {
++  assert.ok(check('const value: number = "not a number"; export { value };') > 0);
++});
++
++test("ambient Node types resolve in the API context when called from workspace root", () => {
++  assert.equal(check('import type { IncomingMessage } from "node:http"; let message: IncomingMessage | undefined; export { message };', false, { types: ["node"] }), 0);
++});
++
++test("historical compilation also rejects an ordinary type error", () => {
++  assert.ok(check('const value: number = "not a number"; export { value };', true) > 0);
++});
++
++test("historical dependency fallback preserves installed package declarations", () => {
++  assert.equal(check('import type { PoolClient } from "pg"; let value: PoolClient | undefined; export { value };', true), 0);
++});
++
++test("dependency fallback does not hide invalid installed-package types", () => {
++  assert.ok(check('import type { PoolClient } from "pg"; const value: PoolClient = 123; export { value };', true) > 0);
++});
++
++test("the historical dependency fallback is not enabled for current compilation", () => {
++  assert.ok(check('import type { PoolClient } from "pg"; let value: PoolClient | undefined; export { value };') > 0);
++});
++
++test("implicit parameters are still rejected in historical compilation", () => {
++  assert.ok(check('export function observe(value) { return value; }', true) > 0);
++});
++
++test("missing relative historical source imports are never substituted", () => {
++  assert.ok(check('import { missing } from "./not-a-source-file"; export { missing };', true) > 0);
++});
++
++test("compilation does not execute a qualification fixture", () => {
++  assert.equal(check('throw new Error("MUST_NOT_EXECUTE"); export {};', true), 0);
++});
+diff --git a/artifacts/api-server/src/test/health-local-lab/boundary/r2-population.test.ts b/artifacts/api-server/src/test/health-local-lab/boundary/r2-population.test.ts
+index 7a42502..78acfde 100644
+--- a/artifacts/api-server/src/test/health-local-lab/boundary/r2-population.test.ts
++++ b/artifacts/api-server/src/test/health-local-lab/boundary/r2-population.test.ts
+@@ -13,7 +13,7 @@ const admin = new pg.Client({...c,user:c.adminUser,password:c.adminPassword,ssl:
+ const pool = new pg.Pool({host:c.host,port:c.port,database:c.database,user:c.user,password:c.password,
+   ssl:false,max:1,statement_timeout:5000,connectionTimeoutMillis:2000});
+ const nativeErrors:string[] = [];
+-admin.on("error",e=>nativeErrors.push(e.code ?? "client-error"));
++admin.on("error",e=>nativeErrors.push((e as Error & { code?: string }).code ?? "client-error"));
+ pool.on("error",e=>nativeErrors.push((e as any).code ?? "pool-error"));
+ let frame:Frame;
+ beforeAll(async()=>{
+diff --git a/artifacts/api-server/src/test/healthProtectedOutput.test.ts b/artifacts/api-server/src/test/healthProtectedOutput.test.ts
+index 223989e..e358bbe 100644
+--- a/artifacts/api-server/src/test/healthProtectedOutput.test.ts
++++ b/artifacts/api-server/src/test/healthProtectedOutput.test.ts
+@@ -537,7 +537,7 @@ describe("protected Health production call paths (database-free)", () => {
+     "snapshot identity conflict branch rereads the canonical key for a %s epoch winner", async epochKind => {
+       // Explicit query-response injection, not an emulation of PostgreSQL
+       // uniqueness or proof that an old-epoch row can naturally share this hash.
+-      const winner = { ...f.records[0], ownership_epoch: epochKind === "current" ? f.epoch : "older-epoch" };
++      const winner: Record<string, unknown> = { ...f.records[0], ownership_epoch: epochKind === "current" ? f.epoch : "older-epoch" };
+       const originalRows = f.rows.bind(f);
+       let insertParams: unknown[] | undefined;
+       let keyedReads = 0;
+diff --git a/artifacts/api-server/src/test/qualificationDependencies.d.ts b/artifacts/api-server/src/test/qualificationDependencies.d.ts
+new file mode 100644
+index 0000000..510b4f5
+--- /dev/null
++++ b/artifacts/api-server/src/test/qualificationDependencies.d.ts
+@@ -0,0 +1,9 @@
++import "pg";
++
++// node-postgres exposes this field as null until BackendKeyData arrives.
++// It is read only by the existing qualification observers; no runtime patch.
++declare module "pg" {
++  interface ClientBase {
++    processID: number | null;
++  }
++}
+diff --git a/artifacts/api-server/src/test/qualificationModules.d.ts b/artifacts/api-server/src/test/qualificationModules.d.ts
+new file mode 100644
+index 0000000..fe08d50
+--- /dev/null
++++ b/artifacts/api-server/src/test/qualificationModules.d.ts
+@@ -0,0 +1,6 @@
++// Vitest's query suffix creates a second instance of this exact source module.
++// Keep its real exports rather than declaring the module as untyped.
++declare module "*healthIntelligence?owner-local-independent" {
++  export const calculateAndPersist:
++    typeof import("../routes/healthIntelligence").calculateAndPersist;
++}
+diff --git a/docs/engineering/HISTORICAL_HEALTH_COMPILATION.md b/docs/engineering/HISTORICAL_HEALTH_COMPILATION.md
+new file mode 100644
+index 0000000..5e837b3
+--- /dev/null
++++ b/docs/engineering/HISTORICAL_HEALTH_COMPILATION.md
+@@ -0,0 +1,80 @@
++# Application and historical Health compilation
++
++## Authority and purpose
++
++The Owner's Development Workflow Correction authorizes a separate historical
++qualification compilation boundary, legitimate fixture/declaration repairs,
++and preservation of archived Health source and frozen oracles. It does not
++authorize changing Health calculations, locking, expected responses or
++historical evidence to obtain a passing check.
++
++`pnpm --filter @workspace/api-server run typecheck` runs
++`artifacts/api-server/scripts/typecheck.mjs`. The original API `tsconfig.json`
++and workspace strictness settings remain unchanged.
++
++## Compilation contract
++
++- Read the original API config and retain every root source input exactly once.
++  Only the two `healthV9Oracle/currentOperationDriver` entry points move to the
++  historical program. Their transitive source dependencies are still checked.
++- Check current application and test source with the configured workspace
++  dependencies. Do not apply historical DB aliases to the application.
++- Check historical qualification separately, with its archived schema and
++  the installed API/DB dependency context used by the existing native Vitest
++  driver. Resolve relative imports at their original paths, never at a copied
++  source tree or current replacement.
++- `scripts/qualificationDb.d.ts` describes the existing qualification-only
++  DB adapter's `Pool` and `NodePgDatabase<archived schema>` exports. The immutable
++  adapter uses untyped `createRequire`; the declaration adds no runtime adapter,
++  database connection, schema change or invented implementation.
++- Preserve inherited compiler checks. For no-emit checks only, use the common
++  workspace source root and permit `.ts` import extensions used by the
++  existing qualification checker. Neither setting suppresses type diagnostics.
++- Do not emit JavaScript, build-info files or execute imports. Run both programs
++  even if the first fails; any diagnostic makes the overall command fail.
++- Never filter an archived diagnostic or turn an unused suppression into PASS.
++
++## Remaining archived-source blocker
++
++After dependency-context correction, the archived
++`docs/health-v9-final-temporal-implementation/b/artifacts/api-server/src/test/phase1Harness.ts:13`
++has an obsolete `@ts-expect-error` before its `pg` import. The installed,
++explicitly declared `@types/pg` now resolves correctly, so TypeScript reports
++TS2578 (unused directive). The historical source remains byte-for-byte intact.
++
++The supported engineering correction is to remove only that obsolete directive
++in a separately Owner-approved maintained qualification descendant, preserving
++the frozen archive and recording its provenance. The current directive does
++not establish such a descendant or authorize editing the archived fixture.
++Until that boundary is explicitly approved, historical compilation and the
++combined API command remain FAILED, even when current-source compilation passes.
++
++## Protected integration finding
++
++The matching development run `45628924359`, commit
++`b4ede99290c0a30f80857e175eedcc9a9f6fa871`, still reports two failures at
++`artifacts/api-server/src/test/phase9.integration.test.ts:354` and `:555`.
++Those assertions expect all concurrent recalculation responses to be 200.
++
++`src/lib/healthPublicationOwner.ts` documents existing-owner locking with
++`FOR UPDATE NOWAIT`, no retry and caller-owned rollback/disposition.
++The route's generic Health failure handling returns 503. The original raw
++integration log records 503 responses and the failing owner-lock query. This
++supports an expectation/contract conflict; it does not establish a particular
++PostgreSQL SQLSTATE or authorize changing either contract.
++
++No locking, calculation, assertion, retry, serialization, timeout or oracle
++change is included in this repair. An accepted Owner concurrency decision is
++still required before changing that protected behavior.
++
++## Validation
++
++Run only relevant changed-path checks. `scripts/typecheck.test.mjs` verifies
++input partitioning, retained live roots, dependency-context isolation, strict
++type failures, missing-relative-import failure and non-execution of fixtures.
++Successful unchanged deletion/integration receipts are reused with their exact
++source bindings, not repeatedly rerun or described as new local results.
++
++Development publication never implies native qualification: U2 stays OPEN,
++U3/U4 inactive. Missing provider contracts, lawful retention authority and backup
++expiry evidence continue to block final external account erasure independently.
+diff --git a/replit.md b/replit.md
+index f138dc7..6442899 100644
+--- a/replit.md
++++ b/replit.md
+@@ -19,6 +19,7 @@
+ - Capture the immutable pre-reconciliation evidence and establish the RAHAL Umbrella Baseline described in `docs/engineering/README.md`. A historical identity mismatch calls for reconciliation, not a SHA-only stop. Preserve compatible user edits and repairs, retain both sides of unresolved overlaps, and continue independent work. An index checksum is observed metadata; compare staged content and flags semantically. Never reset, restore, clean or rewrite history to recreate a fingerprint.
+ - Preserve protected Health V9, Health V2, Task #8, Phase 1/2, mobile, API, schema and live-data boundaries unless the active directive explicitly authorizes the particular change.
+ - Treat implementation, validation, evidence review, commit, push, migration, deployment and qualification as distinct permissions. The Project Owner Master Directive authorizes safe descriptive commits and ordinary pushes for actual implementation only, to `chore/dev-workspace-auth-hardening`. Discussion, plans and read-only reviews never authorize Git writes. Verify the outgoing source and remote target, never push GitHub Main, force-push or rewrite shared history, and do not push unsafe or unexplained changes. A development push does not authorize migration, deployment, service restart, Main promotion or qualification.
++- For authorized implementation, use supported automated Git operations without repeatedly asking the Owner to stage or commit individual files. First inspect HEAD, outgoing history and authenticated remote refs: a previously uncommitted candidate may already be committed and published. Never recreate that commit or confuse a clean working tree with missing source. If a platform Git write guard blocks automation, preserve it, report the actual limitation and identify a supported resolution; do not use an alternate index, edit Git internals or claim native Git Pane access that is unavailable.
+ - Do not read secrets, contact providers/R2/live databases, change runtime configuration or substitute qualification artifacts without explicit authorization.
+ - Keep source changes bounded and connected to their actual callers. Do not substitute helper-only code, repeated diagnostics or blanket refusals for required implementation.
+ - Use changed-path checks during construction only when authorized. Preserve unchanged successful evidence. Run mandatory unit acceptance at the prescribed stable-source point.

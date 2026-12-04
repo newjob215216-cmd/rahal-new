@@ -1,0 +1,1 @@
+ALTER TABLE "maintenance_records" ADD COLUMN "maintenance_rule_key" text;

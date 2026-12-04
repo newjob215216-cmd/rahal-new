@@ -1,0 +1,15 @@
+'use strict';
+const {independentHash}=require('../contracts40/harness.cjs'),{annotations}=require('../contracts45/complete-vectors.cjs');
+const cp=x=>JSON.parse(JSON.stringify(x));
+function full(id){
+ const session={clientRideId:'ride',ownerId:'owner',motorcycleId:'bike',state:'STOPPING',startedAt:'2026-10-09T08:00:00.123456Z',stoppedAt:'2026-10-09T08:30:00.000Z',discardAt:null,distanceKm:'12.345',durationSeconds:1800,deviceMetadata:{battery:'50'},deletedAt:null,purgeAt:null,updatedAt:'2026-10-09T08:30:00.000Z'};
+ const i={id,complete:'ride',ownerId:'owner',body:{operationId:'op',clientRideId:'ride',command:'SAVE',ride:{endedAt:'2026-10-09T09:00:00.123457Z',averageSpeedKmh:'24.05',maxSpeedKmh:'50.05',route:[],startLocation:{latitude:1,longitude:2},endLocation:{latitude:3,longitude:4}}},captures:{now:'2026-10-09T10:00:00.000Z',sqlNow:'2026-10-09T09:59:59.999Z'},claimed:true,prior:null,session:cp(session),bike:{id:'bike',ownerId:'owner',deletedAt:null,currentMileage:'100.000',revision:4,updatedAt:'2026-10-08T00:00:00.000Z'},insertReturned:true,termination:'NOT_ESTABLISHED',failure:null,responseMotorcycleAbsent:false};
+ const row={id:'ride',motorcycleId:'bike',startedAt:'2026-10-09T08:00:00.123456Z',endedAt:'2026-10-09T09:00:00.123457Z',distanceKm:'12.345',durationSeconds:1800,averageSpeedKmh:'24.1',maxSpeedKmh:'50.1',route:[],startLocation:{latitude:1,longitude:2},endLocation:{latitude:3,longitude:4},syncStatus:'synced',clientRequestId:'ride',createdAt:'2026-10-09T09:59:59.999Z',deletedAt:null,purgeAt:null};
+ const after={...cp(session),state:'SAVED',stoppedAt:'2026-10-09T10:00:00.000Z',updatedAt:'2026-10-09T10:00:00.000Z'};
+ const response={operationId:'op',session:after,officialRide:row,motorcycle:{id:'bike',currentMileage:'112.345'}};
+ const hash=independentHash({operationId:'op',clientRideId:'ride',command:'SAVE',ride:{endedAt:'2026-10-09T09:00:00.123457Z',averageSpeedKmh:'24.05',maxSpeedKmh:'50.05',route:[],startLocation:{latitude:1,longitude:2},endLocation:{latitude:3,longitude:4}}});
+ const claim={ownerId:'owner',operationId:'op',requestHash:hash,status:'applied',response:{},createdAt:'2026-10-09T09:59:59.999Z'};
+ const a={id,dataClass:'EXPECTED',nativeProofVerified:false,ownerId:'owner',operationId:'op',rides:[{before:null,after:cp(row)}],sessions:[{before:cp(session),after:cp(after)}],motorcycles:[{before:{id:'bike',ownerId:'owner',deletedAt:null,currentMileage:'100.000',revision:4,updatedAt:'2026-10-08T00:00:00.000Z'},after:{id:'bike',ownerId:'owner',deletedAt:null,currentMileage:'112.345',revision:5,updatedAt:'2026-10-09T09:59:59.999Z'}}],Y:[],publications:[],receipts:[{before:null,after:cp(claim)},{before:cp(claim),after:{...cp(claim),response:cp(response)}}],wire:{status:200,body:{operationId:'op',session:{...cp(after),...annotations('ride',true)},officialRide:{...cp(row),...annotations('ride',true)},motorcycle:{id:'bike',currentMileage:'112.345',...annotations('motorcycle',false)}}},termination:'NOT_ESTABLISHED',committedEffects:'not established'};
+ return {i,a};
+}
+module.exports={full,cp};

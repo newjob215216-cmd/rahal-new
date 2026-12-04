@@ -1,0 +1,55 @@
+diff --git a/docs/engineering/POST_PUSH_REVIEW.md b/docs/engineering/POST_PUSH_REVIEW.md
+index 0060bfc..60096dc 100644
+--- a/docs/engineering/POST_PUSH_REVIEW.md
++++ b/docs/engineering/POST_PUSH_REVIEW.md
+@@ -7,6 +7,13 @@ Version workspace is not the GitHub `main` branch.
+ ## What runs
+ 
+ One push workflow calls independent Fast, Component, and Integration jobs.
++Fast runs both current workspace typechecks and the existing
++`@workspace/api-server typecheck:historical-health` command. The historical
++check is no-emit compilation of the approved maintained descendant with its
++recorded dependency context, not fixture execution or native qualification.
++Its exit code and raw log are required evidence just like the other Fast
++commands; a historical diagnostic fails Fast rather than being hidden by
++passing current-source checks.
+ The existing workflow definitions also retain `workflow_dispatch` for manual
+ diagnostics. Scheduled regression and manual U2 readiness remain distinct and
+ unchanged. GitHub's default-branch rules for scheduling and dispatch still
+diff --git a/scripts/ci/commands.json b/scripts/ci/commands.json
+index 431350f..b2a799a 100644
+--- a/scripts/ci/commands.json
++++ b/scripts/ci/commands.json
+@@ -5,6 +5,7 @@
+   "branch": "chore/dev-workspace-auth-hardening",
+   "fast": [
+     ["pnpm", "run", "typecheck"],
++    ["pnpm", "--filter", "@workspace/api-server", "run", "typecheck:historical-health"],
+     ["pnpm", "--filter", "expo-location", "run", "lint"],
+     ["pnpm", "run", "verify:architecture"],
+     ["python3", "scripts/ci/sync_skills.py", "--check"],
+diff --git a/scripts/ci/test_tooling.py b/scripts/ci/test_tooling.py
+index 9af466c..113a0e5 100644
+--- a/scripts/ci/test_tooling.py
++++ b/scripts/ci/test_tooling.py
+@@ -24,6 +24,20 @@ sync = load("sync_skills")
+ 
+ 
+ class ToolingTests(unittest.TestCase):
++    def test_fast_always_checks_historical_types_without_native_execution(self):
++        historical = ["pnpm", "--filter", "@workspace/api-server",
++                      "run", "typecheck:historical-health"]
++        for paths in (None, ["docs/example.md"],
++                      ["scripts/ci/commands.json"],
++                      ["artifacts/api-server/src/routes/map.ts"]):
++            with self.subTest(paths=paths):
++                commands = runner.required_commands("fast", paths)
++                self.assertEqual(commands.count(historical), 1)
++                self.assertIn(["pnpm", "run", "typecheck"], commands)
++                self.assertFalse(any("qualificationRunA29.node.py" in part
++                                     or "build-a422.py" in part
++                                     for command in commands for part in command))
++
+     def test_manual_selects_supported_components_and_native_blocker(self):
+         groups, native = runner.component_plan(None)
+         self.assertEqual(set(groups), set(runner.CONFIG["components"]))

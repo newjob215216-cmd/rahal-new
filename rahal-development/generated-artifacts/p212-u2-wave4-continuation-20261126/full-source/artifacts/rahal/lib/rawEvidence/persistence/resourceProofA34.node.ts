@@ -1,0 +1,148 @@
+/** Source-derived improvements only. This cannot grant preventive admission. */
+import {freezeData} from '../serialization.ts';
+import {CATALOG_BOUNDS28} from './inspectionLimitsA33.node.ts';
+import {resourceProof33,maximumLive33} from './resourceProofA33.node.ts';
+export const READER_LIFETIMES34=freezeData([
+  {term:'native Reader row arena',source:'catalogReaderA28.node.c#Reader.row',maximumInstances:null,perInvocationMaximumInstances:1,
+    maximumPayload:CATALOG_BOUNDS28.rowBytes,overhead:null,start:'begin',end:'destroy',
+    overlap:'SQLite transient result and JS native-to-Buffer conversion may coexist',release:'sqlite3 destructor after final reference',enforcement:'ROWMAX, send, fail'},
+  {term:'SQLite result transient copy',source:'catalogReaderA28.node.c#send',maximumInstances:null,
+    maximumPayload:CATALOG_BOUNDS28.rowBytes,overhead:null,start:'sqlite3_result_blob SQLITE_TRANSIENT',end:'SQLite releases result',
+    overlap:'Native row arena and next JS Buffer must coexist conservatively',release:'same-engine statement release',enforcement:'ROWMAX; SQLite allocator total unproved'},
+  {term:'JS wire arena',source:'catalogAcquireA28.node.ts#acquirePrivateRowBody28',maximumInstances:null,perInvocationMaximumInstances:1,
+    maximumPayload:CATALOG_BOUNDS28.bodyBytes+32,overhead:null,start:'Buffer.allocUnsafeSlow',end:'observation/wire ownership released',
+    overlap:'Receiver owns a second copy while source arena remains retained',release:'all JS retainers released; timing unproved',enforcement:'chunk length before arena.set'},
+  {term:'receiver copy',source:'boundedObservation.node.ts#BoundedV2PhysicalObservation.receiver',maximumInstances:null,perInvocationMaximumInstances:1,
+    maximumPayload:CATALOG_BOUNDS28.bodyBytes+32,overhead:null,start:'receiver allocation',end:'all observation retainers released',
+    overlap:'Source arena, native row/result and comparator coexist',release:'private observation destruction unproved',enforcement:'receiver expected length and digest'},
+]);
+export const DISK_LIFETIMES34=freezeData([
+  {term:'MAIN',source:'scratchRegistryA30.node.h#copy_progress34/copied_lifecycle30',
+    bound:'copy offset+request <= pinned source size before pwrite; whole-lifecycle growth unproved',
+    start:'exclusive create registered before any copy byte',end:'Guardian physical registered unlink + parent fsync',payload:null,overhead:null},
+  {term:'WAL',source:'storeOwnership.node.ts#inspectV2A24OwnershipFixture; scratchRegistryA30.node.h#copied_lifecycle30',
+    bound:'source presence must match copied inventory; source-sized copy, digest and writtenEnd required',
+    start:'registered exclusive create if source present',end:'same registered unlink proof, not Worker exit alone',payload:null,overhead:null},
+  {term:'SHM',source:'scratchRegistryA30.node.h#copied_lifecycle30',
+    bound:'reconstruction, never source copy; existing 32768..4194304 aligned logical-size checks are not physical capacity',
+    start:'registered reconstructed sidecar',end:'Guardian physical registered unlink after all users closed',payload:null,overhead:null},
+  {term:'SQLiteTemp',source:'catalogReaderA28.node.c#begin/next',
+    bound:'parser/pager/temp allocation semantics and preventive maximum not established',
+    start:'engine bootstrap conservatively',end:'engine final physical destruction not yet proved',payload:null,overhead:null},
+  {term:'WorkerFiles',source:'inspectionGuardianA27.node.c#quarantine_recovery',
+    bound:'unregistered artifacts never receive cleanup authority',
+    start:'Worker bootstrap conservatively',end:'all children reaped AND exact registered-object cleanup; other artifacts remain unknown',payload:null,overhead:null},
+  {term:'Scratch',source:'scratchRegistryA30.node.h#register_root30/cleanup30',
+    bound:'one registered root per registry; concurrent registry/actor count and directory allocation unknown',
+    start:'exclusive root creation transferred by SCM_RIGHTS',end:'durable root unlink intent + rmdir + parent fsync',payload:null,overhead:null},
+  {term:'Registry',source:'scratchRegistryA30.node.h#registry_save30',
+    bound:'sizeof(A30Registry) per image, pending+current can coexist; filesystem blocks/quota/CoW unknown',
+    start:'first durable root registration',end:'registered scratch removed before registry and lease-marker release',payload:null,overhead:null},
+  {term:'CleanupJournal',source:'scratchRegistryA30.node.h#cleanup30/registry_save30',
+    bound:'aliases physical Registry record; do not subtract shared charge without identity/lifetime proof',
+    start:'before first registered unlink intent',end:'post-unlink fsync and durable removed state',payload:null,overhead:null},
+  {term:'RecoveryMetadata',source:'inspectionGuardianA27.node.c#quarantine_recovery/release_proved',
+    bound:'Owner loss records QUARANTINED where writable; failed journal preserves uncertainty/lease',
+    start:'lease marker/source authority bootstrap',end:'explicit recovery plus physical cleanup before final lease release',payload:null,overhead:null},
+  {term:'OtherBoundedArtifacts',source:'runtimeTraceA28.node.c#emit',
+    bound:'LOGMAX=268435456 trace payload only; helper artifacts/counts and filesystem metadata still unknown',
+    start:'tracer/helper bootstrap',end:'all retainers, descendants and physical artifacts reconciled',payload:null,overhead:null},
+]);
+export function resourceProof34(){
+  const base=resourceProof33();
+  const memoryTerms=base.memory.terms.map(t=>t.id==='NodeV8'?{...t,
+    capacityOrigin:'Canonical Node executable/support identities and SQLite/N-API compatibility accepted; preventive V8/process heap maximum still unproved'}:t);
+  for(const [id,file,payloadBytes,capacityOrigin]of [
+    ['DescriptorLedger35','mappingEvidenceA33.node.ts#DescriptorEvidence35',null,'100000 generation-key bound; global instance count, JS Map/object and copy overhead unproved'],
+    ['VmaIntervals35','mappingEvidenceA33.node.ts#MappingEvidence33',null,'100000 trusted interval bound; split/coalescing transient arrays and global actor count unproved'],
+    ['TraceWireArenas35','runtimeClosureA28.node.ts#collectCurrentRuntime28',131071,'65536-byte read arena + 65535-byte raw event arena per observer; decoder/string/global multiplicity unproved'],
+  ] as const)memoryTerms.push({...base.memory.terms[0],id,actor:'trace receipt observer',
+    source:'artifacts/rahal/lib/rawEvidence/persistence/'+file,payloadBytes,
+    maximumInstances:null,capacityOrigin});
+  return freezeData({...base,memory:{...base.memory,terms:memoryTerms,...maximumLive33(memoryTerms)},
+    reader:READER_LIFETIMES34,diskLifetimes:DISK_LIFETIMES34,
+    derivations:{maximumFrames:CATALOG_BOUNDS28.rows+CATALOG_BOUNDS28.projections,
+      maximumCells:CATALOG_BOUNDS28.rows*8,
+      simultaneousWirePayloadBytes:2*(CATALOG_BOUNDS28.bodyBytes+32),
+      meaning:'Per-invocation payload-only source maxima; simultaneous global invocation count remains unknown'},
+    nativeLifecycle:{source:'scratchRegistryA30.node.h#copy_progress34/cleanup30',
+      registrySlots:4,copyDigestCompletion:'writtenEnd == pinned source size AND exact digest',
+      journal:'fsync intent before pwrite; fsync completion before Owner acknowledgement',
+      extentOwnership:'registered inode; unlink absence and directory fsync, then checked Guardian descriptor close, before release journal',
+      partialCopy:'durable COPY_INTENT/COPY_PARTIAL/COPY_FAILED; unknown completion is not released',
+      enospc:'recorded write errno when message channel/journal remain writable; failed journal leaves quarantine',
+      uncertainClose:'CLOSE_UNCERTAIN until actual Owner fd scan and worker/child reap checks',
+      abi:'private registry version 2; version 1 records refused, never reinterpreted'},
+    filesystem:{source:'mapping-forensic-a34 + Guardian fstat/statx records',
+      quotaGuarantee:null,copyOnWriteReservationGuarantee:null,metadataMaximum:null,
+      capacityStatus:'NOT_RESERVED',release:'sole Guardian, registered objects, durable unlink intent and parent fsync'},
+    preventiveReservationComplete:false,accountingComplete:false,maximumEngineBytes:null});
+}
+
+export const PHASES35=Object.freeze(['bootstrap','pin-source','register-scratch','allocate-copy',
+  'copy-and-sync','catalog-reader','compare-observation','cleanup-recovery'] as const);
+const LOCATIONS35:Readonly<Record<string,string>>=Object.freeze({
+  Owner:'storeOwnership.node.ts#captureBytes/inspectV2A24OwnershipFixture',
+  EarlyGuardian:'inspectionGuardianA27.node.c#main/quarantine_recovery',
+  Tracer:'runtimeTraceA28.node.c#main/process_one30',
+  TracedTasks:'runtimeTraceA28.node.c#Task/tasks',
+  Worker:'catalogReaderA28.node.c#Reader/begin/next',
+  BrokerRecovery:'inspectionBrokerA27.node.h#A27Message/A27Source',
+  NodeV8:'runtimeClosureA28.node.ts#APPROVED_RUNTIME28',
+  JSHeap:'boundedComparator.node.ts#compareBoundedV2',
+  AllocatorMetadata:'catalogReaderA28.node.c#next/sqlite3_malloc64',
+  ExternalBuffers:'boundedObservation.node.ts#receiver/#finish',
+  SQLiteParserVDBE:'catalogReaderA28.node.c#next',
+  SQLitePagerCacheMappings:'catalogReaderA28.node.c#begin/next',
+  SharedMainWalShm:'storeOwnership.node.ts#captureBytes',
+  CatalogArena:'catalogAcquireA28.node.ts#acquirePrivateRowBody28',
+  RowDecoding:'catalogReaderA28.node.c#next',
+  CellDecoding:'boundedObservation.node.ts#finish',
+  ProjectionComparator:'boundedComparator.node.ts#compareBoundedV2',
+  CopySerialization:'storeOwnership.node.ts#captureBytes',
+  RegistryReceipt:'scratchRegistryA30.node.h#registry_save30/copy_progress34',
+  RecoveryTermination:'inspectionGuardianA27.node.c#quarantine_recovery',
+});
+/** Cross product deliberately assumes coexistence. A phase label is not proof
+ * of mutual exclusion. Unknown overhead/counts are never replaced with zero. */
+export function phaseResourceMatrix35(){
+  const proof=resourceProof34();
+  const terms=[
+    ...proof.memory.terms.map(term=>({term:term.id,maximumBytes:term.payloadBytes,
+      sourceLocation:LOCATIONS35[term.id]??term.source})),
+  ];
+  return PHASES35.flatMap(phase=>terms.map(term=>({
+    phase,term:term.term,sourceLocation:term.sourceLocation,
+    allocationOrCapacitySite:term.sourceLocation,
+    payloadMaximumBytes:term.maximumBytes??null,
+    maximumInstanceCount:null,maximumTotalBytes:null,allocatorMetadataBytes:null,
+    lifetimeStart:'conservatively bootstrap until independently proved later',
+    lifetimeEnd:'confirmed process death and physical release; not inferred from phase',
+    overlapsWith:'all other terms; no unproved mutual-exclusion subtraction',
+    releaseProof:'not observed in this deferred qualification wave',
+    peakContributionBytes:null,
+    preventiveEnforcementPoint:term.term==='TraceWireArenas35'?'65535 raw bytes checked before UTF-8 decode; fixed arenas only':
+      term.term==='DescriptorLedger35'?'100000 distinct descriptor generations; whole-engine gate still refuses':
+      term.term==='VmaIntervals35'?'100000 trusted segments; whole-engine gate still refuses':
+      'requireA22MemoryAdmission: whole-engine proof incomplete, REFUSED before catalog admission',
+    unresolvedReason:'global actor/instance multiplicity, allocator overhead and overlapping lifetimes remain unproved',
+  })));
+}
+export function diskObligationMatrix35(){
+  return resourceProof34().disk.terms.map(term=>({
+    ...term,sourceLocation:'scratchRegistryA30.node.h#copy_progress34/cleanup30/registry_save30',
+    allocationSite:'inspectionAddressSpace.node.c#reserve; posix_fallocate is not an overall quota reservation',
+    chargedWhile:'REGISTERED/COPY_INTENT/COPY_PARTIAL/COPY_FAILED/COPY_VERIFIED/CLOSE_UNCERTAIN/CLEANING/QUARANTINED',
+    retainedAfterOwnerOrWorkerLoss:true,chargedAfterUncertainCloseOrUnlink:true,
+    releaseProof:'registered identity + zero live holders + durable unlink + physical absence + parent sync',
+    parentVolume:'must bind actual private Scratch ancestor; this wave creates no SQLite fixture',
+    quotaAvailability:null,copyOnWriteSemantics:null,filesystemMetadataMaximum:null,
+    maximumInstanceCount:null,maximumTotalBytes:null,
+    preventiveEnforcementPoint:'requireDiskReservation35: incomplete whole-volume proof always refuses',
+    unresolvedReason:'no proven quota/CoW/metadata bound or maximum overlapping unreleased obligations',
+  }));
+}
+export function requireDiskReservation35():void{
+  /* No caller boolean or post-hoc block count can manufacture capacity. */
+  throw new Error('A35_DISK_RESERVATION_UNPROVED');
+}

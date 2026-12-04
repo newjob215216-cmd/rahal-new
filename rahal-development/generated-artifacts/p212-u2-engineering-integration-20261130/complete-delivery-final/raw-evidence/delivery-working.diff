@@ -1,0 +1,341 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.ts
+index 9e1c3f2..8261644 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.ts
+@@ -9,9 +9,9 @@ export const CATALOG_ALLOCATION_BINDINGS = Object.freeze({
+   'nativeResourceContract.node.h':'79cea7fb167e8af3dbaddc175a5cb535bafc04643f789276c9853c4d71aae015',
+   'guardianTerminalContract.node.h':'2cb0fb95f31f90d9b8a0f74b848d494c3a9d9e74b8d4bef54c4cda6d91dbbca0',
+   // Actual connected native/owned dependencies; retained semantic sites unchanged.
+-  'resourceCatalogProofA34.node.ts':'f096ad5ed9e468dc99128a6af2701e827ce5614f2de12d2d3dd363fd42a7de53',
++  'resourceCatalogProofA34.node.ts':'e0d91291e840620c108fc65fa43628483d247ae4c648c7a7cb98c86e387095b7',
+   'trustedCoreSupplier.node.h':'14d6e48511a2aef65eb7211c83f1fa4b91141208fd97ed41a879cde53d4a9687',
+-  'nativeResourceBoundary.node.h':'a8feb5113094cd380bf075c10afd927f9cca19099bd797cd9ae2511678834e2c',
++  'nativeResourceBoundary.node.h':'a35407e59434936fd582460616e593ed17afdacc7eea8a79365e47847928a27e',
+   'guardianTerminalBoundary.node.h':'a55ee255339282ec2607064d25faecc1ed0bd514eb255a30cb83c2939430c15c',
+   'ownedReadStatement.node.ts':'b861684651eb659c5c01648a3fe5bba31ac3da0103a9f9fbb09f76d53c6262f9',
+   'ownedStatementLifecycle.node.ts':'4af23c63a8aefd48dac7337317ccd9fbc0eeadc747e52bee7ea73a4b044a6ab5',
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c b/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c
+index a76d686..ea0eb96 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c
+@@ -111,8 +111,15 @@ static void supplier_quarantine29(Host29 *h){
+  if(!h)return;
+  h->referenceUncertain=1;h->phase=UNKNOWN29;
+  if(h->supplierBusy||!h->module||!h->module->supplierBound)return;
++  /* Authenticated original custody survives a callback's retargeting. For an
++   * incompletely acquired capability, retain exactly the supplier's reported
++   * partial state instead; it is uncertainty, never newly issued authority. */
++  const R29Capability *original=h->operationLive?
++   (h->operationContract.custody?&h->operationContract:&h->operation):
++   (h->custodyContract.custody?&h->custodyContract:&h->custody);
++  R29Capability retained=*original;
+  h->supplierBusy=1;
+- h->module->supplierContract.quarantine(h->operationLive?&h->operation:&h->custody);
++  h->module->supplierContract.quarantine(&retained);
+  h->supplierBusy=0;
+ }
+ /* A failed N-API deletion is not proof that the reference was released.
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/nativeResourceBoundary.node.h b/artifacts/rahal/lib/rawEvidence/persistence/nativeResourceBoundary.node.h
+index 7eacd85..16c5e37 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/nativeResourceBoundary.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/nativeResourceBoundary.node.h
+@@ -63,7 +63,11 @@ static inline void r439_quarantine(void){
+  resource_unknown439=1;
+  if(resource_busy439)return;
+  if(resource_bound439&&resource_contract439.quarantine){
+-  resource_busy439=1;resource_contract439.quarantine(&resource439);resource_busy439=0;
++   /* Callback identity alone is insufficient: the mutable supplier view may
++    * now name another hold. Pass original custody and never expose the pinned
++    * private copy itself to a callback that has already violated its contract. */
++   R439ResourceBinding original=resource_contract439;
++   resource_busy439=1;resource_contract439.quarantine(&original);resource_busy439=0;
+  }
+ }
+ static inline int r439_effect(unsigned kind,uint64_t payload,const char *source,const char *symbol){
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts
+index 2dfa8ac..b571d2e 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts
+@@ -38,9 +38,9 @@ export const CURRENT_NATIVE_PAYLOAD_SOURCES34=Object.freeze({
+   'guardianTerminalContract.node.h':'2cb0fb95f31f90d9b8a0f74b848d494c3a9d9e74b8d4bef54c4cda6d91dbbca0',
+   'catalogReaderA28.node.c':'579f3fb984d9d274c303e0ec95b290f5cc86c7717114d58a7fae7fcd264727a1',
+   'sourcePolicyA40.node.h':'122c2a6e255a797b16ccf821931e84b5f31323cf7af5f2e2bc2a4e47e81f8a00',
+-  'connectionHostA29.node.c':'1a99da57f230b362654cb082552000abb2e5b3a9079d97571a39407499ba962c',
++  'connectionHostA29.node.c':'e2b07175d7e6616393ed9d437ca6fc8753495b8efdef2da2d89ec908ce20fc2a',
+   'productionBackupA426.node.h':'b24eaa4cebe53ddea1117098d9d70ac0db223701d98d6256b3df481cc2e89916',
+-  'nativeResourceBoundary.node.h':'a8feb5113094cd380bf075c10afd927f9cca19099bd797cd9ae2511678834e2c',
++  'nativeResourceBoundary.node.h':'a35407e59434936fd582460616e593ed17afdacc7eea8a79365e47847928a27e',
+   'trustedCoreSupplier.node.h':'14d6e48511a2aef65eb7211c83f1fa4b91141208fd97ed41a879cde53d4a9687',
+   'guardianTerminalBoundary.node.h':'a55ee255339282ec2607064d25faecc1ed0bd514eb255a30cb83c2939430c15c',
+   'localStorageA40.node.h':'5efa38420338d845470d190e679b300ff4049c5805a493633a722ed3aea7cf7a',
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts
+index b22d6a6..86253bc 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts
+@@ -22,7 +22,7 @@ export const RUNTIME_ALLOCATION_BINDINGS=Object.freeze({
+   'jsonParser.ts':'61a85ff0387eccbc056fcc1ae1c11f9271b509a0b62beb8689ebefc8fc8e9375',
+   'runtimeTraceA28.node.c':'734abc6a63858d18623c36e4539e922ef8898b2e6badf26dacdf5622e2ab26ec',
+   'inspectionMemory.node.ts':'087b3592568bc94bcfc41f3fc1dea83a6255735ac22a2a188b82d0ad6606cba3',
+-  'connectionHostA29.node.c':'1a99da57f230b362654cb082552000abb2e5b3a9079d97571a39407499ba962c',
++  'connectionHostA29.node.c':'e2b07175d7e6616393ed9d437ca6fc8753495b8efdef2da2d89ec908ce20fc2a',
+   'guardianServiceA415.node.h':'18692274da7b874a09d0e5b898e61eee518165283c99f716f9142c314e19e1d1',
+   'guardianHoldersA428.node.h':'c4804128b8162372b86e257ab71680b585282f41a64c08a61a73fb5fdd1f735a',
+   'catalogReaderA28.node.c':'579f3fb984d9d274c303e0ec95b290f5cc86c7717114d58a7fae7fcd264727a1',
+@@ -41,9 +41,9 @@ export const RUNTIME_ALLOCATION_BINDINGS=Object.freeze({
+   'resourceAdmissionA39.node.h':'55f3741bfbacf5402990d04fdae69957b3c217ac63377089d19b10c4505a7804',
+   'providerJournalA432.node.h':'586db090bfd172abd8c74c61abfdaa7f9f7de67a1d64f69eaa50049332a96e56',
+   // Additive current native-adapter dependencies, NOT new semantic sites.
+-  'resourceCatalogProofA34.node.ts':'f096ad5ed9e468dc99128a6af2701e827ce5614f2de12d2d3dd363fd42a7de53',
++  'resourceCatalogProofA34.node.ts':'e0d91291e840620c108fc65fa43628483d247ae4c648c7a7cb98c86e387095b7',
+   'trustedCoreSupplier.node.h':'14d6e48511a2aef65eb7211c83f1fa4b91141208fd97ed41a879cde53d4a9687',
+-  'nativeResourceBoundary.node.h':'a8feb5113094cd380bf075c10afd927f9cca19099bd797cd9ae2511678834e2c',
++  'nativeResourceBoundary.node.h':'a35407e59434936fd582460616e593ed17afdacc7eea8a79365e47847928a27e',
+   'guardianTerminalBoundary.node.h':'a55ee255339282ec2607064d25faecc1ed0bd514eb255a30cb83c2939430c15c',
+   'sourcePolicyA40.node.h':'122c2a6e255a797b16ccf821931e84b5f31323cf7af5f2e2bc2a4e47e81f8a00',
+   'lifecycleControllerWave4.node.h':'0024ad9c48402aa3ba0a45779d7ea261707dbdf970d186d418133b6e71727804',
+diff --git a/scripts/p212/guardian-holder-retainers.test.c b/scripts/p212/guardian-holder-retainers.test.c
+index c585e7d..f9bdd09 100644
+--- a/scripts/p212/guardian-holder-retainers.test.c
++++ b/scripts/p212/guardian-holder-retainers.test.c
+@@ -16,10 +16,14 @@ int R428_FIXTURE_MAIN(void){
+  bootstrap403.epoch=metadata_pool422.receipt.epoch=1;
+  bootstrap403.namespaceId=metadata_pool422.receipt.namespaceId=2;
+  bootstrap403.generation=metadata_pool422.receipt.generation=3;
++ /* Pure table predicate input, NOT provisioned journal/production authority.
++  * Current production correctly refuses an unready reference journal. */
++ v=scan();CHECK(v.unknown&R428_IDENTITY);
++ bootstrap403.references.ready=1;
+  v=scan();CHECK(r428_local_retired(&v));
+  /* This necessary LOCAL predicate does not install the missing independent
+   * terminal verifier or mint global release, even with an empty table. */
+- CHECK(!terminal_authority424&&!metadata_pool422.terminal);
++ CHECK(terminal_authority424==r439_terminal&&metadata_pool422.terminal==r439_metadata_terminal);
+  R415Service *s=&r417_services[0];
+  s->identity=(R417SessionIdentity){.id=4,.start=5,.live=1,.socket=9,.pidfd=10};
+  v=scan();CHECK(v.open&R428_SESSION);CHECK(v.unknown&R428_SESSION);
+@@ -45,7 +49,10 @@ int R428_FIXTURE_MAIN(void){
+   .epoch=1,.namespaceId=2,.namespaceGeneration=3}};
+  v=scan();CHECK(v.open&R428_MAPPING);
+  r420_shared_objects[0].fd=-1;r420_shared_objects[0].record.descriptorClosed=1;
+- v=scan();CHECK(r428_local_retired(&v));
++ /* Descriptor closure alone cannot settle an unbound, fabricated reservation:
++  * the actual parent/ledger/metadata graph is deliberately absent here. */
++ v=scan();CHECK(!r428_local_retired(&v)&&(v.unknown&R428_MAPPING));
++ memset(&r420_shared_objects[0],0,sizeof(r420_shared_objects[0]));
+  r420_launches[1].used=1;
+  r420_launches[1].custody=(R418Launch){.pidfd=-1,.statusRead=-1,.statusWrite=-1,
+   .state=R418_LAUNCH_UNCERTAIN};
+@@ -67,7 +74,7 @@ int R428_FIXTURE_MAIN(void){
+  scratch_pool413.slots[0].fd=-1;
+  v=scan();CHECK(r428_local_retired(&v));
+  source[0]=5;v=scan();CHECK(v.open&R428_SOURCE);source[0]=-1;
+- CHECK(!terminal_authority424&&!metadata_pool422.terminal);
++ CHECK(terminal_authority424==r439_terminal&&metadata_pool422.terminal==r439_metadata_terminal);
+  printf("{\"checks\":%u,\"failed\":%u,\"scope\":\"NATIVE_RETAINER_TABLE_PREDICATES\","
+   "\"actorsLaunched\":0,\"globalReleaseProved\":false}\n",checks,failed);
+  return failed?1:0;
+diff --git a/scripts/p212/local-category-root.test.c b/scripts/p212/local-category-root.test.c
+index 19dc4fe..81841c7 100644
+--- a/scripts/p212/local-category-root.test.c
++++ b/scripts/p212/local-category-root.test.c
+@@ -36,7 +36,7 @@ int main(int argc,char **argv){
+  other443=open(alternate443,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(rootFd>=0&&other443>=0);
+  unsigned cases=0;
+  for(unsigned category=0;category<2;category++)for(mode443=0;mode443<4;mode443++){
+-  R39Policy policy={0};R39Ledger issuer;
++  R39Policy policy={0};R39Ledger issuer={0};
+   for(unsigned d=0;d<2;d++){policy.aggregate[d]=(R39Maximum){1048576,64,R39_FINITE};
+    for(unsigned c=0;c<10;c++)policy.category[d][c]=(R39Maximum){65536,8,R39_FINITE};}
+   r39_init(&issuer,&policy);
+diff --git a/scripts/p212/local-core-boundary.test.c b/scripts/p212/local-core-boundary.test.c
+index bc66d10..4b2d71e 100644
+--- a/scripts/p212/local-core-boundary.test.c
++++ b/scripts/p212/local-core-boundary.test.c
+@@ -4,6 +4,7 @@
+ #include <assert.h>
+ static unsigned calls442,quarantines442,recursive442,operations442;
+ static unsigned refusedEffect442,mutateEffect442,retireMode442,arguments442=8;
++static uint64_t quarantinedReservation442;
+ static int authenticate442(const R29Capability *c){
+  (void)c;calls442++;
+  if(recursive442){recursive442=0;assert(!supplier_auth29(&host_arena29[0],c));}
+@@ -23,7 +24,9 @@ static int retired442(const R29Capability *c){
+  if(retireMode442)((R29Capability *)c)->identity.reservation++;
+  return 0;
+ }
+-static void quarantine442(const R29Capability *c){(void)c;quarantines442++;}
++static void quarantine442(const R29Capability *c){
++ quarantinedReservation442=c->identity.reservation;quarantines442++;
++}
+ static const R29Supplier component442={R29_SUPPLIER_ABI,1,0,connection442,authenticate442,
+  operation442,effect442,retired442,retired442,quarantine442};
+ static unsigned jsCapability442;
+@@ -118,6 +121,7 @@ int main(void){
+  h->phase=IDLE29;h->referenceUncertain=0;mutateEffect442=1;
+  assert(!effect29(h,R29_READ_STEP,0)&&h->referenceUncertain&&
+   h->custodyContract.identity.reservation!=h->custody.identity.reservation);
++ assert(quarantinedReservation442==c.identity.reservation);
+  mutateEffect442=0;h->custody=h->custodyContract=c;
+  R29Supplier movable=component442;Module29 altered={0};
+  assert(supplier_bind29(&altered,&movable));h->module=&altered;
+@@ -141,6 +145,7 @@ int main(void){
+  assert(!consume(h->env,NULL)&&h->operationLive&&h->referenceUncertain);
+  assert(h->operationContract.identity.reservation==c.identity.reservation&&
+   h->operation.identity.reservation!=h->operationContract.identity.reservation);
++ assert(quarantinedReservation442==c.identity.reservation);
+  arguments442=0;assert(!authorize(h->env,NULL)&&!strcmp(refusal442,"AUTHORIZATION_RESOURCE_REFUSED"));
+  puts("{\"suite\":\"native-core-boundary\",\"passed\":true,\"nativeIssuerInstalled\":false,\"sqliteOpened\":false,\"physicalAdmission\":false}");
+  return 0;
+diff --git a/scripts/p212/mapping-ownership-joins.test.mjs b/scripts/p212/mapping-ownership-joins.test.mjs
+index 95debe8..6076474 100644
+--- a/scripts/p212/mapping-ownership-joins.test.mjs
++++ b/scripts/p212/mapping-ownership-joins.test.mjs
+@@ -2,13 +2,14 @@
+ import assert from 'node:assert/strict';
+ import {createHash} from 'node:crypto';
+ import {test} from 'node:test';
+-import {readFileSync,writeFileSync,mkdtempSync,rmSync} from 'node:fs';
++import {readFileSync,writeFileSync,mkdirSync,mkdtempSync,rmSync} from 'node:fs';
+ import {join,resolve} from 'node:path';
+ import {MappingEvidence33,DescriptorEvidence35} from '../../artifacts/rahal/lib/rawEvidence/persistence/mappingEvidenceA33.node.ts';
+ import {RuntimeObserverBudget as Budget} from '../../artifacts/rahal/lib/rawEvidence/persistence/runtimeObserverBudget.node.ts';
+ import {runtimeAllocationProof,RUNTIME_ALLOCATION_BINDINGS} from '../../artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts';
+ import {resourceProof34} from '../../artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts';
+-const out=resolve('generated-artifacts/p212-u2-ownership-joins-20261129');
++const out=resolve(process.env.RAHAL_P212_EVIDENCE_DIR||'generated-artifacts/p212-u2-ownership-joins-20261129');
++assert.ok(out.startsWith(resolve('generated-artifacts')+'/'));mkdirSync(out,{recursive:true});
+ function controls(work){
+  const root=new Budget(),mapping=new MappingEvidence33(undefined,root),descriptors=new DescriptorEvidence35(undefined,root);
+  const base={tid:41,tgid:41,scope:1,epoch:0,mmspace:2,fdtable:3};let op=0;
+diff --git a/scripts/p212/producer-resource-scopes.test.mjs b/scripts/p212/producer-resource-scopes.test.mjs
+index d1fc8ee..a18a940 100644
+--- a/scripts/p212/producer-resource-scopes.test.mjs
++++ b/scripts/p212/producer-resource-scopes.test.mjs
+@@ -1,7 +1,7 @@
+ /** New connected consumer cases; development policy is NEVER production authority. */
+ import assert from 'node:assert/strict';
+ import {test} from 'node:test';
+-import {mkdtempSync,writeFileSync,readFileSync,existsSync,rmSync} from 'node:fs';
++import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,rmSync} from 'node:fs';
+ import {resolve,join} from 'node:path';
+ import {RuntimeObserverBudget as Budget} from '../../artifacts/rahal/lib/rawEvidence/persistence/runtimeObserverBudget.node.ts';
+ import {readRuntimeReceipt,writeRuntimeReceipt,encodeRuntimeReceipt} from '../../artifacts/rahal/lib/rawEvidence/persistence/runtimeReceiptIO.node.ts';
+@@ -9,7 +9,8 @@ import {collectCurrentRuntime28} from '../../artifacts/rahal/lib/rawEvidence/per
+ import {DescriptorEvidence35} from '../../artifacts/rahal/lib/rawEvidence/persistence/mappingEvidenceA33.node.ts';
+ import {emitRuntimeReceipt29} from '../../artifacts/rahal/lib/rawEvidence/persistence/runtimeReceiptA29.node.ts';
+ import {receiptTestPolicy as policy} from './receipt-test-policy.mjs';
+-const out=resolve('generated-artifacts/p212-u2-producer-effects-20261129/');
++const out=resolve(process.env.RAHAL_P212_EVIDENCE_DIR||'generated-artifacts/p212-u2-producer-effects-20261129/');
++assert.ok(out.startsWith(resolve('generated-artifacts')+'/'));mkdirSync(out,{recursive:true});
+ function fixture(work){const dir=mkdtempSync(join(out,'io-'));try{return work(dir);}finally{rmSync(dir,{recursive:true});}}
+ test('new shared binary workspace charges before callback, caches invalidate, no refund on failure',()=>{
+  const root=new Budget({events:8,bytes:64,eventBytes:32}),a=Budget.scope(root),b=Budget.scope(root);
+diff --git a/scripts/p212/recovered-holder-obligations.test.c b/scripts/p212/recovered-holder-obligations.test.c
+index c0cf284..59d56be 100644
+--- a/scripts/p212/recovered-holder-obligations.test.c
++++ b/scripts/p212/recovered-holder-obligations.test.c
+@@ -48,7 +48,7 @@ int main(void){
+  R428Holders actual=r428_local_holders(11,22,33);
+  REQUIRE(actual.unknown&R428_IDENTITY);
+  REQUIRE(actual.open&R428_REFERENCE);
+- REQUIRE(!r428_local_retired(&actual)&&!terminal_authority424);
++ REQUIRE(!r428_local_retired(&actual)&&terminal_authority424==r439_terminal);
+  printf("{\"checks\":%u,\"failed\":0,\"scope\":\"COLD_RETAINED_OBLIGATIONS_ONLY\","
+   "\"actorLaunches\":0,\"globalReleaseProved\":false}\n",current_checks);
+  return 0;
+diff --git a/scripts/p212/resource-callback-custody.test.c b/scripts/p212/resource-callback-custody.test.c
+index 7572116..8dbb0f1 100644
+--- a/scripts/p212/resource-callback-custody.test.c
++++ b/scripts/p212/resource-callback-custody.test.c
+@@ -22,7 +22,13 @@ static int effect(const void *c,unsigned k,uint64_t b,unsigned unknown,const cha
+ static int retire(const void *c,unsigned k){
+  (void)c;(void)k;if(mode==5)resource439.original.sourceToken++;return SQLITE_OK;
+ }
+-static void quarantine(const void *c){(void)c;quarantines++;}
++static void quarantine(const void *c){
++ const R439ResourceBinding *original=c;
++ /* The actual native callback must receive original ownership, not just the
++  * right function pointer with a supplier-retargeted reservation argument. */
++ assert(original->reservation==8&&original->original.sourceToken==13);
++ quarantines++;
++}
+ static void reset(void){
+  mode=authCalls=effectCalls=quarantines=badCalls=0;
+  resource_attempted439=resource_bound439=1;resource_busy439=resource_unknown439=0;
+diff --git a/scripts/p212/storage-catalog-recovery.node.test.ts b/scripts/p212/storage-catalog-recovery.node.test.ts
+index d204187..9f05bd5 100644
+--- a/scripts/p212/storage-catalog-recovery.node.test.ts
++++ b/scripts/p212/storage-catalog-recovery.node.test.ts
+@@ -4,7 +4,9 @@
+ import assert from 'node:assert/strict';
+ import {test} from 'node:test';
+ import {DatabaseSync} from 'node:sqlite';
+-import {mkdtempSync,mkdirSync,readdirSync,rmSync,statSync,existsSync} from 'node:fs';
++import {mkdtempSync,mkdirSync,readdirSync,rmSync,statSync,existsSync,readFileSync} from 'node:fs';
++import {createHash} from 'node:crypto';
++import {A22_NATIVE_PINS} from '../../artifacts/rahal/lib/rawEvidence/persistence/inspectionPins.node.ts';
+ import {join,resolve} from 'node:path';
+ import {fork} from 'node:child_process';
+ import {V2_RETAINED_SCHEMA_SQL,V2_METADATA,V2_CATALOG_SQL_PLAN,V2_CATALOG_QUERY_SHAPES,
+@@ -13,7 +15,10 @@ import {INVOCATION_FIELDS,JOURNAL_FIELDS} from '../../artifacts/rahal/lib/rawEvi
+ import {compareV2CatalogStage} from '../../artifacts/rahal/lib/rawEvidence/persistence/catalogStage.node.ts';
+ import {withInspectionCleanup} from '../../artifacts/rahal/lib/rawEvidence/persistence/inspectionCleanup.node.ts';
+ type Cell=string|number|null;
+-const base=resolve('generated-artifacts/p212-u2-resource-holders-20261129/file-fixtures');
++const base=process.env.RAHAL_P212_EVIDENCE_DIR?
++ join(resolve(process.env.RAHAL_P212_EVIDENCE_DIR),'r5-owned-file-fixtures'):
++ resolve('generated-artifacts/p212-u2-resource-holders-20261129/file-fixtures');
++assert.ok(base.startsWith(resolve('generated-artifacts')+'/'));
+ mkdirSync(base,{recursive:true});
+ function catalog(db:DatabaseSync){
+  const projections=V2_CATALOG_SQL_PLAN.map(q=>db.prepare(q.sql).all());
+@@ -125,8 +130,16 @@ test('new physical owner-death case: reap a development WAL actor before recover
+  setup.exec(`PRAGMA application_id=${V2_METADATA.application_id};PRAGMA user_version=2;PRAGMA trusted_schema=OFF`);
+  setup.prepare('INSERT INTO meta VALUES(1,2,?,?,1,1,?)').run(V2_METADATA.schema_identity,'death-fixture','{}');
+  close(setup);setup=undefined;
++ const childEnvironment:NodeJS.ProcessEnv={NODE_NO_WARNINGS:'1'};
++ if(process.env.RAHAL_P212_EVIDENCE_DIR)
++  childEnvironment.RAHAL_P212_EVIDENCE_DIR=process.env.RAHAL_P212_EVIDENCE_DIR;
++ if(process.env.LD_PRELOAD){
++  assert.equal(process.env.LD_PRELOAD,A22_NATIVE_PINS.supportPath,'ONLY_APPROVED_SUPPORT_FOR_DEVELOPMENT_CHILD');
++  assert.equal(createHash('sha256').update(readFileSync(process.env.LD_PRELOAD)).digest('hex'),A22_NATIVE_PINS.support);
++  childEnvironment.LD_PRELOAD=process.env.LD_PRELOAD;
++ }
+  const child=fork(resolve('scripts/p212/storage-crash-worker.mjs'),[path],{
+-  execPath:process.execPath,execArgv:[],env:{NODE_NO_WARNINGS:'1'},stdio:['ignore','pipe','pipe','ipc']});
++  execPath:process.execPath,execArgv:[],env:childEnvironment,stdio:['ignore','pipe','pipe','ipc']});
+  let reaped=false,diagnostics='';
+  child.stdout?.on('data',chunk=>{diagnostics+=chunk.toString();if(diagnostics.length>65536)child.kill('SIGKILL');});
+  child.stderr?.on('data',chunk=>{diagnostics+=chunk.toString();if(diagnostics.length>65536)child.kill('SIGKILL');});
+diff --git a/scripts/p212/storage-crash-worker.mjs b/scripts/p212/storage-crash-worker.mjs
+index 9ed209a..ef0c9b7 100644
+--- a/scripts/p212/storage-crash-worker.mjs
++++ b/scripts/p212/storage-crash-worker.mjs
+@@ -3,7 +3,10 @@
+ import {DatabaseSync} from 'node:sqlite';
+ import {lstatSync,realpathSync,statSync} from 'node:fs';
+ import {resolve,dirname,sep} from 'node:path';
+-const file=process.argv[2],base=resolve('generated-artifacts/p212-u2-resource-holders-20261129/file-fixtures');
++const file=process.argv[2],base=process.env.RAHAL_P212_EVIDENCE_DIR?
++ resolve(process.env.RAHAL_P212_EVIDENCE_DIR,'r5-owned-file-fixtures'):
++ resolve('generated-artifacts/p212-u2-resource-holders-20261129/file-fixtures');
++if(!base.startsWith(resolve('generated-artifacts')+sep))throw Error('IGNORED_FIXTURE_BOUNDARY_REQUIRED');
+ if(!file||!file.startsWith(base+sep+'death-')||realpathSync(dirname(file))!==dirname(file))
+  throw Error('PRIVATE_DEVELOPMENT_PATH_REQUIRED');
+ const st=lstatSync(file);
+diff --git a/scripts/p212/supported-lifecycle.test.mjs b/scripts/p212/supported-lifecycle.test.mjs
+index c272b7c..31cb314 100644
+--- a/scripts/p212/supported-lifecycle.test.mjs
++++ b/scripts/p212/supported-lifecycle.test.mjs
+@@ -7,7 +7,10 @@ import path from 'node:path';
+ import {createHash} from 'node:crypto';
+ import {DatabaseSync} from 'node:sqlite';
+ import {V2_RETAINED_SCHEMA_SQL} from '../../artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.ts';
+-const out=path.resolve('generated-artifacts/p212-u2-supported-lifecycle-20261130');
++const out=path.resolve(process.env.RAHAL_P212_EVIDENCE_DIR||'generated-artifacts/p212-u2-supported-lifecycle-20261130');
++const generated=path.resolve('generated-artifacts');
++assert.ok(out.startsWith(generated+path.sep),'Owned evidence must stay below generated-artifacts');
++fs.mkdirSync(out,{recursive:true});
+ function owned(name,work){
+  const dir=fs.mkdtempSync(path.join(out,name+'-')),file=path.join(dir,'retained.sqlite');
+  const db=new DatabaseSync(file,{allowExtension:true});let success=false;

@@ -1,0 +1,101 @@
+We have now made the architecture decision:
+
+RAHAL Object Storage Provider = Cloudflare R2.
+
+This is an approved provider decision for the current Beta/early-production architecture.
+
+Important architectural rules:
+
+- R2 is the current provider, NOT a permanent lock-in.
+- RAHAL Core must remain provider-neutral.
+- Implement through the existing Object Storage abstraction/adapter boundary.
+- Do NOT expose Cloudflare/R2 concepts to Core business logic.
+- Future migration to S3/Azure/GCS must remain possible.
+- Do NOT touch Health V9.
+- Do NOT change motorcycle identity.
+- Do NOT change History semantics.
+- Do NOT change Passport privacy rules.
+- Do NOT deploy.
+- Do NOT create the Railway API service yet.
+- Do NOT migrate live objects yet.
+- Do NOT run migrations.
+- Do NOT modify code yet.
+
+We previously completed the Storage Dependency Audit.
+
+Now perform a READ-ONLY DESIGN AUDIT for replacing the current Replit Object Storage implementation with Cloudflare R2.
+
+Use the existing storage contract as the source of truth.
+
+Determine:
+
+1. Current object-storage interface/contract.
+2. Every method that R2 must implement.
+3. Current Replit adapter behavior that must be preserved.
+4. Exact R2 API/S3 operations needed for:
+   - signed PUT
+   - metadata/head
+   - private GET/stream
+   - delete
+   - idempotent missing-object deletion
+5. How logical paths such as:
+   /objects/uploads/<identifier>
+   must remain unchanged.
+6. How Content-Type and size validation must remain unchanged.
+7. How the current 15-minute signed upload semantics should map to R2.
+8. How upload claims and completion remain authoritative in PostgreSQL rather than R2.
+9. How private download authorization remains in the RAHAL API.
+10. How cleanup workers will delete R2 objects.
+11. How photo replacement/30-day retention behavior remains unchanged.
+12. How AI temporary object cleanup remains unchanged.
+13. How account/motorcycle deletion remains unchanged.
+14. How Passport privacy remains unchanged.
+15. Confirm that Health V9 does not need any modification.
+16. Identify any current Replit-specific assumptions that cannot be carried into R2.
+17. Identify required environment variables by NAME ONLY.
+18. Identify required R2 bucket/account configuration.
+19. Identify whether the current storage contract needs modification.
+20. Identify whether a new adapter can satisfy the existing contract without changing callers.
+
+Migration design:
+
+21. Determine how existing Replit objects would eventually be migrated to R2.
+22. Determine how database references remain stable during migration.
+23. Determine whether logical object paths can remain identical.
+24. Determine how to verify object byte/metadata integrity.
+25. Determine safe cutover and rollback requirements.
+26. Determine how to handle objects that are missing, orphaned, queued for deletion, or referenced by multiple records.
+27. Do NOT perform the migration.
+
+Portability requirements:
+
+- No Cloudflare SDK imports outside the R2 adapter/infrastructure boundary.
+- No R2-specific types in Core business logic.
+- No R2 bucket names embedded in business logic.
+- No public buckets.
+- No public object URLs for private RAHAL objects.
+- No direct mobile → R2 access except the existing signed-upload design where explicitly authorized.
+- Preserve API-mediated private downloads.
+
+Return:
+
+A. Current storage contract
+B. R2 adapter design
+C. Replit → R2 differences
+D. Required environment variables, names only
+E. Security model
+F. Lifecycle model
+G. Migration model
+H. Rollback model
+I. Health V9 impact
+J. Files that would eventually need modification
+K. Files that must NOT be modified
+L. Risks/blockers
+M. Implementation plan
+
+Final status:
+
+R2_ADAPTER_DESIGN =
+READY / BLOCKED
+
+Do not implement anything.

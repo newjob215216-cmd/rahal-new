@@ -1,0 +1,41 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts
+index c199599..d0b4e5e 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts
+@@ -23,6 +23,7 @@ import { A22Refusal } from './inspectionMemory.node.ts';
+ import { loadPrivateA23Support, type A23NativeSupport } from './inspectionAddressSpace.node.ts';
+ import { A23_NATIVE_PINS } from './inspectionA23Pins.node.ts';
+ import { runA24SupervisedFixture,a24CleanupProved,type A24RunConfig } from './inspectionSupervisorA24.node.ts';
++import { withInspectionCleanup } from './inspectionCleanup.node.ts';
+ 
+ type Db = Parameters<typeof configureV2ScratchPragmas>[0] & {
+   close(): void;
+@@ -356,7 +357,7 @@ function startWorker(request: Request) {
+ function catalogChild(path: string, policy: Policy, limits: V2SqliteLimits) {
+   readSourceIdentity(path);
+   const db = new Database(path, v2ScratchConnectionOptions(policy));
+-  try {
++  return withInspectionCleanup(() => {
+     verifyRuntime(db);
+     configureV2ScratchPragmas(db, policy);
+     for (const [key, limit] of Object.entries(limits)) {
+@@ -364,7 +365,7 @@ function catalogChild(path: string, policy: Policy, limits: V2SqliteLimits) {
+     }
+     const readbacks = applyV2ScratchLimits(db, limits);
+     db.exec('BEGIN');
+-    try {
++    return withInspectionCleanup(() => {
+       const measured = measureV2ScratchCatalogLogical(db, readbacks);
+       const logical = checkV2U2CatalogLogicalPreflight(policy, measured, readbacks);
+       // Exercise only a constant scalar, not a catalog-cell iterator. The
+@@ -382,8 +383,8 @@ function catalogChild(path: string, policy: Policy, limits: V2SqliteLimits) {
+       } finally { statement.close(); }
+       return { ...logical, limitReadbacks: readbacks, arrayScalarSmoke: true,
+         schemaLimitExposed: Object.hasOwn(db.limits, 'schema'), v8: process.versions.v8 };
+-    } finally { db.exec('ROLLBACK'); }
+-  } finally { db.close(); }
++    }, () => db.exec('ROLLBACK'));
++  }, () => db.close());
+ }
+ function supervisedCatalog(path: string, policy: Policy, limits: V2SqliteLimits, timeout: number) {
+   insist(timeout > 0, 'V2_INSPECTION_LEASE_DEADLINE');

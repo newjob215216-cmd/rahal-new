@@ -1,0 +1,315 @@
+You are continuing the approved RAHAL P2.12 U2 engineering campaign.
+
+This is the first implementation task after Stage 0 Baseline Reconciliation.
+
+The Project Owner authorizes this bounded local source implementation.
+
+## 1. Mandatory Skills
+
+Read and follow all eight canonical skills:
+
+.agents/skills/owner-authority/SKILL.md
+.agents/skills/baseline-and-git-integrity/SKILL.md
+.agents/skills/gate-slicer/SKILL.md
+.agents/skills/independent-verification/SKILL.md
+.agents/skills/ci-test-orchestration/SKILL.md
+.agents/skills/test-failure-triage/SKILL.md
+.agents/skills/p212-u2-sqlite-native/SKILL.md
+.agents/skills/rahal-dev-loop/SKILL.md
+
+Verify their corresponding mirrors under .github/skills/.
+
+Do not modify any skill or mirror.
+
+## 2. Exact Starting Baseline
+
+The Stage 0 audit established:
+
+Branch:
+chore/dev-workspace-auth-hardening
+
+HEAD:
+ccf139bfaf2b49bb590a047a9e5c42e5422da3d8
+
+Parent:
+b3113bd8c215ddd267cd47a47f8b94e78520d849
+
+Tree:
+0f9efb9461315154739c8220cc80b8114157dd2b
+
+Index SHA-256:
+d1ca42d9c7ba0d0a36ac5382f5e7f56b9cd048425a5d0d9a44ffb874a756586d
+
+Working tree:
+Clean.
+
+Wave 4 source manifest:
+4,755 matching paths.
+
+Before implementation, independently recheck HEAD, index identity, working-tree state and the relevant source hashes.
+
+If any baseline identity differs, stop before editing and report the discrepancy.
+
+Preserve the current local descendant and all existing work.
+
+## 3. Selected Task
+
+Implement and verify the bounded row-reader failure-cleanup path.
+
+Reported source boundaries:
+
+- catalogAcquireA28.node.ts
+  - acquirePrivateRowBody28
+  - acquirePrivateRowWire28
+
+- Native catalogReaderA28.node.c
+  - fail
+  - finish
+  - destroy
+
+- workerTransformA28.node.mjs
+
+- workerTransformA29.node.mjs
+
+Locate their exact repository paths and inspect the full call graph before modifying anything.
+
+These names are starting anchors, not permission to assume that the reported gap is still present.
+
+## 4. First Establish the Actual Failure Path
+
+Map the complete lifecycle:
+
+1. Native statement creation.
+2. Statement binding and execution.
+3. Partial row capture.
+4. Native chunk production.
+5. JavaScript chunk handling.
+6. Receipt validation.
+7. JavaScript rejection or early abort.
+8. Native statement teardown.
+9. Connection closure.
+10. Final result or failure propagation.
+
+Identify every path where JavaScript rejects or aborts after native statement acquisition.
+
+Determine whether each path reliably invokes native teardown before the owning connection closes.
+
+Inspect existing cleanup composition and error-preservation helpers.
+
+Do not assume that the reported gap is an observed memory leak.
+
+If the current source already provides the required behavior, do not invent another mechanism. Supply focused evidence proving the existing behavior and stop this task.
+
+## 5. Implementation Requirements
+
+If a real source gap is confirmed, implement the smallest compatible correction.
+
+Requirements:
+
+### A. Deterministic abort propagation
+
+Every relevant JavaScript-side early rejection after native acquisition must trigger the correct private native teardown path.
+
+Use existing lifecycle and ownership abstractions wherever possible.
+
+Do not introduce a second independent cleanup authority.
+
+### B. Exactly-once statement finalization
+
+Ensure that:
+
+- Normal completion finalizes correctly.
+- Failure finalizes correctly.
+- Explicit abort finalizes correctly.
+- Repeated destroy/finish/abort signals cannot double-finalize.
+- Reentrant cleanup is safe.
+- Statement teardown occurs before connection closure.
+
+### C. Error preservation
+
+Preserve the original operation error when cleanup also fails.
+
+Support JavaScript rejection reasons and thrown values that are not Error objects, including false-valued reasons such as:
+
+- false
+- null
+- 0
+- undefined
+
+Do not use truthiness as the sole test for whether a primary error exists.
+
+Reuse the repository's established cleanup/error-composition conventions.
+
+Do not silently replace the primary error with a cleanup error.
+
+When there is no primary error, preserve the existing approved cleanup failure behavior.
+
+### D. No false success
+
+After an abort or failed capture:
+
+- Do not return a successful completed result.
+- Do not emit a fabricated receipt.
+- Do not continue publishing chunks as though the reader completed.
+- Do not release unrelated resource obligations.
+- Do not report success when finalization failed.
+
+### E. Compatibility
+
+Preserve:
+
+- Existing public interfaces.
+- Frozen persisted formats.
+- A403/A402/A418 meanings.
+- R39 resource authority.
+- Existing admission semantics.
+- Existing Owner/Guardian authority.
+- Existing error semantics outside this bounded correction.
+
+Do not add a new resource reservation system.
+
+Do not add dependencies.
+
+## 6. Scope Control
+
+Modify only the minimum files required within the identified row-reader path.
+
+Do not modify unrelated catalog, schema, migration, Health, runtime-pin, provider, cloud, or application files.
+
+If a required correction crosses this boundary, explain the dependency and stop for Owner review.
+
+Do not change:
+
+- A403/A402/A418 persisted layouts.
+- RESERVED predicates.
+- G1–G10 operational acceptance.
+- Runtime pins.
+- U3 or U4 behavior.
+- B03 provider semantics.
+- Production hosting configuration.
+
+## 7. Required Focused Tests
+
+Add or extend tests using the existing test infrastructure.
+
+Cover:
+
+1. Failure during partial native capture.
+2. JavaScript rejection after receiving a native chunk.
+3. Receipt validation rejection.
+4. Abort before normal completion.
+5. Exactly-once finalization.
+6. finish/destroy/abort ordering and repetition.
+7. Statement finalization before connection closure.
+8. Cleanup failure while a primary operation error exists.
+9. Cleanup failure without a primary operation error.
+10. Preservation of false-valued thrown/rejection reasons.
+11. Prevention of successful completion after failed capture.
+
+Verify that tests fail when the relevant cleanup behavior is deliberately absent, using the existing fault-injection approach where available.
+
+Do not add mocks that bypass the lifecycle being tested.
+
+Do not claim native runtime behavior from a pure JavaScript test.
+
+## 8. Verification
+
+Use the existing repository CI architecture and scripts/ci/commands.json to identify the precise focused commands.
+
+Run only:
+
+- New or modified focused tests.
+- Directly affected regression tests.
+- Relevant TypeScript diagnostics.
+- Relevant native compilation with warnings treated as errors.
+- Relevant existing CI tooling validation where applicable.
+
+Record exact commands, exit codes, and outputs.
+
+Preserve first failures.
+
+Use test-failure-triage before any retry or repair.
+
+Do not repeat unrelated historical test batches.
+
+Do not use Node 22 as proof of the approved Node 26.13.0 runtime.
+
+Do not execute the retained Node runtime or claim approved-runtime qualification while the pin conflict remains unresolved.
+
+A compile pass is not a runtime qualification.
+
+A focused test pass is not U2 closure.
+
+## 9. GitHub and Git Boundaries
+
+The live GitHub Development branch is at 1b6bf883b7704220dec1e290ad1ed99d0e70a72d.
+
+The current local branch is 11 commits ahead and has no upstream.
+
+GitHub Actions results for the remote Development commit do not prove this local source.
+
+Use the existing CI commands locally where possible.
+
+Do not:
+
+- Create a branch.
+- Switch branches.
+- Fetch or rewrite refs.
+- Stage files.
+- Commit.
+- Push.
+- Merge.
+- Dispatch GitHub workflows.
+- Modify Git internals.
+- Bypass Replit Git safeguards.
+
+Do not publish anything.
+
+Hosted GitHub Actions applicability to this new local source must remain NOT VERIFIED until an approved publication occurs.
+
+## 10. Evidence Package
+
+Return:
+
+A. Exact baseline identity before and after implementation.
+
+B. Exact changed file list.
+
+C. Before-and-after SHA-256 for every changed file.
+
+D. Exact diff.
+
+E. Source lifecycle explanation showing the failure path before and after correction.
+
+F. Ownership and finalization state transitions.
+
+G. Focused test results, including counts and failure preservation.
+
+H. Relevant TypeScript and native compile results.
+
+I. Confirmation that unrelated and protected source files remained unchanged.
+
+J. Remaining limitations and any behavior that is still NOT VERIFIED.
+
+Use PASS, FAIL, BLOCKED, NOT RUN and NOT VERIFIED accurately.
+
+Never claim a runtime leak was fixed unless a leak was actually observed and the evidence supports that claim.
+
+Never claim R4 or U2 closure from this task.
+
+## 11. Stop Conditions
+
+Stop without further modification if:
+
+- The baseline differs.
+- The reported failure path no longer exists.
+- Correctness requires a new public API or persisted format.
+- Correctness requires changing Owner/Guardian authority.
+- Correctness requires changing resource admission or release policy.
+- Existing tests cannot safely exercise the lifecycle.
+- A required behavior depends on the unresolved runtime pin authority.
+- The correction requires a broader source change than this bounded task.
+
+Preserve all existing work and report the exact blocker.
+
+The objective is a minimal, source-bound, independently testable R4 cleanup correction—not a broad refactor or an early U2 closure claim.

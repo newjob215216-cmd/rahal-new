@@ -1,0 +1,481 @@
+# RAHAL P2.12 — A40.14
+## Production Integration Sprint and Sequential U2 → U3 Closure
+
+**Owner directive. Active. Supersedes A40.13 planning instructions for the next implementation sprint.**  
+**This is a build directive, not a request for another plan.**
+
+### Verified entry state
+
+The A40.13 source delivery was independently inspected.
+
+- Branch reported by Replit: `chore/dev-workspace-auth-hardening`
+- HEAD reported by Replit: `7c59aac9f2cfea7d4b951fe0d8e9b1685333d0ec`
+- A40.13 source ZIP SHA-256: `d545efa0f4f3aec9f66f75ea1622ee399eae8f99458a76f0d85ff2e47d841d3b`
+- ZIP integrity: valid
+- A40.13 changed/new files: 15
+- U1: CLOSED
+- U2: OPEN
+- U3: NOT ACTIVATED
+- U4: NOT ACTIVATED
+- Official progress: 25%
+
+At actual task entry, read the live Git branch, HEAD, index and worktree. The values above are the previous reported checkpoint, not permission to overwrite a newer live descendant. Preserve the live state you find.
+
+A40.13 added a memory-only extension-registration anchor, explicit named-VFS URI construction, Owner and backup URI selection, no-mmap checks, separate Scratch pool adoption and source-policy terms. Those changes are retained. Do not replace them with archived source.
+
+### Owner's execution instruction
+
+Stop spending the implementation cycle on repeated exploratory tests and report generation.
+
+Implement the missing production connections in the existing codebase. Integrate the real native processes, Guardian transport, SQLite VFS, Store opener, Scratch Inspector, physical catalog and U3 SQL enforcement. Use existing source and accepted decisions. When one prerequisite is implemented, continue to the next dependent implementation in the same execution.
+
+The execution order is mandatory:
+
+1. Finish U2 source implementation.
+2. Perform the single final U2 acceptance after the implementation has stabilized.
+3. Only if U2 is genuinely CLOSED, activate and implement U3 in the same work sequence.
+4. Perform the single final U3 acceptance after the implementation has stabilized.
+5. Stop before U4. U4 remains inactive until U3 closes.
+
+Do not ask the Owner to approve another plan. Do not stop after producing a design. Make the code changes.
+
+---
+
+# PART A — Immutable execution boundaries
+
+1. Stay in the existing repository, workspace, task and branch.
+2. Preserve the live branch and HEAD found at task entry. Do not reset, restore, checkout an older snapshot, rebase, merge, commit or push.
+3. Preserve all existing A40.8–A40.13 work unless a specific line must be changed to complete the approved implementation. Never restore historical source over current source.
+4. No Main integration, deployment, migration, service/API restart, production database access, live R2 access, Health change or Task #8 change.
+5. No Replit configuration, environment, secret, package manifest or lockfile changes.
+6. No privilege escalation, sudo, kernel patching, invented credentials, invented service endpoints, fabricated receipts or local booleans used as external authority.
+7. Do not retry any previously denied UFFD route under unchanged conditions.
+8. Keep Linux-only Guardian/VFS code out of Android and iOS application targets. Mobile continues to use the stable portable RAHAL API/domain layer.
+9. Preserve all unresolved Owner decisions, including D9A, Sequence Policy A/B and unresolved Close semantics. Do not invent a resolution.
+10. Do not weaken LOCKSTEP v1.0, the Owner Decision Register, or accepted P2.12 boundaries to obtain a green status.
+11. Do not change motorcycle identity, History, Catalog, entitlement, or AI authority boundaries.
+12. No synthetic callbacks, test fixtures, mocked Guardian, fake provider, mock receipt, test-only issuer, or test bypass may be used as production authority.
+
+If a current live source differs from the A40.13 snapshot, inspect the difference and continue from the live descendant. Never copy the archive over the workspace.
+
+---
+
+# PART B — Implement the real Guardian transport
+
+## B1. Use the existing Guardian process channel. Do not invent a second transport.
+
+The A40.13 source already contains a concrete process foundation:
+
+- `inspectionGuardianA27.node.c` creates an `AF_UNIX` `SOCK_SEQPACKET` socket pair.
+- The Owner child inherits the channel as descriptor 20.
+- The child currently receives `RAHAL_A27_SOCKET=20` and `RAHAL_A27_ROOT`.
+- The Guardian parent owns the peer endpoint and runs the A27 control loop.
+- The Owner process is checked against its parent process identity and start time.
+- The A27 broker already has native message framing and `SCM_RIGHTS` descriptor transfer.
+
+Use that existing parent-child channel as the starting point for the A413 authenticated VFS transport. Do not add a localhost TCP listener, environment-selected socket, HTTP endpoint, second Guardian daemon, JavaScript IPC substitute or test-only channel.
+
+Descriptor 20 is a preopened transport handle, not authority by itself. Native installation must validate the live descriptor and peer.
+
+## B2. Implement `rahal_guardian_transport_bind413` in the same extension image
+
+Current exact defect:
+
+`guardianRegistrationA413.node.h` declares:
+
+```c
+extern int rahal_guardian_transport_bind413(
+  const sqlite3_api_routines *, R413GuardianBinding *)
+  __attribute__((weak,visibility("hidden")));
+```
+
+No definition exists in A40.13. This is why the real approved engine returns `SQLITE_AUTH`.
+
+Implement the supplier in production native source and link it into the same loaded image as `r405_vfs_register405`. Do not remove the existing same-image checks.
+
+The implementation must:
+
+- Obtain the already-inherited channel descriptor 20. Do not select a different descriptor based on an Owner-supplied environment variable.
+- Verify descriptor validity, `SO_TYPE == SOCK_SEQPACKET`, `SO_PEERCRED`, peer PID, UID/GID, process start time, expected parent relationship and the Owner process start time.
+- Verify that the channel is the broker-created connection for this Owner, not merely any socket with matching type.
+- Complete a versioned native handshake with the live Guardian parent.
+- Receive and verify the pinned namespace/root descriptor and all identity data through the authenticated Guardian protocol. Never trust `RAHAL_A27_ROOT` or a JavaScript path as the authority for the root.
+- Verify device, inode, mount ID, namespace generation, actor epoch and descriptor identity.
+- Bind every `R405VfsHost` callback to real native functions in the same shared-object image.
+- Preserve the exact SQLite API table pointer supplied by the approved extension loader.
+- Retain request, object, ticket, SHM lease and cleanup obligations through their actual terminal states.
+- On malformed message, peer replacement, timeout, connection loss, replay, stale epoch or ambiguous operation result, deny new work and quarantine all uncertain obligations. Never convert ambiguity into successful settlement.
+
+Use Linux peer credentials as one part of authentication, not as a substitute for Guardian's authenticated reservation, ticket, namespace and cleanup authority.
+
+## B3. Extend the existing A27 protocol safely
+
+Do not break the existing A27 source/inspection protocol.
+
+Add a versioned A413 request/reply protocol for the VFS service. It must have explicit:
+
+- protocol magic and version
+- exact frame size and maximum payload
+- operation type
+- monotonic request sequence/correlation ID
+- Owner PID and process-start epoch
+- Guardian PID and process-start epoch
+- namespace ID and generation
+- file/object ID
+- category and source-site token
+- reservation ID
+- operation ticket ID
+- offset and bounded byte count
+- result/error class
+- descriptor count and descriptor purpose
+
+The receiver must distinguish the existing exact-size A27 messages from A413 frames. Reject truncated, oversized, padded, unknown-version, duplicate, out-of-order, malformed or unexpected-FD messages. Close every received descriptor on all rejection paths. Preserve the existing descriptor-accounting rules.
+
+Use the existing `SOCK_SEQPACKET` channel so packet boundaries remain explicit. Use bounded deadlines and serialize request ownership for the synchronous SQLite callback path. A timeout or broken connection is an ambiguous operation, not a clean failure. Quarantine and retain the charge.
+
+### VFS data path
+
+Do not return raw MAIN/WAL/Scratch file descriptors to the Owner and then let the Owner perform unmediated file I/O.
+
+Guardian retains the real file descriptors and performs the protected file operations.
+
+Implement bounded RPC for:
+
+- open and close
+- read and write
+- truncate and file size
+- sync and directory sync
+- delete and access checks
+- lock, unlock and reserved-lock checks
+- file-control operations
+- WAL/SHM lifecycle
+- reservation, ticket acquisition and settlement
+- cleanup and recovery obligations
+
+Use bounded payload transfer. Where descriptor passing is needed for bounded read/write payloads, use purpose-tagged, size-limited anonymous payload descriptors and validate them before use. Never confuse a payload descriptor with the protected database descriptor.
+
+For `xShmMap`, use an explicitly issued Guardian-owned shared-memory object and lease. If a shared mapping is used, it must be `MAP_SHARED`, bound to a pinned object and namespace, size-limited, and tracked through map/unmap and lock/unlock. Verify the actual mapping against the exact backing object. A `MAP_SHARED` design is not evidence of general COW isolation; do not make that claim. Do not retry UFFD.
+
+For database and WAL file mappings, keep `mmap_size=0` and `xFetch` non-materializing. Preserve the selected VFS pointer check. `xFetch` must not expose a private file mapping. `xUnfetch` must follow the matching safe contract.
+
+Implement exact SQLite callback semantics:
+
+- `xRead` returns `SQLITE_IOERR_SHORT_READ` when short, and zero-fills the unread tail exactly as SQLite requires.
+- `xWrite` validates offset/length overflow and the issued ticket before the write.
+- `xTruncate` cannot exceed the reserved maximum.
+- `xSync` performs the required data/metadata durability operation.
+- `xDelete` applies the requested parent-directory sync semantics.
+- `xLock`/`xUnlock` follow SQLite lock-state transitions and use the accepted independent descriptor/OFD-lock model.
+- `xCheckReservedLock` reports the real Guardian lock state.
+- `xFileControl` returns correct output parameters and only supports an explicit safe allowlist.
+- SHM map, lock, barrier, unmap and close have separately tracked leases and outcomes.
+- Every callback validates object identity, owner epoch, namespace generation and operation authority.
+
+Do not create an unsupported VFS callback stub that returns success without performing the operation.
+
+## B4. Connect the actual production Owner opener
+
+A40.13 has two separate hard stops. Fix both through real admission, not by deleting the throws.
+
+1. `privateConnectionA29.node.ts` — `openStoreConnection29()` calls `throwBeforeOpening29()` unconditionally.
+2. `sqlite.node.ts` — `requireV2OpeningPrerequisites()` unconditionally throws, and `SqliteStore` calls it after registration.
+
+Implement a real trusted inspection/admission result. Replace the unconditional throws with checks against a native-issued, single-use admission object that is bound to:
+
+- exact Owner process and executable identity
+- exact database source identity
+- coherent source quiescence snapshot
+- completed Scratch inspection result
+- source and Scratch namespace identities
+- exact SQLite runtime/Source ID
+- successful Guardian VFS installation and selected-VFS proof
+- approved connection profile
+- resource reservation and cleanup obligations
+- actor epoch and generation
+
+A TypeScript boolean, object literal, JSON file, constructor option, environment variable or caller-provided path is not an admission credential.
+
+The actual file-backed Owner database may open only after the native Guardian handshake, VFS registration and trusted Scratch handoff all complete.
+
+The Owner database must use the exact URI builder already added in `guardianSqliteUriA413.node.ts` and the registered named VFS. Keep `allowExtension:false` for the application connection. The memory-only registration anchor is a one-use registration mechanism, not an application database.
+
+Verify `SQLITE_FCNTL_VFS_POINTER` on the actual opened connection and confirm the selected VFS is `rahal-guardian-a405`. Verify mmap is disabled. Do not claim this based on URI text alone.
+
+---
+
+# PART C — Finish the actual Trusted Scratch Inspector and catalog
+
+## C1. Replace the qualification-only backup caller with the real Inspector
+
+The A40.13 `storeOwnership.node.ts` path is explicitly still a retained qualification ownership path. It is not the actual application Inspector.
+
+Build the production Inspector around the existing Guardian and accepted LOCKSTEP-U2-R4 contract.
+
+Required sequence:
+
+1. Guardian obtains trusted source quiescence and the required lock/lease before reading or copying the source.
+2. Pin the source MAIN, WAL and SHM identities. Distinguish absent SHM/WAL proven absent under the lease from unknown.
+3. Record source device, inode, mount ID, mode, size, link count, timestamps and approved digest/identity.
+4. Create the Scratch destination through Guardian's own Scratch namespace and native reservation.
+5. Open the Scratch destination through `file:` URI selecting `rahal-guardian-a405`. The backup destination must independently select the named Guardian VFS.
+6. Run SQLite-native backup using the exact Node v26.13.0 implementation. Confirm from the retained Node source whether the backup API opens its destination path through the same SQLite engine and whether URI interpretation is enabled. The documented API accepts a path string, Buffer or URL; do not assume the destination VFS without observing and checking it.
+7. If Node's public `sqlite.backup(sourceDb, destinationPath)` cannot prove the destination uses Guardian VFS, implement the native backup path through the exact approved SQLite API table. Do not fall back to raw file creation, a second engine or a default-VFS destination.
+8. Bound page count, file bytes, maximum rows, output bytes, SQL limits and materialized results before `.all()` or other unbounded allocation.
+9. Inspect only the coherent Scratch copy.
+10. Close statements and connections in deterministic order.
+11. Settle Scratch object, tickets and cleanup obligations through Guardian.
+12. Independently verify the original source remained unchanged.
+13. Return a complete bounded `V2PhysicalObservation` and a native-issued inspection/admission receipt bound to the source and Scratch identities.
+
+If any step is ambiguous, retain the object and lease in quarantine. Never delete an uncertain Scratch object merely to report cleanup success.
+
+## C2. Complete `V2PhysicalObservation`
+
+Before U2 closes, the Inspector must report every accepted physical schema element.
+
+Expected schema requirements from LOCKSTEP:
+
+- 9 tables
+- exact table and column names/order/types/nullability/defaults
+- generated columns
+- CHECK constraints
+- 46 explicit indexes
+- 8 primary-key autoindexes
+- 39 foreign keys with actual enforcement, timing and deferrability
+- complete physical trigger/guard catalog
+- relevant SQLite settings and connection profile
+- page count and byte size
+- source/Scratch identity and original-unchanged result
+
+The observation must be bounded and complete. Do not omit a category, return a placeholder or set a list to empty to pass comparison.
+
+## C3. Complete the physical Guard Catalog
+
+Replace `V2_EXPECTED_PHYSICAL_CATALOG.guards = null` only by deriving the actual accepted guard set from the approved SQL source and accepted Owner decisions.
+
+For every guard store:
+
+- exact name
+- target table
+- timing
+- INSERT/UPDATE/DELETE events
+- WHEN expression
+- complete SQL body
+- approved definition hash
+- invariant protected
+- disposition: retain, replace or drop
+- verifiable reason for that disposition
+
+The comparator must reject missing, extra, renamed, modified, same-name/different-body, wrong-table, wrong-timing and wrong-event definitions.
+
+Do not invent trigger bodies or invariants. If the accepted SQL source does not define a required guard, identify the exact source decision gap rather than inventing it.
+
+Complete LOCKSTEP-U2-R5 qualification against the actual Scratch observation.
+
+---
+
+# PART D — Finish all ten production storage categories and resource admission
+
+## D1. Ten-category caller integration
+
+The A40.13 matrix is incomplete. Complete actual production callers, not enums or test-only routing.
+
+| Category | Required production integration |
+|---|---|
+| MAIN | Actual Owner database open/read/write/lock/sync/close through named Guardian VFS |
+| WAL | Same-engine VFS WAL open/read/write/lock/truncate/sync/close under separate object/ticket accounting |
+| SHM | Guardian-issued SHM object, MAP_SHARED mapping identity, lock/barrier/unmap/close leases |
+| SQLiteTemp | Rollback journal, super-journal, TEMP DB, subjournals and delete-on-close through approved category-aware Guardian sites |
+| WorkerFiles | Actual worker source callers, separate ownership and object lifecycle, not only dynamic adoption |
+| Scratch | Actual Inspector backup destination and inspection readers through separate Scratch pool |
+| Registry | Existing registry writer/reader connected to actual native metadata authority and journal |
+| CleanupJournal | Actual journal allocation, write, fsync, recovery and release path |
+| RecoveryMetadata | Real prelease, marker, lease, recovery and release flow |
+| Other | Explicit allowlisted production callers with native source tokens; unclassified paths refuse |
+
+For every category identify caller → Guardian issuer → native object → VFS/file adapter → settlement/cleanup. Reject basename-only categorization. A path, enum or matrix row is not integration.
+
+Do not merge the bootstrap journal pool and Scratch pool. Keep their identities, descriptors and lifecycles separate.
+
+## D2. Complete the real A27 prelease and broker startup
+
+A40.13 has two local Guardian blockers:
+
+- `production_manifest40()` is evaluated before the broker opens source/lock files and currently returns incomplete source inventory (`inventoryComplete=0`, `fixedEvidence=0`).
+- The `A403_PRELEASE_SOURCE_CONTROL` branch in `inspectionGuardianA27.node.c` validates the message shape and then unconditionally replies `A39_ENGINE_REFUSED` with `A403_PRELEASE_SOURCE_CONTROL_UNRESERVED`.
+
+Implement the actual accepted prelease path and complete source-envelope admission.
+
+Do not set inventory flags to true by hand.
+
+Build a source-derived finite inventory with a record for each memory, descriptor, process, mapping, SQLite, N-API/V8, DSO, socket, journal, file, backup, Scratch, registry and cleanup owner:
+
+- source path and source hash
+- maximum count and maximum bytes
+- allocation site
+- owner and lifetime
+- release/settlement method
+- overflow behavior
+- whether the limit is enforced in the source, SQLite, process limits, cgroup or filesystem
+
+Use hard runtime limits where appropriate. For the Owner/Guardian process groups, inspect and use supported cgroup-v2 controls and read back the values actually applied. Use Node/V8 heap limit, native arena limits, SQLite limits/cache bounds, file descriptor/process limits and bounded request payloads as separate terms. A single aggregate OS memory cap is useful enforcement, but it does not replace the accepted per-owner inventory or double-counting analysis.
+
+Unknown is not zero. If a resource cannot be bounded, the affected capability must be refused with a precise reason. Do not report whole-engine accounting complete until all required resource owners are covered and actually enforced.
+
+## D3. Separate local capacity from external provider capacity
+
+The A40.13 report groups local filesystem metadata, local object reservation and external provider reservation as unresolved. Split these layers.
+
+1. Implement all independent local native work now: pinned directory roots, `openat2`/`openat` safe traversal, bounded object counts, bounded byte sizes, local journal space, Scratch allocation, filesystem preallocation/quota where supported, file/directory sync, object identity and cleanup.
+2. Read the existing provider contract and exact accepted P2.12 scope. Do not invent a provider endpoint, key, signature, tenant receipt or release confirmation.
+3. Do not make Cloudflare R2 or any remote provider a dependency of local SQLite MAIN/WAL/Scratch unless the approved architecture explicitly routes that resource there. Keep R2 object storage separate from the local SQLite filesystem and from managed PostgreSQL.
+4. If a real external provider reservation is required by an accepted P2.12 decision, mark only that provider capability `EXTERNAL_AUTHORITY_REQUIRED`; complete local code and local resource policy independently.
+5. Never set `R40_PROVIDER_RESERVED` or claim capacity reservation using a local counter, an unsigned JSON response or a test fixture.
+
+The goal is to prevent an external dependency from blocking unrelated local production integration, without falsifying a required provider guarantee.
+
+---
+
+# PART E — U2 source completion and one final closure pass
+
+U2 may close only when all applicable LOCKSTEP-U2 and accepted RESOURCE-U2 requirements are implemented.
+
+Required final state:
+
+- authenticated Owner ↔ actual Guardian parent transport
+- real `rahal_guardian_transport_bind413` implementation in the correct extension image
+- native VFS registered before any file-backed Owner DB open
+- successful actual Owner database open through named Guardian VFS
+- actual VFS pointer and no-mmap verification
+- real Guardian file operations, tickets, settlements and quarantine
+- all ten categories connected to real production callers
+- production Guardian-routed backup destination
+- trusted Scratch Inspector and native admission handoff
+- complete physical schema and guard catalog
+- complete bounded source/resource inventory and enforced admission limits
+- original DB/V1/incompatible files unchanged where required
+- no unsupported VFS callback stub, synthetic authority or unresolved local integration
+- all mandatory U2 acceptance cases completed once against the stabilized source
+
+Do not close U2 while a mandatory requirement remains unresolved. Do not leave a hard-coded before-open refusal in place after implementing a valid trusted admission path. Conversely, do not remove a refusal before its real prerequisite exists.
+
+After one final acceptance passes, update the authoritative unit status to U2 CLOSED and record exact source/runtime/schema identity.
+
+---
+
+# PART F — U3 implementation immediately after U2 closure
+
+This directive authorizes U3 work in the same execution sequence, but strictly after U2 is genuinely CLOSED.
+
+Do not wait for a new planning prompt after U2 closes.
+
+Implement the existing LOCKSTEP-U3 scope from the approved project source:
+
+- SQL enforcement G1–G10
+- prevention of direct SQL mutation/bypass paths
+- authoritative production loaders
+- Invocation, Journal, Permit and Record relationships
+- Prepare → Ride → Publish
+- D8
+- replay and duplicate publication prevention
+- complete accounting and approved capacity transitions
+- only approved Close flows
+- transaction boundaries and actual COMMIT-time FK behavior
+
+Use the approved application/domain path and actual SQLite schema/guards. No fixture-only execution path may stand in for the production Store.
+
+For each supported operation, implement its application path and enforce:
+
+1. valid positive operation path
+2. direct SQL bypass denied
+3. malformed/stale/unauthorized inputs denied
+4. meaningful rollback at every material write boundary
+5. two independent connections where required
+6. independent observer confirms committed state
+7. replay and duplicate publish are idempotent with no duplicate effect
+8. deferred foreign keys are checked at actual COMMIT
+9. accounting and permit transitions reconcile exactly
+10. cleanup/close state is not reported successful while obligations remain uncertain
+
+Do not invent D9A, Sequence Policy A/B or unresolved Close semantics. Keep those explicitly outside implemented behavior until the Owner's accepted decisions resolve them. Implement every already-supported operation completely instead of broadening the surface with invented semantics.
+
+After U3 source implementation stabilizes, run one mandatory U3 acceptance pass. If it passes, mark U3 CLOSED.
+
+U4 must remain NOT ACTIVATED. Do not begin U4 source qualification or tests in this directive.
+
+---
+
+# PART G — Work policy: implementation first, no repetitive test loops
+
+1. Read the A40.13 source archive and current live source; reuse the code already added.
+2. Produce a concise source-level implementation map for internal use, then immediately modify production files. Do not ask the Owner to approve a new plan.
+3. Do not spend the session re-running unchanged A40.8–A40.13 test batches.
+4. During implementation, compile only components affected by a change and run only a targeted check needed to validate that change.
+5. Do not run large repeated diagnostic matrices after each edit.
+6. Once U2 source is stable, run one complete mandatory U2 acceptance pass. Repair any real failure in source, then rerun only the failed acceptance case plus the minimum dependency cases required. When all U2 cases pass, close U2.
+7. Move immediately to U3 only after U2 closure. Follow the same pattern: implement first, one final U3 acceptance pass, repair source defects, and close.
+8. Preserve raw command output and exact runtime identity for the final package. These records substantiate the result; they are not a substitute for implementation.
+9. If an external dependency genuinely prevents a required acceptance item, finish every independent local source task, then report that exact interface, the capability it blocks, and why no local substitute is legitimate. Do not hold unrelated completed code hostage to it.
+
+---
+
+# PART H — Required source delivery
+
+Attach an actual ZIP named:
+
+`RAHAL_P2.12_A40.14_SOURCE_AND_CHANGE_PACKAGE.zip`
+
+It must contain:
+
+- complete relevant current P2.12 source tree
+- all production source changes
+- complete diff from the preserved live entry source
+- entry and exit branch/HEAD/worktree identities
+- SHA-256 manifest for changed and protected files
+- production caller/category map
+- Guardian protocol and native transport implementation
+- VFS callback implementation and actual Owner/Inspector call paths
+- Guard Catalog and physical observation output
+- resource inventory and enforced limits
+- U2 final acceptance result with raw logs
+- U3 implementation and final acceptance result if U2 closes
+- exact Node, SQLite, compiler, linker and runtime binary identity
+- all external dependencies and affected capabilities
+- preservation and exclusion report
+- README with `SOURCE COMPLETE`, `BUILD VERIFIED`, `TEST VERIFIED` and `UNIT CLOSED` separately
+
+Do not send only workspace paths, a summary, or an archive of instructions. The ZIP must contain the actual source code and changed files.
+
+No secrets, `.env`, API keys, credentials, live database contents, Health data, R2 contents, caches or `node_modules`.
+
+---
+
+# PART I — Required final report
+
+Report these results with exact statuses:
+
+| Item | Required result |
+|---|---|
+| Starting branch / HEAD | actual values at task entry |
+| Ending branch / HEAD | actual values, unchanged unless prior live state already differed |
+| Guardian transport | IMPLEMENTED / INCOMPLETE |
+| Actual VFS registration | VERIFIED / NOT VERIFIED |
+| Owner database open | VERIFIED / NOT VERIFIED |
+| Backup destination | GUARDIAN VFS VERIFIED / NOT VERIFIED |
+| Ten storage categories | per-category status |
+| Trusted Scratch Inspector | COMPLETE / INCOMPLETE |
+| Guard Catalog and schema | COMPLETE / INCOMPLETE |
+| Whole-engine inventory/admission | COMPLETE / INCOMPLETE |
+| U2 | CLOSED / OPEN, with exact unmet mandatory items |
+| U3 | NOT ACTIVATED / OPEN / CLOSED |
+| U4 | NOT ACTIVATED |
+| SOURCE COMPLETE | YES / NO |
+| BUILD VERIFIED | exact scope |
+| TEST VERIFIED | exact scope |
+| Unit closure | exact result |
+| External authority | exact interface and capability blocked |
+| Delivery | ZIP size and SHA-256 |
+
+Do not write “almost closed,” “effectively closed,” or invent an interim official percentage.
+
+**Start now with the live source. Build the transport and production integration. Do not return a plan instead of code.**

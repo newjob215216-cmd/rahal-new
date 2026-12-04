@@ -1,0 +1,276 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+index 95124d5..c3fe9ec 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+@@ -3,6 +3,7 @@
+  * Every release is conditional on independent native source/drain evidence. */
+ #define _GNU_SOURCE
+ #include "inspectionBrokerA27.node.h"
++#include "productionInspectionProtocol.node.h"
+ #include <linux/kcmp.h>
+ #include "restrictedProfileA402.node.h"
+ #include "sealedImageA415.node.h"
+@@ -1008,6 +1009,19 @@ int main(int argc,char **argv){
+       need(0,"legacy-unregistered-scratch-disabled");
+     }else if(m.type==A27_PHASE){
+       need(!n,"phase-fds");
++      need(memchr(m.phase,0,sizeof(m.phase))!=NULL,"phase-terminated");
++      if(!strcmp(m.phase,R4_PREFLIGHT_PHASE)){
++        /* Existing authenticated primary channel and existing canonical
++         * reservations only. No fixture flag, new receipt or provider grant.
++         * This checks current controls; A22/mapping/close-effects acceptance
++         * is STILL independently required before any Owner source opening. */
++        need(m.owner==state.owner&&m.rootDev==state.rootDev&&m.rootIno==state.rootIno&&
++          m.offset34==state.ownerStart,"r4-correlated-source-control");
++        need(engine_root_held39()&&sealed_baseline&&pinned_metadata_intact()&&intact()&&
++          owner_children_empty()&&work_empty(0)&&auxiliary_empty(0),
++          "r4-source-or-quiescence-control-unproved");
++        reply=m;reply.type=A27_ACK;reply.error34=0;
++      }
+       if(!strcmp(m.phase,"after-copy"))need(copied_lifecycle30(),cleanup_reason30);
+       phase_event(m.phase);
+     }
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c b/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c
+index e4a223b..525d95d 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c
+@@ -8,6 +8,7 @@
+ #include "inspectionBrokerA27.node.h"
+ #include "namespaceOperationA403.node.h"
+ #include "preleaseWave4.node.h"
++#include "productionInspectionProtocol.node.h"
+ static napi_status a27_properties(napi_env,napi_value,size_t,const napi_property_descriptor*);
+ static napi_status a27_exclusive(napi_env,napi_value,bool*);
+ #define napi_define_properties a27_properties
+@@ -17,6 +18,12 @@ static napi_status a27_exclusive(napi_env,napi_value,bool*);
+ #undef napi_define_properties
+ #undef napi_get_value_bool
+ static lease *active=NULL;
++/* Same retained lease, not a second issuer/lock/ledger. Only the production
++ * entry can mark it; fixture acquire/flags cannot manufacture this binding.
++ * Pin even a failed post-acquire handoff: GC is not terminal release proof. */
++static lease *production_active_r4=NULL;
++static napi_ref production_reference_r4=NULL;
++static int production_issuing_r4=0;
+ static int channel=-1,lost=0,transferred[3]={0},scratch_sent=0,main_sent=0,wal_sent=0;
+ static _Thread_local int inside=0;
+ static char source_root[4096];
+@@ -56,6 +63,11 @@ static int exchange(A27Message *message,const int *fds,unsigned count){
+      for(unsigned k=0;k<n;k++)if(received[k]>=0)(void)close(received[k]);
+      lost=1;return -1;
+    }
++   if(!sent&&!got&&message->type==A27_PHASE&&
++     !strcmp(message->phase,R4_PREFLIGHT_PHASE)&&!r4_preflight_ack(message,&reply,n)){
++     for(unsigned k=0;k<n;k++)if(received[k]>=0)(void)close(received[k]);
++     lost=1;return -1; /* Old generic ACK is not trusted quiescence control. */
++   }
+    if(!sent&&!got&&reply.type==A27_ACK&&message->type==A403_NAMESPACE_CREATE&&n==1&&
+      created_root403<0&&reply.owner==getpid()&&reply.offset34==message->rootIno&&
+      reply.bytes34==message->rootIno&&memchr(reply.path,0,sizeof(reply.path))){
+@@ -137,22 +149,30 @@ static int marker_present(const char *path){
+   if(!result)result=!fstatat(root,R424_REFUSAL,&s,AT_SYMLINK_NOFOLLOW)||errno!=ENOENT;
+   close(root);return result;
+ }
++static int private_supervisor27(int *descriptor){
++  const char *text=getenv("RAHAL_A27_SOCKET");char *end=NULL;
++  long number=text?strtol(text,&end,10):-1;
++  struct ucred peer={0};socklen_t peer_size=sizeof(peer);
++  int kind=0;socklen_t kind_size=sizeof(kind);
++  if(!text||!end||*end||number<0||number>INT32_MAX||
++    getsockopt((int)number,SOL_SOCKET,SO_TYPE,&kind,&kind_size)||kind!=SOCK_SEQPACKET||
++    getsockopt((int)number,SOL_SOCKET,SO_PEERCRED,&peer,&peer_size)||
++    peer.pid!=getppid()||peer.uid!=geteuid()||peer.gid!=getegid())return 0;
++  *descriptor=(int)number;return 1;
++}
+ static napi_value guarded_acquire(napi_env e,napi_callback_info i){
++  if(production_reference_r4&&!production_issuing_r4)
++    return fail(e,"R4_PRODUCTION_LEASE_RETAINED");
+   napi_value args[7];size_t n=7,length;char path[4096];
+   if(napi_get_cb_info(e,i,&n,args,NULL,NULL)!=napi_ok||n!=7||
+     napi_get_value_string_utf8(e,args[0],path,sizeof(path),&length)!=napi_ok||length>=sizeof(path)-1)return fail(e,"LEASE_ARGUMENT");
+   /* The retained acquire() opens an EXISTING lock read-only, never O_CREAT.
+    * Only the authenticated Guardian may subsequently create Source controls.
+    * A caller-controlled inspection switch cannot enable an Owner writer. */
+-  const char *bootstrap_socket=getenv("RAHAL_A27_SOCKET");char *end=NULL;
+-  long socket_number=bootstrap_socket?strtol(bootstrap_socket,&end,10):-1;
+-  struct ucred peer={0};socklen_t peer_size=sizeof(peer);int socket_kind=0;socklen_t kind_size=sizeof(socket_kind);
+-  if(!bootstrap_socket||!end||*end||socket_number<0||socket_number>INT32_MAX||
+-    getsockopt((int)socket_number,SOL_SOCKET,SO_TYPE,&socket_kind,&kind_size)||socket_kind!=SOCK_SEQPACKET||
+-    getsockopt((int)socket_number,SOL_SOCKET,SO_PEERCRED,&peer,&peer_size)||
+-    peer.pid!=getppid()||peer.uid!=geteuid()||peer.gid!=getegid())
++  int socket_number=-1;
++  if(!private_supervisor27(&socket_number))
+     return fail(e,"A403_PRELEASE_PRIVATE_SUPERVISOR_UNBOUND");
+-  channel=(int)socket_number;
++  channel=socket_number;
+   uint64_t ids[4];bool lossless;
+   for(unsigned k=0;k<4;k++)
+     if(napi_get_value_bigint_uint64(e,args[k+1],&ids[k],&lossless)!=napi_ok||!lossless)
+@@ -163,6 +183,16 @@ static napi_value guarded_acquire(napi_env e,napi_callback_info i){
+   if(exchange(&preparation,NULL,0))return fail(e,"A403_PRELEASE_SOURCE_CONTROL_UNRESERVED");
+   if(marker_present(path))return fail(e,"A27_QUARANTINED");
+   napi_value value=acquire(e,i);if(!value)return NULL;
++  if(production_issuing_r4){
++    napi_value pin;
++    /* Object reference supports the pinned Node N-API contract; do not
++     * assume napi_create_reference accepts a bare napi_external value. */
++    if(napi_create_object(e,&pin)!=napi_ok||
++      napi_set_named_property(e,pin,"retainedLease",value)!=napi_ok||
++      napi_create_reference(e,pin,1,&production_reference_r4)!=napi_ok){
++      lost=1;return fail(e,"R4_LEASE_REFERENCE_UNCERTAIN");
++    }
++  }
+   lease *l=NULL;if(napi_get_value_external(e,value,(void**)&l)!=napi_ok||!l)return fail(e,"A27_HANDLE");
+   if(marker_present(path))return fail(e,"A27_QUARANTINED"); /* retained lock intentionally stays held */
+   if(active)return fail(e,"A27_SESSION_ALREADY_ACTIVE");
+@@ -185,19 +215,91 @@ static napi_value guarded_verify(napi_env e,napi_callback_info i){
+   return value;
+ }
+ static napi_value guarded_duplicate(napi_env e,napi_callback_info i){
++  if(production_active_r4&&handle(e,i)==production_active_r4)
++    return fail(e,"R4_FIXTURE_WORKER_HANDOFF_DENIED");
+   if(active&&handle(e,i)==active&&phase("after-copy"))return fail(e,"A27_GUARDIAN_AUTHORITY_LOST");
+   return duplicate(e,i);
+ }
+ static napi_value guarded_release(napi_env e,napi_callback_info i){
++  if(production_active_r4&&handle(e,i)==production_active_r4)
++    return fail(e,"R4_PRODUCTION_TERMINAL_PROOF_REQUIRED");
+   if(active&&handle(e,i)==active){
+     A27Message m={.type=A27_FINAL};
+     if(exchange(&m,NULL,0))return fail(e,"A27_INDEPENDENT_CLEANUP_UNPROVED");
+     active=NULL;
+   }return release(e,i);
+ }
++/* Root/timeout are selectors only. The unchanged retained acquire performs
++ * prelease correlation, existing-lock EXCLUSIVE acquisition and HELLO/ACK.
++ * No MAIN/WAL/SHM inspection or creation happens in this wrapper. */
++static napi_value production_acquire_r4(napi_env e,napi_callback_info i){
++  napi_value input[3],args[7],function,receiver,value;size_t n=3,length=0;
++  char path[4096],canonical[4096],lock_path[8192];double wait;int peer=-1;
++  if(napi_get_cb_info(e,i,&n,input,NULL,NULL)!=napi_ok||n!=2||
++    napi_get_value_string_utf8(e,input[0],path,sizeof(path),&length)!=napi_ok||
++    !length||length>=sizeof(path)-1||strlen(path)!=length||
++    napi_get_value_double(e,input[1],&wait)!=napi_ok||
++    !(wait>=0&&wait<=INT32_MAX)||(int32_t)wait!=wait)
++    return fail(e,"R4_PRODUCTION_SELECTOR_ARGUMENT");
++  if(active||lost||production_reference_r4||production_issuing_r4)
++    return fail(e,"R4_PRODUCTION_LEASE_RETAINED");
++  if(!private_supervisor27(&peer))return fail(e,"A403_PRELEASE_PRIVATE_SUPERVISOR_UNBOUND");
++  /* Only existing root/lock CONTROL identities, before retained acquisition.
++   * Path equality is not a lease, source baseline or mapping proof. */
++  struct stat root_id,lock_id;
++  if(path[0]!='/'||!realpath(path,canonical)||strcmp(path,canonical)||
++    lstat(path,&root_id)||!S_ISDIR(root_id.st_mode)||root_id.st_uid!=geteuid()||
++    (root_id.st_mode&0777)!=0700||
++    snprintf(lock_path,sizeof(lock_path),"%s/%s",path,lock_name)>=(int)sizeof(lock_path)||
++    lstat(lock_path,&lock_id)||!S_ISREG(lock_id.st_mode)||lock_id.st_uid!=geteuid()||
++    lock_id.st_nlink!=1||lock_id.st_size||(lock_id.st_mode&0777)!=0600)
++    return fail(e,"R4_PRODUCTION_CONTROL_IDENTITY");
++  args[0]=input[0];args[6]=input[1];
++  uint64_t ids[4]={(uint64_t)root_id.st_dev,(uint64_t)root_id.st_ino,
++    (uint64_t)lock_id.st_dev,(uint64_t)lock_id.st_ino};
++  for(unsigned k=0;k<4;k++)
++    if(napi_create_bigint_uint64(e,ids[k],&args[k+1])!=napi_ok)return NULL;
++  if(napi_get_boolean(e,true,&args[5])!=napi_ok||napi_get_global(e,&receiver)!=napi_ok||
++    napi_create_function(e,"retainedAcquire",NAPI_AUTO_LENGTH,guarded_acquire,NULL,&function)!=napi_ok)
++    return NULL;
++  production_issuing_r4=1;
++  napi_status status=napi_call_function(e,receiver,function,7,args,&value);
++  production_issuing_r4=0;
++  if(status!=napi_ok)return NULL; /* Preserve the original pending exception. */
++  if(!active||lost||!production_reference_r4)return fail(e,"R4_PRODUCTION_ACQUIRE_UNCERTAIN");
++  production_active_r4=active;
++  return value;
++}
++static napi_value production_verify_r4(napi_env e,napi_callback_info i){
++  lease *l=handle(e,i);int peer=-1;
++  if(lost||!l||l!=active||l!=production_active_r4||!production_reference_r4)
++    return fail(e,"R4_AUTHENTIC_PRODUCTION_LEASE_REQUIRED");
++  if(!private_supervisor27(&peer)||peer!=channel){
++    lost=1;return fail(e,"R4_PRIVATE_CHANNEL_CHANGED_LEASE_RETAINED");
++  }
++  char canonical[4096];
++  if(!realpath(l->path,canonical)||strcmp(canonical,l->path)||!valid(l)){
++    lost=1;return fail(e,"R4_SOURCE_CONTROL_CHANGED_LEASE_RETAINED");
++  }
++  return guarded_verify(e,i);
++}
++static napi_value production_root_r4(napi_env e,napi_callback_info i){
++  if(!production_verify_r4(e,i))return NULL;
++  napi_value value;
++  return napi_create_string_utf8(e,production_active_r4->path,NAPI_AUTO_LENGTH,&value)==napi_ok?value:NULL;
++}
++static napi_value production_preflight_r4(napi_env e,napi_callback_info i){
++  if(!production_verify_r4(e,i))return NULL;
++  struct stat root_id;if(fstat(production_active_r4->root,&root_id))return fail(e,"R4_SOURCE_ROOT_UNCERTAIN");
++  A27Message m={.type=A27_PHASE,.owner=getpid(),.rootDev=root_id.st_dev,
++    .rootIno=root_id.st_ino,.offset34=a27_start(getpid())};
++  snprintf(m.phase,sizeof(m.phase),"%s",R4_PREFLIGHT_PHASE);
++  if(exchange(&m,NULL,0))return fail(e,"R4_GUARDIAN_PREFLIGHT_REFUSED_LEASE_RETAINED");
++  napi_value value;napi_get_undefined(e,&value);return value;
++}
+ static napi_status a27_properties(napi_env e,napi_value exports,size_t n,const napi_property_descriptor *in){
+   if(n>8)return napi_invalid_arg;
+-  napi_property_descriptor p[10];memcpy(p,in,n*sizeof(*p));
++  napi_property_descriptor p[14];memcpy(p,in,n*sizeof(*p));
+   for(size_t k=0;k<n;k++){
+     if(!strcmp(p[k].utf8name,"acquire"))p[k].method=guarded_acquire;
+     if(!strcmp(p[k].utf8name,"verify"))p[k].method=guarded_verify;
+@@ -206,6 +308,10 @@ static napi_status a27_properties(napi_env e,napi_value exports,size_t n,const n
+   }
+   p[n++]=(napi_property_descriptor){.utf8name="scratchCreate30",.method=scratch_create30};
+   p[n++]=(napi_property_descriptor){.utf8name="scratchClean30",.method=scratch_clean30};
++  p[n++]=(napi_property_descriptor){.utf8name="productionAcquireR4",.method=production_acquire_r4};
++  p[n++]=(napi_property_descriptor){.utf8name="productionVerifyR4",.method=production_verify_r4};
++  p[n++]=(napi_property_descriptor){.utf8name="productionRootR4",.method=production_root_r4};
++  p[n++]=(napi_property_descriptor){.utf8name="productionPreflightR4",.method=production_preflight_r4};
+   return napi_define_properties(e,exports,n,p);
+ }
+ static struct {dev_t dev;ino_t ino;R403Operation operation;} copy_objects35[4];
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/pinnedImageA415.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/pinnedImageA415.node.ts
+index 7f05c00..51c5e61 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/pinnedImageA415.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/pinnedImageA415.node.ts
+@@ -119,3 +119,24 @@ export function inheritedLeaseModule415(label:string):unknown|undefined{
+   verifyPin415(inheritedLease415.image);
+   return inheritedLease415.module.exports;
+ }
++
++/** Production consumes only the already pinned inherited image. Unlike the
++ * maintained fixture loader, there is no pathname/require fallback or host
++ * argument. This image check alone is NOT an authenticated source lease. */
++export function inheritedProductionLease415():Readonly<{
++  productionAcquireR4(root:string,wait:number):unknown;
++  productionVerifyR4(handle:unknown):void;
++  productionRootR4(handle:unknown):string;
++  productionPreflightR4(handle:unknown):void;
++}>{
++  if(!inheritedLease415||inheritedLease415.state!=='ready')
++    throw new Error('R4_INHERITED_PRODUCTION_LEASE_IMAGE_REQUIRED');
++  verifyPin415(inheritedLease415.image);
++  const api=inheritedLease415.module.exports as Record<string,unknown>;
++  for(const name of ['productionAcquireR4','productionVerifyR4','productionRootR4','productionPreflightR4']){
++    const descriptor=Object.getOwnPropertyDescriptor(api,name);
++    if(!descriptor||typeof descriptor.value!=='function'||descriptor.writable||descriptor.configurable)
++      throw new Error('R4_PINNED_PRODUCTION_LEASE_API_REQUIRED');
++  }
++  return api as ReturnType<typeof inheritedProductionLease415>;
++}
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
+index fd09b65..70ace40 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
+@@ -179,3 +179,13 @@ function throwBeforeOpening29():void{
+   // exists for the retained V2 ownership and maximum-live handoff.
+   throw new Error('V2_CATALOG_AND_TRUSTED_SCRATCH_HANDOFF_UNRESOLVED');
+ }
++
++/** Actual inspection-only factory entry, separate from the still-refused
++ * writable Store factory. Lazy loading leaves fixture imports unchanged.
++ * It cannot accept a FixtureBinding, native host or fabricated lease. */
++export async function prepareProductionStoreInspection29(root:string,waitMs:number,memoryBudget:number):Promise<never>{
++  const {beginProductionInspectionSession,prepareProductionInspection}=
++    await import('./productionInspectionSession.node.ts');
++  const session=beginProductionInspectionSession(root,waitMs);
++  return prepareProductionInspection(session,memoryBudget);
++}

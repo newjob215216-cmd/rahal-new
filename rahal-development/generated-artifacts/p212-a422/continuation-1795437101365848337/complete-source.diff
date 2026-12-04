@@ -1,0 +1,1659 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h b/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h
+index b3d95815df0697ba4aec42a292aa5fd51de9039b..24a0b63258fbe52e25d52cfebe2c33e39137e14b 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h
+@@ -21,13 +21,18 @@ typedef struct {
+   R40ProviderQuantity categories[10];
+   char sourceHash[65],receiptHash[65],providerVolume[96];
+ } R403LocalReceipt;
+-/* Native adapter boundary. There is no installed local metadata allocator
+- * authority in this workspace. An absent verifier is UNKNOWN, never success.
++/* Native adapter boundary. The production Guardian installs a physical
++ * bootstrap allocator; other object pools still need independent plans.
++ * An absent verifier is UNKNOWN, never success.
+  * Its implementation must independently authenticate the actual local lease;
+  * a JS Boolean, filled struct, quantity, or plain hash is not a verifier. */
+ typedef struct {
+   int (*reserve)(int,const R40ProviderQuantity[10],uint64_t,uint64_t,uint64_t,R403LocalReceipt *);
+   int (*verify)(const R403LocalReceipt *,int,uint64_t,const char *);
++  /* Private native physical leases, not Owner-provided descriptors. Slots
++   * 0/1 are base journals, 2/3 reference journals, 4 the child Scratch. */
++  int (*consume)(const R403LocalReceipt *,unsigned,uint64_t *,uint64_t *,int *);
++  int (*settle)(const R403LocalReceipt *,uint64_t,const char *,unsigned);
+ } R403LocalAuthority;
+ typedef struct {
+   uint64_t object,reservation,generation,dev,ino,mount,rounded;
+@@ -259,7 +264,8 @@ static inline int r403_record_for(R403Bootstrap *b,R40Local *l,unsigned phase,un
+   /* A failed second write is an uncertain two-file transaction. Never ACK
+    * a v2 checkpoint without its exact reference inventory; recovery refuses
+    * a torn/mismatched pair rather than falling back to old free state. */
+-  return r418_reference_commit(b);
++  return r418_reference_commit(b)&&b->authority->settle&&
++    b->authority->settle(&b->metadata,b->sequence,im->sha,phase)==1;
+ }
+ /* Plan before effects. Native metadata authority and real provider proof are
+  * independent prerequisites. No missing service is replaced by fixture data. */
+@@ -268,6 +274,7 @@ static inline int r403_bootstrap_provision(R403Bootstrap *b,R39Ledger *issuer,in
+   const R403LocalAuthority *authority,R40Provider *provider,uint64_t sourceDev,uint64_t sourceIno){
+   if(b->phase||!r39_owner(issuer)||!r39_complete_policy(issuer)||owner<=0||!epoch||!namespaceId||
+     !generation||!sourceIno||!r40_hash(sourceHash)||!authority||!authority->reserve||!authority->verify||
++    !authority->consume||!authority->settle||
+     !provider)return 0;
+   memset(b,0,sizeof(*b));b->storage.fd=b->payload.fd=-1;
+   for(unsigned i=0;i<2;i++)b->slots[i].fd=-1;
+@@ -309,18 +316,9 @@ static inline int r403_bootstrap_provision(R403Bootstrap *b,R39Ledger *issuer,in
+     R403JournalSlot *s=&b->slots[i];s->generation=generation;s->rounded=rounded;
+     s->object=UINT64_C(0xa403000000000000)^namespaceId^(uint64_t)(i+1);
+     if(!s->object)return r403_quarantine(b);
+-    uint64_t request[2][10]={{0}};
+-    uint64_t cleanup=rounded-R403_REGISTRY_BYTES,registry=R403_REGISTRY_BYTES;
+-    if(!i){
+-      const R40ProviderQuantity *j=&b->metadata.categories[R39_CLEANUP_JOURNAL],*r=&b->metadata.categories[R39_REGISTRY];
+-      if(!r40_add(cleanup,j->bytes-required[R39_CLEANUP_JOURNAL].bytes,&cleanup)||
+-        !r40_add(cleanup,j->metadata,&cleanup)||
+-        !r40_add(registry,r->bytes-required[R39_REGISTRY].bytes,&registry)||
+-        !r40_add(registry,r->metadata,&registry))return r403_quarantine(b);
+-    }
+-    request[R39_STORAGE][R39_CLEANUP_JOURNAL]=cleanup;
+-    request[R39_STORAGE][R39_REGISTRY]=registry;
+-    if(r39_reserve(issuer,s->object,epoch,request,&s->reservation)!=R39_OK)return r403_quarantine(b);
++    uint64_t object=0;
++    if(authority->consume(&b->metadata,i,&object,&s->reservation,&s->fd)!=1||
++      object!=s->object)return r403_quarantine(b);
+     s->generation=s->reservation;
+     if(snprintf(s->name,sizeof(s->name),".a403-journal-%016llx-%u",
+       (unsigned long long)namespaceId,i)>=(int)sizeof(s->name))return r403_quarantine(b);
+@@ -328,16 +326,12 @@ static inline int r403_bootstrap_provision(R403Bootstrap *b,R39Ledger *issuer,in
+   for(unsigned i=0;i<2;i++){
+     R418ReferenceSlot *s=&b->references.slots[i];s->rounded=referenceRounded;
+     s->object=UINT64_C(0xa418000000000000)^namespaceId^(uint64_t)(i+1);
+-    uint64_t request[2][10]={{0}};request[R39_STORAGE][R39_CLEANUP_JOURNAL]=referenceRounded;
+-    if(!s->object||r39_reserve(issuer,s->object,epoch,request,&s->reservation)!=R39_OK||
++    uint64_t object=0;
++    if(!s->object||authority->consume(&b->metadata,i+2,&object,&s->reservation,&s->fd)!=1||
++      object!=s->object||
+       snprintf(s->leaf,sizeof(s->leaf),".a418-references-%016llx-%u",
+         (unsigned long long)namespaceId,i)>=(int)sizeof(s->leaf))return r403_quarantine(b);
+   }
+-  uint64_t directory[2][10]={{0}};
+-  if(!r40_add(b->metadata.categories[R39_SCRATCH].bytes,b->metadata.categories[R39_SCRATCH].metadata,
+-    &directory[R39_STORAGE][R39_SCRATCH]))return r403_quarantine(b);
+-  if(r39_reserve(issuer,UINT64_C(0xa403100000000000)^namespaceId,epoch,directory,&b->directoryReservation)!=R39_OK)
+-    return r403_quarantine(b);
+   b->phase=R403_BOOT_RESERVED;
+   /* Local/native holds precede provider validation. No journal O_CREAT or
+    * Scratch mkdir is allowed until independent provider authority is real. */
+@@ -351,27 +345,23 @@ static inline int r403_bootstrap_provision(R403Bootstrap *b,R39Ledger *issuer,in
+   b->storage.fd=held;
+   for(unsigned i=0;i<2;i++){
+     R403JournalSlot *s=&b->slots[i];
+-    s->fd=openat(held,s->name,O_RDWR|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
+     struct stat st;struct statx x={0};
+     if(s->fd<0||fstat(s->fd,&st)||!S_ISREG(st.st_mode)||st.st_nlink!=1||st.st_uid!=geteuid()||
+-      st.st_size||st.st_dev!=b->storage.dev||(st.st_mode&0777)!=0600||
++      st.st_size!=(off_t)sizeof(R403NamespaceImage)||st.st_dev!=b->storage.dev||(st.st_mode&0777)!=0600||
+       syscall(SYS_statx,s->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)||
+       !(x.stx_mask&STATX_MNT_ID)||x.stx_mnt_id!=b->storage.mount)return r403_quarantine(b);
+     s->dev=st.st_dev;s->ino=st.st_ino;s->mount=x.stx_mnt_id;
+-    if(fallocate(s->fd,FALLOC_FL_KEEP_SIZE,0,(off_t)rounded)||
+-      ftruncate(s->fd,sizeof(R403NamespaceImage))||fsync(s->fd))return r403_quarantine(b);
++    if(!r403_slot_same(b,i))return r403_quarantine(b);
+   }
+   for(unsigned i=0;i<2;i++){
+     R418ReferenceSlot *s=&b->references.slots[i];struct stat st;struct statx x={0};
+-    s->fd=openat(held,s->leaf,O_RDWR|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
+     if(s->fd<0||fstat(s->fd,&st)||!S_ISREG(st.st_mode)||st.st_nlink!=1||
+-      st.st_uid!=geteuid()||st.st_size||(st.st_mode&0777)!=0600||
++      st.st_uid!=geteuid()||st.st_size!=(off_t)sizeof(R418ReferenceImage)||(st.st_mode&0777)!=0600||
+       (uint64_t)st.st_dev!=b->storage.dev||
+       syscall(SYS_statx,s->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)||
+       !(x.stx_mask&STATX_MNT_ID)||x.stx_mnt_id!=b->storage.mount)return r403_quarantine(b);
+     s->dev=st.st_dev;s->ino=st.st_ino;s->mount=x.stx_mnt_id;
+-    if(fallocate(s->fd,FALLOC_FL_KEEP_SIZE,0,(off_t)s->rounded)||
+-      ftruncate(s->fd,sizeof(R418ReferenceImage))||fsync(s->fd))return r403_quarantine(b);
++    if(!r418_slot_same(b,i))return r403_quarantine(b);
+   }
+   b->references.ready=1;
+   if(fsync(held)||!r403_record_for(b,NULL,R403_BOOT_JOURNALS,R39_CLEANUP_JOURNAL)||
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/buildA28.node.mjs b/artifacts/rahal/lib/rawEvidence/persistence/buildA28.node.mjs
+index eb59a3c15d875c2e2483e276ce8702b75394468c..4cc37fff1f3ea83dd04fd9b64d7ad14cd847685e 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/buildA28.node.mjs
++++ b/artifacts/rahal/lib/rawEvidence/persistence/buildA28.node.mjs
+@@ -29,8 +29,8 @@ writeFileSync(join(out,'worker-metafile.json'),JSON.stringify(built.metafile,nul
+ execFileSync(process.execPath,[join(p,'inspectionBuildA27.node.mjs')],{
+   env:{...process.env,RAHAL_A27_OUT:run},stdio:'inherit'});
+ const m=JSON.parse(readFileSync(join(run,'build/manifest.json'),'utf8'));
+-if(m.artifacts.runtime.sha256!=='0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b'
+- ||m.artifacts.atomic.sha256!=='39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621')
++if(m.artifacts.runtime.sha256!=='adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0'
++ ||m.artifacts.atomic.sha256!=='ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e62139')
+  throw new Error('A28_APPROVED_RUNTIME_OR_SUPPORT_IDENTITY');
+ m.artifacts.bundle=artifact(join(out,'worker.cjs'));
+ m.artifacts.extension=artifact(join(out,'catalog-combined.so'));
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/buildA29.node.mjs b/artifacts/rahal/lib/rawEvidence/persistence/buildA29.node.mjs
+index 9440a33d71de76cb6bf763d637def1474f62e9cc..6fd8144275299b3cf3ef53090e95ad6d4e784822 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/buildA29.node.mjs
++++ b/artifacts/rahal/lib/rawEvidence/persistence/buildA29.node.mjs
+@@ -41,8 +41,8 @@ if(version==='a30'){
+   m.artifacts.guardian=item(aux);
+   m.scratchCleanup='A30_EARLY_GUARDIAN_REGISTRY';
+ }
+-if(m.artifacts.runtime.sha256!=='0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b'||
+- m.artifacts.atomic.sha256!=='39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621')throw new Error('A29_APPROVED_IDENTITIES');
++if(m.artifacts.runtime.sha256!=='adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0'||
++ m.artifacts.atomic.sha256!=='ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e62139')throw new Error('A29_APPROVED_IDENTITIES');
+ m.artifacts.bundle=item(join(out,'worker.cjs'));m.artifacts.extension=item(join(out,'combined.so'));
+ // Bind the native catalog translation units AND their private header closure.
+ // JS bundler metadata cannot account for C includes. Older source receipts
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/focusedA30.node.py b/artifacts/rahal/lib/rawEvidence/persistence/focusedA30.node.py
+index 77c45841ba16326cb0fc80b1c195160cb2d97162..2390931f8c60947012bc70ba15c523479f0f91c2 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/focusedA30.node.py
++++ b/artifacts/rahal/lib/rawEvidence/persistence/focusedA30.node.py
+@@ -30,8 +30,8 @@ def sha(file):
+         for b in iter(lambda: stream.read(1048576), b""):
+             h.update(b)
+     return h.hexdigest()
+-assert sha(node) == "0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b"
+-assert sha(pathlib.Path(m["exactSupport"]["path"])) == "39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621"
++assert sha(node) == "adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0"
++assert sha(pathlib.Path(m["exactSupport"]["path"])) == "ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e62139"
+ env = {"PATH": os.environ["PATH"], "LD_LIBRARY_PATH": str(pathlib.Path(m["exactSupport"]["path"]).parent)}
+ if args.case.startswith("physical-") or args.case.startswith("resource-") or args.case.endswith("-contention") or args.case.startswith(("owner-","guardian-","source-")) or args.case in ("missing-sidecars","missing-shm","missing-sidecars-owner-loss","cleanup-refusal"):
+     run = target / "owner"
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h
+index 61e3bdc07455ae8b3b519f781396fcba6a3d9046..ca63a5289759d6da06f8fbd55285a1293e6b7652 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h
+@@ -631,6 +631,19 @@ static const sqlite3_io_methods r409_vfs_methods2={
+   .xShmMap=r405_vfs_shm_map405,.xShmLock=r405_vfs_shm_lock405,
+   .xShmBarrier=r405_vfs_barrier405,.xShmUnmap=r405_vfs_shm_unmap405};
+ #include "guardianIoA415.node.h"
++/* xOpen receives SQLite-owned filenames. Bind each persistent kind to the
++ * same engine's database/journal/WAL filename tuple, not a suffix guess.
++ * Generated nameless temporary objects retain their separate Guardian path.
++ * This does not authorize a new alias or substitute a default/parent VFS. */
++static int r422_vfs_filename405(const char *path,const R420FilePolicy *policy){
++ if(!path||policy->ephemeral)return 1;
++ const char *database=sqlite3_filename_database(path);
++ if(!database||r405_vfs_category405(database)!=0)return 0; /* MAIN */
++ if(policy->kind==SQLITE_OPEN_MAIN_DB)return !strcmp(database,path);
++ const char *child=policy->kind==SQLITE_OPEN_WAL?sqlite3_filename_wal(path):
++  policy->kind==SQLITE_OPEN_MAIN_JOURNAL?sqlite3_filename_journal(path):NULL;
++ return child&&!strcmp(child,path);
++}
+ static int r405_vfs_open405(sqlite3_vfs *v,const char *path,sqlite3_file *file,int flags,int *out){
+   if(!file)return SQLITE_MISUSE;
+   file->pMethods=NULL;
+@@ -654,6 +667,7 @@ static int r405_vfs_open405(sqlite3_vfs *v,const char *path,sqlite3_file *file,i
+     (!temporary&&namedKind&&namedKind!=policy.kind)||
+     (policy.deleteOnClose&&category==0))
+     return SQLITE_CANTOPEN;
++  if(!r422_vfs_filename405(path,&policy))return SQLITE_CANTOPEN;
+   R405VfsFile *f=r408_vfs_allocate405((unsigned)category,temporary?"":path);
+   if(!f)return SQLITE_FULL;
+   f->openFlags=flags;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionActualA26.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionActualA26.node.ts
+index 8e35ff0ac758f640dc1acbc0c642ba789b1a47d6..fc8be43e499b47ab52048313d57f207bdaf42a9c 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionActualA26.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionActualA26.node.ts
+@@ -29,7 +29,7 @@ function proc(){
+ async function main(){
+   const root=process.argv[2],name=process.argv[3]??'normal';
+   assert.equal(process.version,'v26.13.0');
+-  assert.equal(hash('/proc/self/exe'),'0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b');
++  assert.equal(hash('/proc/self/exe'),'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0');
+   const m=JSON.parse(readFileSync(join(out,'build/manifest.json'),'utf8'));
+   for(const a of [...Object.values(m.artifacts),m.a26.owner,m.a26.shim] as {path:string;sha256:string}[])
+     assert.equal(hash(a.path),a.sha256);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionActualA27.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionActualA27.node.ts
+index bb5caddd3375a374eb4249e060f79b12ec22901f..fc8bf9b31c175174a764f9e1a51bd9294c8a091c 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionActualA27.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionActualA27.node.ts
+@@ -30,7 +30,7 @@ function group(root:string){return Object.fromEntries(['memory.current','memory.
+   .map(n=>[n,readFileSync(join(root,n),'utf8')]));}
+ async function main(){
+   assert.equal(process.version,'v26.13.0');
+-  assert.equal(hash('/proc/self/exe'),'0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b');
++  assert.equal(hash('/proc/self/exe'),'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0');
+   if(process.argv[2]==='--probe'){
+     const source=process.argv[3],helper=process.argv[4],d=lstatSync(source,{bigint:true}),l=lstatSync(join(source,'v2-store.lock'),{bigint:true});
+     const native=createRequire(import.meta.url)(helper);let handle;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionBuildA24.node.mjs b/artifacts/rahal/lib/rawEvidence/persistence/inspectionBuildA24.node.mjs
+index c4e8f685ed28ee77d0de81e8d7f56d0d52068ccb..4a34c8aa79ad3cccb9d48e82a8a24a1ee8be450d 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionBuildA24.node.mjs
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionBuildA24.node.mjs
+@@ -32,8 +32,8 @@ const artifacts=Object.fromEntries(Object.entries({
+   bundle:join(out,'worker.cjs'),guardian:join(out,'guardian'),support:join(out,'support.node'),lease:join(out,'lease.node'),
+   extension:join(root,'native-artifacts/a23/catalogCapture.so'),
+ }).map(([name,path])=>[name,artifact(path)]));
+-if(artifacts.runtime.sha256!=='0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b'||
+-  artifacts.atomic.sha256!=='39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621'||
++if(artifacts.runtime.sha256!=='adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0'||
++  artifacts.atomic.sha256!=='ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e62139'||
+   artifacts.extension.sha256!=='ad6acb28775cd81e7c6bff52c07d5153b7a5022ac36abccdca66303b9ec32bba')throw Error('A24_PIN_MISMATCH');
+ const builtins=[...new Set(Object.values(result.metafile.outputs).flatMap(v=>v.imports.filter(i=>i.external).map(i=>i.path)))];
+ if(builtins.some(v=>!v.startsWith('node:')))throw Error('A24_MUTABLE_RUNTIME_IMPORT');
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionFocusedA24.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionFocusedA24.node.ts
+index 8b5527a38abf075197b5a4cfce2687dbeea67f22..6438cc55c4f0c63887f5aed51df89e247c804c13 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionFocusedA24.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionFocusedA24.node.ts
+@@ -13,7 +13,7 @@ const json=(v:unknown)=>JSON.stringify(v,(_,x)=>typeof x==='bigint'?x.toString()
+ const sha=(path:string)=>createHash('sha256').update(readFileSync(path)).digest('hex');
+ async function main(){
+   assert.equal(process.version,'v26.13.0');
+-  assert.equal(sha('/proc/self/exe'),'0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b');
++  assert.equal(sha('/proc/self/exe'),'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0');
+   const name=process.argv[2]??'normal';
+   assert.ok(['normal','probes','nonzero','timeout','truncated','trailing','oom','supervisor-oom','lost-supervisor',
+     'artifact-mutation','artifact-replacement'].includes(name));
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionFocusedA25.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionFocusedA25.node.ts
+index 2fc0b6097651b9dd1ef52424ddcc1ce734ad26e8..b0730fbc980bda3433119d8550d1b2549313d2c2 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionFocusedA25.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionFocusedA25.node.ts
+@@ -72,7 +72,7 @@ async function run(mode:string){
+ }
+ async function main(){
+   mkdirSync(out,{recursive:true,mode:0o700});assert.equal(process.version,'v26.13.0');
+-  assert.equal(digest('/proc/self/exe'),'0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b');
++  assert.equal(digest('/proc/self/exe'),'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0');
+   const flags=['-std=c11','-O2','-Wall','-Wextra','-Werror'];
+   execFileSync('cc',[...flags,join(p,'inspectionChargeA25.node.c'),'-o',join(out,'charge-experiment')],{stdio:'inherit'});
+   assert.throws(()=>prepareA25U3Inspection(),/UNBOUND/);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+index a46987b31b6753d17338d474aeac74b1fbd7c57f..d73e260d749f78e6a10f42b6f75baeaf6495432a 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+@@ -126,9 +126,8 @@ static int engine_registry_write403(const void *,size_t);
+ #include "localPoolA405.node.h"
+ #include "storageTransitionA405.node.h"
+ #define R403_NATIVE_WORKSPACE_BYTES \
+- (sizeof(R403Bootstrap)+2*sizeof(R405LocalPool)+sizeof(r420_launches))
++ (sizeof(R403Bootstrap)+2*sizeof(R405LocalPool)+sizeof(r420_launches)+sizeof(R422MetadataPool))
+ #include "guardianSessionStateA417.node.h"
+-#include "sourcePolicyA40.node.h"
+ static R403Bootstrap bootstrap403;
+ /* Real journal/Scratch descriptors are retained here after their independently
+  * authorized provisioning. This is a finite native physical-object inventory,
+@@ -137,13 +136,15 @@ static R405LocalPool local_pool405;
+ /* Separate backing directory/namespace from the bootstrap journal pool.
+  * Borrowed descriptors remain Guardian-owned; no local/provider equivalence. */
+ static R405LocalPool scratch_pool413;
+-/* No local metadata allocator contract has been supplied. This private native
+- * boundary cannot be populated by an Owner RPC, N-API argument or JS flag. */
+-static const R403LocalAuthority metadata_authority403={0};
+ static R39Ledger engine39;
+ /* No provider control-plane authority has been supplied. Null verifier is an
+  * explicit boundary, never a production fixture or locally generated key. */
+ static R40Provider provider40;
++#include "localMetadataA422.node.h"
++static const R403LocalAuthority metadata_authority403={
++ .reserve=r422_metadata_reserve,.verify=r422_metadata_verify,
++ .consume=r422_metadata_consume,.settle=r422_metadata_settle};
++#include "sourcePolicyA40.node.h"
+ static uint64_t root_reservation39;
+ static R40Local local40;
+ static R40FilePlan file_plans40[10];
+@@ -237,8 +238,11 @@ static int engine_scratch403(const A27Message *m){
+   size_t parent_length=strnlen(state.stage,sizeof(state.stage)),leaf_length=strlen(bootstrap403.scratchLeaf);
+   if(parent_length>=sizeof(state.stage)||parent_length+1+leaf_length>=sizeof(m->path))return 0;
+   if(!r403_record_for(&bootstrap403,NULL,R403_BOOT_DIRECTORY_INTENT,R39_SCRATCH))return 0;
+-  if(mkdirat(bootstrap403.storage.fd,bootstrap403.scratchLeaf,0700))return r403_quarantine(&bootstrap403);
+-  int fd=openat(bootstrap403.storage.fd,bootstrap403.scratchLeaf,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
++  uint64_t object=0,reservation=0;int fd=-1;
++  if(bootstrap403.authority->consume(&bootstrap403.metadata,4,&object,&reservation,&fd)!=1||
++    object!=(UINT64_C(0xa403100000000000)^bootstrap403.namespaceId))
++    return r403_quarantine(&bootstrap403);
++  bootstrap403.directoryReservation=reservation;
+   if(fd<0||!r403_directory(fd,&bootstrap403.payload)||fsync(bootstrap403.storage.fd))
+     return r403_quarantine(&bootstrap403);
+   bootstrap403.phase=R403_BOOT_ROOT;
+@@ -620,7 +624,7 @@ int main(int argc,char **argv){
+      * Generic fork/clone policy is unchanged. The only new native launch is
+      * VM|PIDFD|INTO_CGROUP -> raw supervisor/trampoline -> pinned execveat. */
+     int runtime416=r416_seal_image_limit(argv[4],
+-      "0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b",256*1024*1024);
++      "adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0",256*1024*1024);
+     int channel416=fcntl(pair[1],F_DUPFD_CLOEXEC,25);
+     char owner_group[4096];
+     int owner_path_bytes416=snprintf(owner_group,sizeof(owner_group),"%s/owner",run);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionMappingA25.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionMappingA25.node.ts
+index 4a34ddd8ba5afa616b709b49cc23bb6bf86af080..c0d86da70e7be2d7df42612e5ea34c96556fe3a5 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionMappingA25.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionMappingA25.node.ts
+@@ -14,7 +14,7 @@ const json=(v:unknown)=>JSON.stringify(v,(_,x)=>typeof x==='bigint'?x.toString()
+ function hash(path:string){const fd=openSync(path,'r'),h=createHash('sha256'),b=Buffer.alloc(65536);
+   try{for(let at=0;;){const n=readSync(fd,b,0,b.length,at);if(!n)break;h.update(b.subarray(0,n));at+=n;}return h.digest('hex');}finally{closeSync(fd);}}
+ async function main(){
+-  assert.equal(process.version,'v26.13.0');assert.equal(hash('/proc/self/exe'),'0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b');
++  assert.equal(process.version,'v26.13.0');assert.equal(hash('/proc/self/exe'),'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0');
+   mkdirSync(out,{recursive:true,mode:0o700});
+   const m=JSON.parse(readFileSync(join(p,'native-artifacts/a24/build/manifest.json'),'utf8'))as any;
+   for(const file of [...Object.values(m.artifacts),...m.resolvedDependencyFiles] as any[])assert.equal(hash(file.path),file.sha256);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionPins.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionPins.node.ts
+index 40865782aa457ce32dada431f9c34fb124810e42..582d3567b24732004f8059825294e52fa4ab3c0c 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionPins.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionPins.node.ts
+@@ -3,8 +3,8 @@ import { insist } from './model.ts';
+  * Binary digests bind this build; a different build must be separately pinned,
+  * never accepted by computing its own digest and trusting that as its oracle. */
+ export const A22_NATIVE_PINS=Object.freeze({
+-  executable:'0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b',
+-  support:'39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621',
++  executable:'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0',
++  support:'ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e62139',
+   supportPath:'/nix/store/55byk2fn6548ni8ibgd2dyzpmk4z180w-gcc-12.2.0-lib/lib/libatomic.so.1',
+   extension:'dbf650d94d4d1f2a08513ef6ab249b16b9011b621243d7089b0c33ae9d4bfb71',
+   launcher:'307d5cf2b60223741ecd05479c4d3fac18f842c915890b8f3373186d660da45f',
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionRunA26.node.py b/artifacts/rahal/lib/rawEvidence/persistence/inspectionRunA26.node.py
+index 7b2b433092cb2b4d871ee35620f3cd59597e48ab..3c89a3c0ce3c1f752e3d324eb869edeba1149c0b 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionRunA26.node.py
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionRunA26.node.py
+@@ -15,7 +15,7 @@ NAME = sys.argv[1] if len(sys.argv) > 1 else "normal"
+ TRACE = len(sys.argv) > 2 and sys.argv[2] == "--trace"
+ assert NAME in ("normal", "nonzero", "timeout", "truncated", "trailing", "oom", "supervisor-oom", "lost-supervisor", "enospc", "writer-contention")
+ NODE = P / "native-artifacts/a24/runtime/approved-node"
+-assert hashlib.sha256(NODE.read_bytes()).hexdigest() == "0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b"
++assert hashlib.sha256(NODE.read_bytes()).hexdigest() == "adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0"
+ ROOT = pathlib.Path("/sys/fs/cgroup/user.slice/shell.slice") / ("rahal-a26-%d-%s" % (os.getpid(), NAME))
+ 
+ 
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionRunA27.node.py b/artifacts/rahal/lib/rawEvidence/persistence/inspectionRunA27.node.py
+index f9ca0a522e9628a207fe02b7e1863319530d4156..d11e3a55ddf153b9f6cf53d4d75b12398c055d33 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionRunA27.node.py
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionRunA27.node.py
+@@ -43,8 +43,8 @@ if "a29" in M:
+     if NAME not in ("normal", "checkpoint", "reader-after-copy", "writer-after-copy","oom","supervisor-oom","work-aggregate","owner-after-copy","owner-worker","guardian-main-copy","missing-sidecars","missing-shm","missing-sidecars-owner-loss") and not NAME.startswith(("catalog-","guardian-")) and not UNCERTAIN_FAULT:
+         raise RuntimeError("A29_TRACED_FAULT_DRIVER_NEEDS_ACTOR_AWARE_GROUP_STOP_AND_RECONCILIATION")
+ NODE = pathlib.Path(M["artifacts"]["runtime"]["path"])
+-assert M["artifacts"]["runtime"]["sha256"] == "0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b"
+-assert M["artifacts"]["atomic"]["sha256"] == "39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621"
++assert M["artifacts"]["runtime"]["sha256"] == "adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0"
++assert M["artifacts"]["atomic"]["sha256"] == "ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e62139"
+ assert hashlib.sha256(pathlib.Path(M["artifacts"]["atomic"]["path"]).read_bytes()).hexdigest() == M["artifacts"]["atomic"]["sha256"]
+ assert hashlib.sha256(NODE.read_bytes()).hexdigest() == M["artifacts"]["runtime"]["sha256"]
+ BROKER = pathlib.Path(M["a27"]["broker"]["path"])
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionSourceA25.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionSourceA25.node.ts
+index 30c8186f01e16679ed74d4c187f04bf5644f8845..0b293a871f8e63fff77b1b5fedda55b7afe51764 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionSourceA25.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionSourceA25.node.ts
+@@ -49,7 +49,7 @@ async function scratchWorker(){
+ }
+ async function main(){
+   assert.equal(process.version,'v26.13.0');const exe=openSync('/proc/self/exe','r');
+-  assert.equal(hash(exe),'0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b');closeSync(exe);
++  assert.equal(hash(exe),'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0');closeSync(exe);
+   if(process.argv[2]==='scratch-worker'){await scratchWorker();return;}
+   if(process.argv[2]==='lease-holder'){await leaseHolder();return;}
+   const helper=join(root,'native-artifacts/a24/build/lease.node'),hfd=openSync(helper,'r');
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionSupervisor.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionSupervisor.node.ts
+index b90ca72eaa3e8f7e4c4ddbda8f2377579ff0f8a6..60b40f88b7f8f4f64d24c0dddc6450ff8624be76 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionSupervisor.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionSupervisor.node.ts
+@@ -39,9 +39,9 @@ export async function probeV2HeapFixture(policy: Policy, requested: number): Pro
+   insist(process.version === 'v26.13.0' && process.platform === 'linux' && process.arch === 'x64',
+     'REFERENCE_RUNTIME_MISMATCH');
+   const chunk = Math.min(policy.inspectionCopyChunkBytes, 64 * 1024);
+-  insist(await digest(process.execPath, chunk) === '0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b',
++  insist(await digest(process.execPath, chunk) === 'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0',
+     'REFERENCE_EXECUTABLE_MISMATCH');
+-  insist(await digest(support, chunk) === '39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621',
++  insist(await digest(support, chunk) === 'ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e62139',
+     'REFERENCE_SUPPORT_LIBRARY_MISMATCH');
+   return withV2ScratchDirectory(async path => {
+     // execFile waits for child exit and pipe close, including after timeout or
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/qualification.node.test.ts b/artifacts/rahal/lib/rawEvidence/persistence/qualification.node.test.ts
+index 2151ebe13494b0a25762864b7f5c60a893f1abef..799ae49c79c316fdabf6e0f7600a129fa9874b8f 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/qualification.node.test.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/qualification.node.test.ts
+@@ -21,7 +21,7 @@ const lifecycleUrl = new URL('./lifecycle.ts', import.meta.url).href;
+ test('qualification uses the exact owner-approved Node binary and platform', () => {
+   assert.equal(process.version, 'v26.13.0'); assert.equal(process.platform, 'linux'); assert.equal(process.arch, 'x64');
+   assert.equal(createHash('sha256').update(readFileSync(process.execPath)).digest('hex'),
+-    '0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b');
++    'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0');
+ });
+ function child(source: string, expectedMarker?: string): Promise<{ code: number | null; signal: string | null; stdout: string; stderr: string }> {
+   return new Promise((resolve, reject) => {
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts
+index bae8bf3e4abe5173027a6cfb7a48e4ff5eb50525..9e637e818218f38946e89165dcefb62608bd3d53 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts
+@@ -5,8 +5,8 @@ import { MappingEvidence33,DescriptorEvidence35 } from './mappingEvidenceA33.nod
+ import { CausalTransportEvidence39 } from './causalTransportA39.node.ts';
+ import { RuntimeEvidence40 } from './runtimeEvidenceA40.node.ts';
+ export const APPROVED_RUNTIME28=Object.freeze({
+-  node:'0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b',
+-  support:'39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621',
++  node:'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0',
++  support:'ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e62139',
+   sqliteVersion:'3.54.0',sqliteSource:'2026-10-09 15:46:58 be8d059e9a49089ab2dce5ed26dd87aaf598fdc5fbe0b107c0dd758464bcd5e3',
+ });
+ type Event=Record<string,unknown>;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeScopeA30.node.py b/artifacts/rahal/lib/rawEvidence/persistence/runtimeScopeA30.node.py
+index 38d5c9ab6038f8cc4cdda705fa6db25cd04215bf..ff0ccda3490aa3e604e07acf406e2663bbe5df3e 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeScopeA30.node.py
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeScopeA30.node.py
+@@ -21,7 +21,7 @@ unknown = pathlib.Path(m["artifacts"]["runtime-scope-unknown"]["path"])
+ sha = lambda p: hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
+ for key in ("tracer", "runtime-scope-fixture", "runtime-scope-unknown"):
+     assert sha(m["artifacts"][key]["path"]) == m["artifacts"][key]["sha256"]
+-assert sha(m["exactNode"]["path"]) == "0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b"
++assert sha(m["exactNode"]["path"]) == "adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0"
+ env = {"PATH": os.environ["PATH"]}
+ sources = {f.name: sha(f) for f in P.iterdir() if f.is_file()}
+ cases = ("independent-guardian", "shared-mm", "shared-fd", "independent", "unshare",
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeTraceA28.node.c b/artifacts/rahal/lib/rawEvidence/persistence/runtimeTraceA28.node.c
+index cf0f3341d176930d2ad0d591302ecbb0b1db51c8..73e84e433679dd1ea79cf494c5a006bd1beb7e8d 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeTraceA28.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeTraceA28.node.c
+@@ -521,7 +521,7 @@ static void isolated_exec(Task *t){
+   }
+   if(t->approved_exec){
+     char hash[65];require(fcntl(held,F_GET_SEALS)==15&&!a27_digest(held,hash)&&
+-      !strcmp(hash,"0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b"),"EXACT_SEALED_NODE_AT_EXEC");
++      !strcmp(hash,"adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0"),"EXACT_SEALED_NODE_AT_EXEC");
+   }
+   emit("{\"event\":\"exec-fd-entry\",\"id\":%llu,\"tid\":%ld,\"fd\":%d,\"flags\":%llu}\n",
+     (unsigned long long)id,(long)t->tid,(int)t->args[0],(unsigned long long)t->args[4]);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/scratchCleanupA30.node.py b/artifacts/rahal/lib/rawEvidence/persistence/scratchCleanupA30.node.py
+index b39ab5df812e1d83e5d88e071500265149402c64..24a7060c673f947bdebbf6788114715c01875462 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/scratchCleanupA30.node.py
++++ b/artifacts/rahal/lib/rawEvidence/persistence/scratchCleanupA30.node.py
+@@ -20,9 +20,9 @@ target.mkdir(parents=True, exist_ok=False, mode=0o700)
+ m = json.loads((OUT / "build/manifest.json").read_text())
+ node = pathlib.Path(m["exactNode"]["path"])
+ sha = lambda p: hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
+-assert sha(node) == "0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b"
++assert sha(node) == "adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0"
+ support = pathlib.Path(m["exactSupport"]["path"])
+-assert sha(support) == "39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621"
++assert sha(support) == "ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e62139"
+ env = {"PATH": os.environ["PATH"], "LD_LIBRARY_PATH": str(support.parent)}
+ template = target / "template.db"
+ subprocess.run([str(node), "-e", "const {Database}=require('node:sqlite');const db=new Database(process.argv[1]);db.exec('CREATE TABLE cleanup_fixture(id INTEGER)');db.close();", str(template)],
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.test.ts b/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.test.ts
+index fafa8e4c9e95c9491ad36a3a95a12a8817c77725..6467f846d4d235de6179bd894ef848e7f1ca783b 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.test.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.test.ts
+@@ -1156,7 +1156,7 @@ if (resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
+   test('native: V2 refusal leaves fresh paths and existing main/WAL/SHM/journal sentinels untouched',
+     { skip: !(process.version === 'v26.13.0' && process.platform === 'linux' && process.arch === 'x64'
+       && createHash('sha256').update(readFileSync(process.execPath)).digest('hex')
+-        === '0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b') }, () => {
++        === 'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0') }, () => {
+       const dir = mkdtempSync(join(tmpdir(), 'p212-unit2-refusal-'));
+       const path = join(dir, 'existing.sqlite');
+       const files = ['', '-wal', '-shm', '-journal'].map(suffix => path + suffix);
+@@ -1394,7 +1394,7 @@ if (resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
+     assert.equal(process.platform, 'linux');
+     assert.equal(process.arch, 'x64');
+     assert.equal(createHash('sha256').update(readFileSync(process.execPath)).digest('hex'),
+-      '0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b');
++      'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0');
+     const { Database } = sqlite as unknown as { Database: new (path: string, options: object) => AdmissionMemoryDb };
+     return new Database(':memory:', { limits, allowExtension: false, enableDoubleQuotedStringLiterals: false });
+   }
+@@ -1489,7 +1489,7 @@ if (resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
+   // the engine/source identity is asserted on the private connection before DDL.
+   const admittedNative = process.version === 'v26.13.0' && process.platform === 'linux' && process.arch === 'x64'
+     && createHash('sha256').update(readFileSync(process.execPath)).digest('hex')
+-      === '0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b'
++      === 'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0'
+     && typeof nativeApi.Database === 'function' && typeof nativeApi.Statement === 'function';
+   function assertNativeEngine(db: PrivateCatalogReader) {
+     const row = db.prepare('SELECT sqlite_version() AS version,sqlite_source_id() AS sourceId').get()!;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.ts
+index a3efe98464ed7212a85eabc3c799ccf780422fe7..1e6a2d1ba4a2057c22260a81f3a9e0f5b63a9e9d 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.ts
+@@ -1366,7 +1366,7 @@ export class SqliteStore implements Store {
+     insist(process.version === 'v26.13.0' && process.platform === 'linux' && process.arch === 'x64',
+       'REFERENCE_RUNTIME_MISMATCH');
+     insist(createHash('sha256').update(readFileSync('/proc/self/exe')).digest('hex')
+-      === '0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b',
++      === 'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0',
+     'REFERENCE_EXECUTABLE_MISMATCH');
+     insist(typeof api.Database === 'function' && typeof api.Statement === 'function', 'REQUIRED_SQLITE_API_UNAVAILABLE');
+     insist(path !== ':memory:', 'FILE_BACKED_STORE_REQUIRED');
+diff --git a/scripts/p212/allocation-inventory-a402.mjs b/scripts/p212/allocation-inventory-a402.mjs
+index 43b68a57b3ea39f3b3d118f43080a31467392955..0c7b50994c4f6af97f60eff74760cb780cb7f165 100644
+--- a/scripts/p212/allocation-inventory-a402.mjs
++++ b/scripts/p212/allocation-inventory-a402.mjs
+@@ -18,6 +18,10 @@ const cClasses={
+   fork:'ACTOR_FORK',vfork:'ACTOR_FORK',clone:'ACTOR_CLONE',pthread_create:'ACTOR_THREAD',
+   open:'KERNEL_FD',openat:'KERNEL_FD',memfd_create:'KERNEL_FD',socket:'KERNEL_FD',
+   socketpair:'KERNEL_FD',pipe:'KERNEL_FD',pipe2:'KERNEL_FD',dup:'KERNEL_FD',
++  mkdir:'FILESYSTEM_METADATA',mkdirat:'FILESYSTEM_METADATA',
++  fallocate:'FILESYSTEM_EXTENT',ftruncate:'FILESYSTEM_RESIZE',truncate:'FILESYSTEM_RESIZE',
++  linkat:'FILESYSTEM_METADATA',renameat2:'FILESYSTEM_METADATA',
++  syscall:'KERNEL_SYSCALL_REQUIRES_SEMANTIC_DISPOSITION',
+   dup2:'KERNEL_FD',dup3:'KERNEL_FD',fcntl:'KERNEL_FD_OR_CONTROL',fdopendir:'LIBC_DIRECTORY',
+   fopen:'LIBC_STREAM',fdopen:'LIBC_STREAM',napi_create_buffer_copy:'NAPI_BUFFER_AND_COPY',
+   napi_create_object:'NAPI_OBJECT',napi_create_array_with_length:'NAPI_ARRAY',
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/localMetadataA422.node.h b/artifacts/rahal/lib/rawEvidence/persistence/localMetadataA422.node.h
+new file mode 100644
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/localMetadataA422.node.h
+@@ -0,0 +1,243 @@
++/* Guardian-private physical bootstrap allocator. One canonical R39 issuer.
++ * No RPC, JS option, locally signed provider receipt or free-space heuristic.
++ * It reserves the complete bounded plan BEFORE the first kernel allocation,
++ * then pins the real inodes, extents and directory entries before granting
++ * borrowed descriptors to bootstrap. An interrupted provision is quarantined:
++ * no automatic unlink, close retry, generation reuse or charge forgiveness.
++ *
++ * This is not whole-engine metadata coverage: object pools and SHM still
++ * require their own production plans. Provider metadata/COW bounds must be
++ * authenticated externally; stat.st_blocks is never their replacement.
++ */
++#ifndef RAHAL_LOCAL_METADATA422
++#define RAHAL_LOCAL_METADATA422
++enum {R422_META_EMPTY,R422_META_RESERVED,R422_META_PHYSICAL,
++ R422_META_CONSUMED,R422_META_SETTLED,R422_META_QUARANTINED};
++typedef struct {
++ uint64_t object,reservation,dev,ino,mount,bytes,rounded;
++ unsigned category,directory,state;int fd;char leaf[96];
++} R422MetadataSlot;
++typedef struct {
++ R403LocalReceipt receipt;R403Directory root;R422MetadataSlot slots[5];
++ pid_t guardian;uint64_t sequence,rootBlocksBefore;
++ unsigned state,checkpointPhase;char checkpoint[65];
++} R422MetadataPool;
++static R422MetadataPool metadata_pool422;
++static int r422_metadata_poison(void){
++ metadata_pool422.state=R422_META_QUARANTINED;
++ for(unsigned i=0;i<5;i++)if(metadata_pool422.slots[i].reservation)
++  (void)r39_quarantine(&engine39,metadata_pool422.slots[i].reservation);
++ return 0;
++}
++static int r422_provider_ready(uint64_t epoch){
++ time_t now=time(NULL);
++ return epoch&&r39_complete_policy(&engine39)&&provider40.verify&&
++  provider40.state==R40_PROVIDER_RESERVED&&r40_hash(provider40.signedHash)&&
++  now>0&&provider40.reservation.expires>(uint64_t)now&&
++  r40_provider_shape(&provider40.reservation)&&
++  provider40.reservation.cowSnapshot&&provider40.reservation.replicationSnapshot;
++}
++static int r422_metadata_same(const R422MetadataSlot *s){
++ struct stat actual,named;struct statx x={0};
++ const R39Obligation *hold=r39_find(&engine39,s->reservation);
++ if(!hold||hold->state!=R39_HELD||hold->object!=s->object||
++  hold->actorEpoch!=metadata_pool422.receipt.epoch)return 0;
++ /* A future directory has an exact held inode/entry plan, not a fabricated
++  * physical inode. Its creation waits for the durable directory intent. */
++ if(s->directory&&s->state==R422_META_RESERVED)
++  return s->fd==-1&&fstatat(metadata_pool422.root.fd,s->leaf,&named,
++   AT_SYMLINK_NOFOLLOW)<0&&errno==ENOENT;
++ if(s->fd<0||!s->reservation||fstat(s->fd,&actual)||
++  fstatat(metadata_pool422.root.fd,s->leaf,&named,AT_SYMLINK_NOFOLLOW)||
++  actual.st_dev!=named.st_dev||actual.st_ino!=named.st_ino||
++  (uint64_t)actual.st_dev!=s->dev||(uint64_t)actual.st_ino!=s->ino||
++  actual.st_uid!=geteuid()||actual.st_size<0||actual.st_blocks<0||
++  syscall(SYS_statx,s->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)||
++  !(x.stx_mask&STATX_MNT_ID)||x.stx_mnt_id!=s->mount||
++  s->mount!=metadata_pool422.root.mount)return 0;
++ if(s->directory){
++  if(!S_ISDIR(actual.st_mode)||(actual.st_mode&0777)!=0700||
++   (uint64_t)actual.st_blocks>s->rounded/512)return 0;
++ }else if(!S_ISREG(actual.st_mode)||(actual.st_mode&0777)!=0600||
++  actual.st_nlink!=1||(uint64_t)actual.st_size!=s->bytes||
++  (uint64_t)actual.st_blocks<s->rounded/512+(s->rounded%512!=0))return 0;
++ return 1;
++}
++static int r422_metadata_verify(const R403LocalReceipt *receipt,int rootFd,
++ uint64_t epoch,const char *sourceHash){
++ R422MetadataPool *p=&metadata_pool422;R403Directory rootIdentity;
++ if(!receipt||!sourceHash||p->guardian!=getpid()||
++  p->state<R422_META_PHYSICAL||p->state>=R422_META_QUARANTINED||
++  memcmp(receipt,&p->receipt,sizeof(*receipt))||receipt->epoch!=epoch||
++  strcmp(sourceHash,receipt->sourceHash)||!r422_provider_ready(epoch)||
++  strcmp(receipt->providerVolume,provider40.reservation.volume)||
++  !r403_directory(rootFd,&rootIdentity)||
++  rootIdentity.dev!=p->root.dev||rootIdentity.ino!=p->root.ino||
++  rootIdentity.mount!=p->root.mount||!r403_directory_same(&p->root))return 0;
++ uint64_t ceiling=0,allocated=0;struct stat parent;
++ if(fstat(p->root.fd,&parent)||parent.st_blocks<0||
++  (uint64_t)parent.st_blocks<p->rootBlocksBefore)return 0;
++ uint64_t delta=(uint64_t)parent.st_blocks-p->rootBlocksBefore;
++ if(delta>UINT64_MAX/512)return 0;
++ allocated=delta*512;
++ for(unsigned i=0;i<10;i++){
++  uint64_t category;
++  if(!r40_add(receipt->categories[i].bytes,receipt->categories[i].metadata,&category)||
++   !r40_add(ceiling,category,&ceiling))return 0;
++ }
++ for(unsigned i=0;i<5;i++){
++  const R422MetadataSlot *s=&p->slots[i];struct stat physical;
++  if(!r422_metadata_same(s))return 0;
++  if(s->directory&&s->state==R422_META_RESERVED)continue; /* proved absent */
++  if(fstat(s->fd,&physical)||physical.st_blocks<0||
++   (uint64_t)physical.st_blocks>UINT64_MAX/512||
++   !r40_add(allocated,(uint64_t)physical.st_blocks*512,&allocated))return 0;
++ }
++ if(allocated>ceiling)return 0; /* extent/metadata excess is never forgiven */
++ return 1;
++}
++/* Pure plan validation, not proof that any capacity has been reserved. */
++static int r422_metadata_quantities(const R40ProviderQuantity required[10],
++ const R40ProviderBody *external,R40ProviderQuantity out[10]){
++ if(!required||!external||!out)return 0;
++ memset(out,0,10*sizeof(*out));
++ for(unsigned c=0;c<10;c++){
++  const R40ProviderQuantity *limit=&external->categories[c];
++  R40ProviderQuantity q=required[c];
++  if(c!=R39_CLEANUP_JOURNAL&&c!=R39_REGISTRY&&c!=R39_SCRATCH){
++   if(q.bytes||q.metadata||q.inodes||q.entries)return 0;
++   continue;
++  }
++  q.metadata=limit->metadata;
++  if(c==R39_SCRATCH)q.bytes=limit->bytes;
++  if(q.bytes>limit->bytes||q.metadata>limit->metadata||
++   q.inodes>limit->inodes||q.entries>limit->entries||
++   ((c==R39_CLEANUP_JOURNAL||c==R39_SCRATCH)&&!q.metadata)||
++   (c==R39_SCRATCH&&!q.bytes))return 0;
++  out[c]=q;
++ }
++ return 1;
++}
++static int r422_metadata_reserve(int rootFd,const R40ProviderQuantity required[10],
++ uint64_t epoch,uint64_t ns,uint64_t generation,R403LocalReceipt *out){
++ R422MetadataPool *p=&metadata_pool422;struct statvfs fs;struct stat parent;
++ if(!out||!required||!epoch||!ns||!generation||p->state||
++  !r422_provider_ready(epoch)||!r403_directory(rootFd,&p->root)||
++  fstatvfs(rootFd,&fs)||!fs.f_frsize||(fs.f_flag&ST_RDONLY)||
++  fstat(rootFd,&parent)||parent.st_blocks<0)return 0;
++#ifndef R402_BUILD_SOURCE_SHA
++ return 0; /* no current-input source binding, no provisioning */
++#else
++ if(!r40_hash(R402_BUILD_SOURCE_SHA))return 0;
++ memset(&p->receipt,0,sizeof(p->receipt));
++ p->rootBlocksBefore=(uint64_t)parent.st_blocks;
++ p->guardian=getpid();p->receipt.epoch=epoch;p->receipt.namespaceId=ns;
++ p->receipt.generation=generation;p->receipt.dev=p->root.dev;
++ p->receipt.mount=p->root.mount;p->receipt.stageIno=p->root.ino;
++ p->receipt.expires=provider40.reservation.expires;
++ memcpy(p->receipt.sourceHash,R402_BUILD_SOURCE_SHA,65);
++ memcpy(p->receipt.providerVolume,provider40.reservation.volume,
++  sizeof(p->receipt.providerVolume));
++ /* Retain the authenticated finite metadata maximum, not a guessed inode
++  * byte cost. No provider verifier/lease means this branch is unreachable. */
++ if(!r422_metadata_quantities(required,&provider40.reservation,
++   p->receipt.categories))return 0;
++ uint64_t journalRounded,referenceRounded;
++ if(!r39_round(sizeof(R403NamespaceImage),fs.f_frsize,&journalRounded)||
++  !r39_round(sizeof(R418ReferenceImage),fs.f_frsize,&referenceRounded)||
++  journalRounded<R403_REGISTRY_BYTES||journalRounded>INT64_MAX||
++  referenceRounded>INT64_MAX)return 0;
++ /* Every native slot and every R39 hold is acquired before ANY O_CREAT,
++  * mkdir, fallocate or data write. Five is a source-derived exact count. */
++ for(unsigned i=0;i<5;i++){
++  R422MetadataSlot *s=&p->slots[i];memset(s,0,sizeof(*s));s->fd=-1;
++  s->directory=i==4;s->category=i==4?R39_SCRATCH:R39_CLEANUP_JOURNAL;
++  s->object=(i<2?UINT64_C(0xa403000000000000):
++    i<4?UINT64_C(0xa418000000000000):UINT64_C(0xa403100000000000))^ns;
++  if(i<4)s->object^=(uint64_t)(i%2+1);
++  s->bytes=i<2?sizeof(R403NamespaceImage):i<4?sizeof(R418ReferenceImage):0;
++  s->rounded=i<2?journalRounded:i<4?referenceRounded:
++    p->receipt.categories[R39_SCRATCH].bytes;
++  int n=i<2?snprintf(s->leaf,sizeof(s->leaf),".a403-journal-%016llx-%u",
++    (unsigned long long)ns,i):i<4?snprintf(s->leaf,sizeof(s->leaf),
++    ".a418-references-%016llx-%u",(unsigned long long)ns,i-2):
++    snprintf(s->leaf,sizeof(s->leaf),"rahal-v2-stage-%ld-native",(long)state.owner);
++  uint64_t request[2][10]={{0}};
++  if(n<0||(size_t)n>=sizeof(s->leaf)||!s->object)return r422_metadata_poison();
++  request[R39_STORAGE][s->category]=s->rounded;
++  if(i<2){
++   request[R39_STORAGE][R39_CLEANUP_JOURNAL]-=R403_REGISTRY_BYTES;
++   request[R39_STORAGE][R39_REGISTRY]=R403_REGISTRY_BYTES;
++  }
++  if(i==0){
++   if(!r40_add(request[1][R39_CLEANUP_JOURNAL],
++     p->receipt.categories[R39_CLEANUP_JOURNAL].metadata,&request[1][R39_CLEANUP_JOURNAL])||
++    !r40_add(request[1][R39_REGISTRY],p->receipt.categories[R39_REGISTRY].metadata,
++     &request[1][R39_REGISTRY]))return r422_metadata_poison();
++  }
++  if(i==4&&!r40_add(request[1][R39_SCRATCH],
++    p->receipt.categories[R39_SCRATCH].metadata,&request[1][R39_SCRATCH]))
++    return r422_metadata_poison();
++  if(r39_reserve(&engine39,s->object,epoch,request,&s->reservation)!=R39_OK)
++   return r422_metadata_poison();
++  s->state=R422_META_RESERVED;
++ }
++ p->state=R422_META_RESERVED;
++ for(unsigned i=0;i<4;i++){
++  R422MetadataSlot *s=&p->slots[i];struct stat st;struct statx x={0};
++  s->fd=openat(rootFd,s->leaf,O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
++  if(s->fd<0||fallocate(s->fd,FALLOC_FL_KEEP_SIZE,0,(off_t)s->rounded)||
++   ftruncate(s->fd,(off_t)s->bytes)||fsync(s->fd))return r422_metadata_poison();
++  if(s->fd<0||fstat(s->fd,&st)||
++   syscall(SYS_statx,s->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)||
++   !(x.stx_mask&STATX_MNT_ID))return r422_metadata_poison();
++  s->dev=st.st_dev;s->ino=st.st_ino;s->mount=x.stx_mnt_id;
++  if(!r422_metadata_same(s)||fsync(s->fd))return r422_metadata_poison();
++  s->state=R422_META_PHYSICAL;
++ }
++ if(fsync(rootFd))return r422_metadata_poison();
++ /* Private capability fingerprint, NOT an external provider receipt. Actual
++  * authority is the native issuer + exact held FDs + named-edge revalidation. */
++ A24Sha hash;a24sha_init(&hash);
++ a24sha_update(&hash,(const unsigned char *)&p->receipt,sizeof(p->receipt));
++ for(unsigned i=0;i<5;i++)a24sha_update(&hash,
++  (const unsigned char *)&p->slots[i],sizeof(p->slots[i]));
++ a24sha_final(&hash,p->receipt.receiptHash);p->state=R422_META_PHYSICAL;
++ *out=p->receipt;
++ return r422_metadata_verify(out,rootFd,epoch,R402_BUILD_SOURCE_SHA);
++#endif
++}
++static int r422_metadata_consume(const R403LocalReceipt *receipt,unsigned slot,
++ uint64_t *object,uint64_t *reservation,int *fd){
++ R422MetadataPool *p=&metadata_pool422;
++ if(!receipt||slot>=5||!object||!reservation||!fd||
++  !r422_metadata_verify(receipt,p->root.fd,receipt->epoch,receipt->sourceHash))return 0;
++ R422MetadataSlot *s=&p->slots[slot];
++ if(slot==4){
++  struct stat st;struct statx x={0};
++  if(s->state!=R422_META_RESERVED||!p->sequence||
++   p->checkpointPhase!=R403_BOOT_DIRECTORY_INTENT)return 0;
++  if(mkdirat(p->root.fd,s->leaf,0700))return r422_metadata_poison();
++  s->fd=openat(p->root.fd,s->leaf,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
++  if(s->fd<0||fstat(s->fd,&st)||
++   syscall(SYS_statx,s->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)||
++   !(x.stx_mask&STATX_MNT_ID))return r422_metadata_poison();
++  s->dev=st.st_dev;s->ino=st.st_ino;s->mount=x.stx_mnt_id;s->state=R422_META_PHYSICAL;
++  if(!r422_metadata_same(s)||fsync(s->fd)||fsync(p->root.fd))return r422_metadata_poison();
++ }else if(s->state!=R422_META_PHYSICAL)return 0;
++ s->state=R422_META_CONSUMED;
++ *object=s->object;*reservation=s->reservation;*fd=s->fd;
++ return 1; /* borrowed; no duplicate FD, second hold or generation */
++}
++static int r422_metadata_settle(const R403LocalReceipt *receipt,uint64_t sequence,
++ const char *hash,unsigned phase){
++ R422MetadataPool *p=&metadata_pool422;
++ if(!receipt||!sequence||!r40_hash(hash)||sequence<p->sequence||
++  !r422_metadata_verify(receipt,p->root.fd,receipt->epoch,receipt->sourceHash))return 0;
++ if(sequence==p->sequence)return phase==p->checkpointPhase&&!strcmp(hash,p->checkpoint);
++ /* Called only AFTER base and reference journals have completed fsync. */
++ p->sequence=sequence;p->checkpointPhase=phase;
++ memcpy(p->checkpoint,hash,65);p->state=R422_META_SETTLED;
++ return 1;
++}
++#endif
+diff --git a/scripts/p212/build-a422.py b/scripts/p212/build-a422.py
+new file mode 100644
+--- /dev/null
++++ b/scripts/p212/build-a422.py
+@@ -0,0 +1,208 @@
++"""Current-input local source checks. No approved runtime/actor/SQLite launch."""
++import datetime
++import hashlib
++import json
++import os
++import re
++import shutil
++import subprocess
++import sys
++import tarfile
++import zipfile
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[2]
++OUT = Path(sys.argv[1]).resolve()
++assert OUT.parent == ROOT / "generated-artifacts/p212-a422"
++P = ROOT / "artifacts/rahal/lib/rawEvidence/persistence"
++SDK = ROOT / "generated-artifacts/p212-a34/sqlite-sdk"
++NAPI = ROOT / "generated-artifacts/p212-a33/runtime-recovery-public-verifier/headers/node-v26.13.0/include/node"
++RETAINED = ROOT / "generated-artifacts/p212-a33/runtime-recovery-public-verifier"
++TOOL = Path(shutil.which("node")).resolve()
++BUILD = OUT / "build"
++BUILD.mkdir(exist_ok=True)
++ENV = {"PATH": os.environ["PATH"], "HOME": str(ROOT), "LANG": "C", "LC_ALL": "C"}
++LOG = json.loads((OUT / "commands.json").read_text())
++NODE_PIN = "adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0"
++SUPPORT_PIN = "ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e62139"
++ARCHIVE_PIN = "d28a96af6c38596f6d9d97c0ee531c13d238d757742387d1928de822d959e997"
++
++
++def sha(p):
++    return hashlib.file_digest(Path(p).open("rb"), "sha256").hexdigest()
++
++
++def save(name, value):
++    (OUT / name).write_text(json.dumps(value, indent=2) + "\n")
++
++
++def run(name, command, inputs=(), outputs=()):
++    command = list(map(str, command))
++    identity = dict(name=name, command=command,
++                    inputs={str(p): sha(p) for p in sorted(set(map(Path, inputs)))})
++    for old in reversed(LOG):
++        if all(old.get(k) == v for k, v in identity.items()) and old["exitCode"] == 0 and all(
++                Path(p).is_file() and sha(p) == h for p, h in old["outputs"].items()):
++            return Path(old["stdout"]).read_bytes()
++    result = subprocess.run(command, cwd=ROOT, env=ENV, capture_output=True, timeout=240)
++    stem = f"cmd-{len(LOG)+1:03}-{name}"
++    stdout, stderr = OUT / (stem+".stdout"), OUT / (stem+".stderr")
++    stdout.write_bytes(result.stdout)
++    stderr.write_bytes(result.stderr)
++    files = [stdout, stderr] + (list(map(Path, outputs)) if result.returncode == 0 else [])
++    LOG.append(dict(identity, timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat(),
++                    exitCode=result.returncode, stdout=str(stdout), stderr=str(stderr),
++                    outputs={str(p): sha(p) for p in files}))
++    save("commands.json", LOG)
++    assert result.returncode == 0, name + "\n" + result.stderr.decode(errors="replace")[-12000:]
++    return result.stdout
++
++
++def closure(p, seen=None):
++    seen = set() if seen is None else seen
++    p = Path(p).resolve()
++    if p in seen:
++        return seen
++    seen.add(p)
++    for n in re.findall(r'^\s*#\s*include\s*["<]([^">]+)[">]', p.read_text(), re.M):
++        for folder in (p.parent, P, SDK, NAPI):
++            f = folder / n
++            if f.is_file():
++                closure(f, seen)
++                break
++    return seen
++
++
++result = dict(U1="CLOSED", U2="OPEN", U3="NOT_ACTIVATED", U4="NOT_ACTIVATED",
++              sourceComplete=False, acceptanceExecuted=False, runtimeQualified=False,
++              applicationStarted=False, SQLiteOpened=False, providerCalled=False)
++try:
++    # Separate the workspace compiler tool from the explicitly governed runtime.
++    # Do not execute either retained candidate, even to query its version.
++    tool = json.loads(run("static-tool-identity", [TOOL, "-e",
++        "console.log(JSON.stringify({path:process.execPath,version:process.version,role:'STATIC_COMPILER_TOOL_NOT_QUALIFICATION_RUNTIME'}))"], [TOOL]))
++    result["staticCompilerTool"] = tool
++    audit = []
++    for label, p, approved in (
++        ("retained-executable", RETAINED / "runtime/node-v26.13.0-linux-x64/bin/node", NODE_PIN),
++        ("retained-support", Path("/nix/store/55byk2fn6548ni8ibgd2dyzpmk4z180w-gcc-12.2.0-lib/lib/libatomic.so.1"), SUPPORT_PIN),
++        ("official-archive", RETAINED / "node-v26.13.0-linux-x64.tar.xz", ARCHIVE_PIN),
++    ):
++        actual = sha(p)
++        assert actual == run("sha256-"+label, ["sha256sum", p], [p]).split()[0].decode()
++        assert actual == run("openssl-"+label, ["openssl", "dgst", "-sha256", p], [p]).decode().split()[-1]
++        run("file-"+label, ["file", "-L", p], [p])
++        if label != "official-archive":
++            run("ELF-"+label, ["readelf", "-h", "-l", "-d", p], [p])
++        audit.append(dict(role=label, path=str(p), resolved=str(p.resolve()),
++                          measuredSHA256=actual, approvedSHA256=approved,
++                          matches=actual == approved, executed=False))
++    archive = RETAINED / "node-v26.13.0-linux-x64.tar.xz"
++    with tarfile.open(archive, "r:xz") as f:
++        binary = f.extractfile("node-v26.13.0-linux-x64/bin/node")
++        inside = hashlib.file_digest(binary, "sha256").hexdigest()
++    audit.append(dict(role="signed-archive-executable-member", measuredSHA256=inside,
++                      approvedSHA256=NODE_PIN, matches=inside == NODE_PIN, executed=False))
++    # Verify retained signature entirely offline. No key download/import.
++    if shutil.which("gpgv"):
++        home = OUT / "gpgv-empty"
++        home.mkdir(exist_ok=True)
++        run("retained-archive-signature", ["gpgv", "--homedir", home,
++            "--keyring", RETAINED / "release-key.gpg", RETAINED / "SHASUMS256.txt.sig",
++            RETAINED / "SHASUMS256.txt"],
++            [RETAINED / n for n in ("release-key.gpg", "SHASUMS256.txt.sig", "SHASUMS256.txt")])
++    sums = (RETAINED / "SHASUMS256.txt").read_text()
++    assert re.search(r"^"+ARCHIVE_PIN+r"\s+node-v26.13.0-linux-x64.tar.xz$", sums, re.M)
++    save("runtime-identity-reconciliation.json", dict(OwnerPins=dict(
++        executable=NODE_PIN, support=SUPPORT_PIN, archive=ARCHIVE_PIN), observations=audit,
++        disposition="APPROVED_ARTIFACTS_NOT_FOUND_IN_RETAINED_APPROVED_LOCATIONS",
++        runtimeDecisionPending=False, downloaded=False, substituted=False,
++        qualificationExecuted=False))
++    sources = [p for base in (P.parent, ROOT/"scripts/p212") for p in base.rglob("*")
++               if p.is_file() and p.suffix in (".ts", ".mjs", ".c", ".h", ".py")
++               and not any(x in p.parts for x in ("node_modules", "native-artifacts"))]
++    inventory = """
++import fs from 'node:fs';import path from 'node:path';
++import {inventory402,bindingHeader402} from './scripts/p212/allocation-inventory-a402.mjs';
++const r=inventory402(),out=process.argv[1];if(r.errors.length)throw Error(JSON.stringify(r.errors));
++fs.writeFileSync(path.join(out,'current-allocation-inventory.json'),JSON.stringify(r,null,2)+'\\n');
++fs.writeFileSync(path.join(out,'source-bindings.h'),bindingHeader402(r)
++.replace('r402_source_bindings[]=', 'r402_source_bindings[] __attribute__((unused))=')
++.replace('r403_all_sources[]=', 'r403_all_sources[] __attribute__((unused))='));
++console.log(JSON.stringify({sourceSHA256:r.sourceSHA256,sites:r.sites.length,semanticReviewComplete:false}));
++"""
++    result["inventory"] = json.loads(run("current-source-discovery", [TOOL, "--input-type=module",
++        "-e", inventory, OUT], sources, [OUT/"current-allocation-inventory.json", OUT/"source-bindings.h"]))
++    run("compiler", ["cc", "--version"])
++    flags = ["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-mtls-dialect=gnu",
++             "-fstack-usage", "-I", SDK, "-I", NAPI,
++             '-DRAHAL_SOURCE_BINDING_HEADER="'+str(OUT/"source-bindings.h")+'"']
++    for name, shared in (
++        ("connectionHostA29.node.c", True), ("catalogReaderA28.node.c", True),
++        ("catalogCombinedA28.node.c", True), ("inspectionGuardianA27.node.c", False),
++        ("runtimeTraceA28.node.c", False),
++    ):
++        source = P / name
++        target = BUILD / (source.stem+(".so" if shared else ".elf"))
++        extra = ["-fPIC", "-shared"] if shared else []
++        if name == "catalogCombinedA28.node.c":
++            extra += ["-DRAHAL_A30_REGISTERED_CLEANUP"]
++        run("compile-"+name, flags+extra+[source, "-o", target, "-ldl"],
++            closure(source)|{OUT/"source-bindings.h"}, [target])
++        undefined = run("undefined-"+name, ["nm", "-D", "--undefined-only", target], [target]).decode()
++        assert not re.search(r"\bsqlite3_\w+", undefined), undefined
++        if name == "inspectionGuardianA27.node.c":
++            assembly = run("raw-launch-disassembly", ["objdump", "-d",
++                "--disassemble=r416_clone_exec_raw", target], [target]).decode()
++            assert "<r416_clone_exec_raw>:" in assembly and not re.search(r"\b(callq?|@plt)\b", assembly)
++    # Before-images are evidence-only; never restore them over the live project.
++    before = OUT / "entry-layout"
++    before.mkdir(exist_ok=True)
++    with zipfile.ZipFile(OUT/"entry-source.zip") as f:
++        for n in f.namelist():
++            if n.startswith("artifacts/rahal/lib/rawEvidence/") and n.endswith((".h", ".c", ".ts", ".mjs")):
++                path = before/n
++                path.parent.mkdir(parents=True, exist_ok=True)
++                if not path.exists():
++                    path.write_bytes(f.read(n))
++    layout_script = """
++#define main unused_layout_main
++#include "inspectionGuardianA27.node.c"
++#undef main
++char a422_base[sizeof(R403NamespaceImage)];
++char a422_base_hash[offsetof(R403NamespaceImage,sha)+1];
++char a422_object[sizeof(R40LocalObject)];
++char a422_refs[sizeof(R418ReferenceImage)];
++char a422_refs_legacy[sizeof(R420LegacyReferenceImage)];
++"""
++    sizes = {}
++    for label, folder in (("entry", before/str(P.relative_to(ROOT))), ("final", P)):
++        projection = OUT/("layout-"+label+".c")
++        projection.write_text(layout_script)
++        target = BUILD/("layout-"+label+".o")
++        run("layout-compile-"+label, flags+["-Wno-unused-function", "-I", folder,
++            "-c", projection, "-o", target], closure(folder/"inspectionGuardianA27.node.c")|
++            {projection, OUT/"source-bindings.h"}, [target])
++        symbols = run("layout-symbols-"+label, ["nm", "-S", target], [target]).decode()
++        sizes[label] = {m[2]:int(m[1],16) for m in re.finditer(
++            r"^[0-9a-f]+ ([0-9a-f]+) [A-Za-z] (a422_\w+)$", symbols, re.M)}
++    assert len(sizes["entry"]) == 5 and sizes["entry"] == sizes["final"], sizes
++    result["frozenLayouts"] = sizes
++    run("changed-TypeScript", [TOOL, "--experimental-vm-modules",
++        ROOT/"scripts/p212/static-types-a422.mjs", OUT], sources+[OUT/"entry.json"],
++        [OUT/"changed-typescript-semantic.json", OUT/"a30-worker-current.ts"])
++    run("guard-candidate-generation", [TOOL, ROOT/"scripts/p212/guard-candidates-a422.mjs", OUT],
++        sources, [OUT/"R3-guard-candidate-packet.json", OUT/"R3-guard-candidates.NOT-INSTALLABLE.sql"])
++    focused = ROOT/"scripts/p212/focused-a422.c"
++    target = BUILD/"focused-a422"
++    run("compile-new-pure-source-regressions", flags+[focused,"-o",target,"-ldl"],
++        closure(focused)|{OUT/"source-bindings.h"}, [target])
++    run("new-pure-source-regressions", [target], [target])
++    result["focusedPureSourceRegressions"] = True
++    result["errors"] = None
++except Exception as e:
++    result["errors"] = str(e)
++    raise
++finally:
++    save("build-results.json", result)
++print(json.dumps(result))
+diff --git a/scripts/p212/focused-a422.c b/scripts/p212/focused-a422.c
+new file mode 100644
+--- /dev/null
++++ b/scripts/p212/focused-a422.c
+@@ -0,0 +1,41 @@
++/* Pure current-source checks. Never runs Guardian main or initializes SQLite.
++ * Synthetic values exercise the planner, never create provider authority. */
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE
++#endif
++#include <assert.h>
++#include <stdio.h>
++#define main unused_guardian_entry422
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c"
++#undef main
++int main(void){
++ R40ProviderQuantity required[10]={{0}},out[10];
++ R40ProviderBody limits={0};R403LocalReceipt receipt={0};
++ required[R39_CLEANUP_JOURNAL]=(R40ProviderQuantity){.bytes=4096,.inodes=4,.entries=4};
++ required[R39_REGISTRY].bytes=1024;
++ required[R39_SCRATCH]=(R40ProviderQuantity){.inodes=1,.entries=1};
++ limits.categories[R39_CLEANUP_JOURNAL]=(R40ProviderQuantity){
++  .bytes=4096,.metadata=4096,.inodes=4,.entries=4};
++ limits.categories[R39_REGISTRY].bytes=1024;
++ limits.categories[R39_SCRATCH]=(R40ProviderQuantity){
++  .bytes=4096,.metadata=4096,.inodes=1,.entries=1};
++ assert(r422_metadata_quantities(required,&limits,out));
++ assert(out[R39_REGISTRY].bytes==1024&&out[R39_REGISTRY].inodes==0);
++ assert(out[R39_CLEANUP_JOURNAL].inodes==4&&out[R39_SCRATCH].entries==1);
++ required[R39_OTHER].inodes=1;
++ assert(!r422_metadata_quantities(required,&limits,out));required[R39_OTHER].inodes=0;
++ limits.categories[R39_CLEANUP_JOURNAL].inodes=3;
++ assert(!r422_metadata_quantities(required,&limits,out));
++ limits.categories[R39_CLEANUP_JOURNAL].inodes=4;
++ limits.categories[R39_SCRATCH].metadata=0;
++ assert(!r422_metadata_quantities(required,&limits,out));
++ assert(!r422_metadata_verify(NULL,-1,1,"untrusted"));
++ assert(!r422_metadata_consume(NULL,0,NULL,NULL,NULL));
++ assert(!r422_metadata_settle(NULL,1,NULL,R403_BOOT_DIRECTORY_INTENT));
++ /* No issuer/provider installed: MUST refuse before stat/create/allocation. */
++ assert(!r422_metadata_reserve(-1,required,1,2,3,&receipt));
++ assert(metadata_pool422.state==R422_META_EMPTY);
++ assert(provider40.state==R40_PROVIDER_UNKNOWN);
++ puts("PURE_METADATA_PLAN_AND_PRE_EFFECT_REFUSAL_CHECKS_PASSED; NOT_PHYSICAL_QUALIFICATION");
++ return 0;
++}
+diff --git a/scripts/p212/guard-candidates-a422.mjs b/scripts/p212/guard-candidates-a422.mjs
+new file mode 100644
+--- /dev/null
++++ b/scripts/p212/guard-candidates-a422.mjs
+@@ -0,0 +1,96 @@
++/* Data generation only. Parse selected pure draft declarations; NEVER import
++ * application modules, open SQLite, install SQL or evaluate U3 enforcement. */
++import fs from 'node:fs';
++import path from 'node:path';
++import vm from 'node:vm';
++import {createHash} from 'node:crypto';
++import {createRequire} from 'node:module';
++const root=process.cwd(),out=path.resolve(process.argv[2]);
++if(path.dirname(out)!==path.join(root,'generated-artifacts/p212-a422'))throw Error('A422_OUTPUT');
++const ts=createRequire(path.join(root,'package.json'))('typescript');
++const prefix='artifacts/rahal/lib/rawEvidence/persistence/';
++const hash=s=>createHash('sha256').update(s).digest('hex');
++const modelText=fs.readFileSync(prefix+'model.ts','utf8');
++const model=ts.createSourceFile('model.ts',modelText,ts.ScriptTarget.Latest,true);
++const declarations=new Map();
++for(const statement of model.statements)if(ts.isVariableStatement(statement))
++ for(const d of statement.declarationList.declarations)
++  if(ts.isIdentifier(d.name)&&d.initializer)declarations.set(d.name.text,d.initializer);
++const selected=new Map(),pending=new Set();
++function need(name){
++ if(selected.has(name)||pending.has(name))return;
++ const init=declarations.get(name);if(!init)throw Error('MISSING_PURE_MODEL_DATA '+name);
++ pending.add(name);
++ function visit(n){if(ts.isIdentifier(n)&&declarations.has(n.text)&&n.text!==name)need(n.text);ts.forEachChild(n,visit);}
++ visit(init);selected.set(name,init.getText(model));pending.delete(name);
++}
++for(const name of ['INVOCATION_FIELDS','JOURNAL_FIELDS','INVOCATION_BALANCES'])need(name);
++const file=prefix+'guardCatalog.node.ts',text=fs.readFileSync(file,'utf8');
++const parsed=ts.createSourceFile(file,text,ts.ScriptTarget.Latest,true);
++const statements=[];
++for(const s of parsed.statements){
++ if(ts.isImportDeclaration(s))continue;
++ if(ts.isVariableStatement(s)&&s.declarationList.declarations.some(d=>
++   ts.isIdentifier(d.name)&&d.name.text==='RETAINED_NON_TRIGGER_COVERAGE'))break;
++ statements.push(s.getText(parsed));
++}
++const code=[...selected].map(([n,v])=>`const ${n}=${v};`).join('\n')+'\n'+
++ statements.join('\n').replace(/\bexport\s+/g,'')+
++ '\nglobalThis.result=GUARD_DRAFTS;';
++const javascript=ts.transpileModule(code,{compilerOptions:{
++ target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
++const context=vm.createContext({freezeData:value=>value,createHash},
++ {codeGeneration:{strings:false,wasm:false}});
++new vm.Script(javascript,{filename:'selected-pure-guard-data.js'}).runInContext(context,{timeout:2000});
++const candidates=JSON.parse(JSON.stringify(context.result));
++if(candidates.length!==21)throw Error('DRAFT_COUNT_CHANGED_REVIEW_REQUIRED');
++for(const d of candidates){
++ if(hash(d.sql)!==d.sha256)throw Error('DRAFT_SQL_HASH '+d.name);
++ for(const field of ['name','table','timing','event','body','invariant','source'])
++  if(typeof d[field]!=='string'||!d[field])throw Error('INCOMPLETE_DRAFT '+d.name+' '+field);
++ d.operationallyApproved=false;d.installed=false;
++ d.candidateStatus='EXACT_EXISTING_SOURCE_DRAFT_NOT_OPERATIONAL_APPROVAL';
++ d.sourceBinding={path:file,sha256:hash(text)};
++}
++// Preserve the 28 historical proposals as HISTORY, not 28 new trigger grants.
++// These exact names/formula are restated in the retained reconciliation source.
++const historyFile=prefix+'operationalGuards.node.ts';
++const historyText=fs.readFileSync(historyFile,'utf8');
++const historyParsed=ts.createSourceFile(historyFile,historyText,ts.ScriptTarget.Latest,true);
++let proposalRows;
++for(const s of historyParsed.statements)if(ts.isVariableStatement(s))
++ for(const d of s.declarationList.declarations)if(d.name.getText(historyParsed)==='proposalRows'){
++  let v=d.initializer;while(ts.isAsExpression(v))v=v.expression;
++  if(!ts.isArrayLiteralExpression(v))throw Error('HISTORICAL_NAMES_NOT_LITERAL');
++  proposalRows=v.elements.map(e=>e.elements.map(x=>x.text));
++ }
++if(!proposalRows||proposalRows.length!==9)throw Error('HISTORICAL_TABLE_COUNT');
++const historical=proposalRows.flatMap(([table,prefix])=>['INSERT','UPDATE','DELETE'].map(event=>({
++ name:`${prefix}_${event.toLowerCase()}_guard`,table,event,
++ classification:'HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER',
++ sourceDisposition:table==='permits'&&event!=='DELETE'?'replace':'retain',
++ sourceCoverage:(table==='invocation_evidence'&&event==='INSERT')||
++   (table==='invocations'&&event==='UPDATE')?'OPERATION_SPECIFIC_CONDITIONAL':
++   event==='DELETE'||(table==='invocation_evidence'&&event==='UPDATE')?
++   'PERMANENT_DENIAL':'UNRESOLVED_SURFACE_DENIAL',
++ disposition:table==='permits'&&event!=='DELETE'?'REPLACE_OBSOLETE_BODY':'RETAIN_HISTORICAL_IDENTITY_ONLY',
++ operationalApproval:false,source:{path:historyFile,sha256:hash(historyText)},
++})));
++historical.push({name:'v2_invocation_evidence_apply_projection',table:'invocation_evidence',
++ event:'INSERT',classification:'HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER',
++ disposition:'RETAIN_HISTORICAL_IDENTITY_ONLY',operationalApproval:false,
++ sourceDisposition:'retain',sourceCoverage:'OPERATION_SPECIFIC_CONDITIONAL',
++ source:{path:historyFile,sha256:hash(historyText)}});
++const responsibilitiesFile=prefix+'guardResponsibilities.node.ts';
++const requirements=fs.readFileSync(responsibilitiesFile,'utf8');
++const packet={kind:'U2_SOURCE_DRAFT_CANDIDATE_PACKET',installed:false,operationallyApproved:false,
++ candidateSQLCompleteForExisting21Drafts:true,G1G10OperationalCandidateSetComplete:false,
++ candidates,historical,requirements:{path:responsibilitiesFile,sha256:hash(requirements),source:requirements},
++ missing:'Complete operational G1-G10 semantics/approval; existing draft coverage is not that authority.',
++ DDL:{path:prefix+'sqlite.node.ts',sha256:hash(fs.readFileSync(prefix+'sqlite.node.ts'))}};
++fs.writeFileSync(path.join(out,'R3-guard-candidate-packet.json'),JSON.stringify(packet,null,2)+'\n');
++fs.writeFileSync(path.join(out,'R3-guard-candidates.NOT-INSTALLABLE.sql'),
++ '-- SOURCE DRAFTS ONLY. NOT OPERATIONALLY APPROVED. DO NOT INSTALL.\n'+
++ candidates.map(d=>`-- ${d.requirement} ${d.name} ${d.sha256}\n${d.sql};`).join('\n\n')+'\n');
++console.log(JSON.stringify({exactSourceDrafts:candidates.length,historicalClassifications:historical.length,
++ productionSQLExecuted:false,operationalApproval:false}));
+diff --git a/scripts/p212/package-a422.py b/scripts/p212/package-a422.py
+new file mode 100644
+--- /dev/null
++++ b/scripts/p212/package-a422.py
+@@ -0,0 +1,457 @@
++"""Ending source/evidence archive. No Git writes, app startup or qualification."""
++import copy
++import csv
++import difflib
++import hashlib
++import io
++import json
++import re
++import subprocess
++import sys
++import zipfile
++from pathlib import Path
++
++ROOT=Path(__file__).resolve().parents[2]
++OUT=Path(sys.argv[1]).resolve()
++assert OUT.parent==ROOT/"generated-artifacts/p212-a422"
++P="artifacts/rahal/lib/rawEvidence/persistence/"
++MEM=".agents/memory/main-development-workflow.md"
++E=json.loads((OUT/"entry.json").read_text())
++B=json.loads((OUT/"build-results.json").read_text())
++assert B["errors"] is None and B["focusedPureSourceRegressions"]
++G=["git","--no-optional-locks","-c","core.fsmonitor=false","-c",
++   "core.untrackedCache=false","-c","diff.autoRefreshIndex=false"]
++LOG=[]
++
++
++def sha(data):return hashlib.sha256(data).hexdigest()
++def save(name,data):(OUT/name).write_text(json.dumps(data,indent=2)+"\n")
++def table(name,rows):
++    assert rows
++    with (OUT/name).open("w",newline="") as f:
++        w=csv.DictWriter(f,list(rows[0]));w.writeheader();w.writerows(rows)
++def git(label,*args):
++    r=subprocess.run(G+list(args),cwd=ROOT,capture_output=True)
++    a,b=OUT/(label+".stdout"),OUT/(label+".stderr")
++    a.write_bytes(r.stdout);b.write_bytes(r.stderr)
++    LOG.append(dict(command=G+list(args),stdout=str(a),stderr=str(b),exitCode=r.returncode))
++    save("package-commands.json",LOG)
++    assert r.returncode==0,r.stderr.decode()
++    return r.stdout
++
++
++end=dict(branch=git("ending-branch","branch","--show-current").decode().strip(),
++ HEAD=git("ending-HEAD","rev-parse","HEAD").decode().strip(),
++ tree=git("ending-tree","rev-parse","HEAD^{tree}").decode().strip(),
++ status=git("ending-status","status","--porcelain=v1","-uall").decode(),
++ indexSHA256=sha(Path(E["indexPath"]).read_bytes()))
++assert all(end[k]==E[k] for k in ("branch","HEAD","tree","indexSHA256"))
++assert not git("staged","diff","--cached","--name-only")
++git("diff-check","diff","--no-ext-diff","--no-textconv","--check")
++git("changed-name-status","diff","--no-ext-diff","--no-textconv","--name-status")
++git("changed-stat","diff","--no-ext-diff","--no-textconv","--stat")
++changed={}
++for n,h in E["tracked"].items():
++    current=ROOT/n
++    assert current.is_file(),n
++    if sha(current.read_bytes())!=h:
++        assert n.startswith((P,"scripts/p212/")) or n==MEM,n
++        changed[n]=dict(kind="MODIFIED",before=h,after=sha(current.read_bytes()))
++for n in filter(None,git("untracked","ls-files","--others","--exclude-standard","-z").decode().split("\0")):
++    if n not in E["untracked"]:
++        assert n.startswith((P,"scripts/p212/")),n
++        changed[n]=dict(kind="ADDED",before="ABSENT",after=sha((ROOT/n).read_bytes()))
++assert changed
++save("ending.json",dict(end,changedFiles=changed))
++table("changed-files.csv",[dict(path=n,**v) for n,v in sorted(changed.items())])
++before=zipfile.ZipFile(OUT/"entry-source.zip")
++# The protected schema module changes ONLY its explicitly authorized runtime
++# literal. Verify every other byte, not a broad schema-change waiver.
++oldPin=b"0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b"
++newPin=b"adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0"
++schema=P+"sqlite.node.ts"
++assert before.read(schema).replace(oldPin,newPin)==(ROOT/schema).read_bytes()
++protected={n:h for n,h in E["tracked"].items() if n not in changed}
++assert all(sha((ROOT/n).read_bytes())==h for n,h in protected.items())
++save("protected-file-comparison.json",dict(equal=True,unchangedFiles=protected,
++ schemaDeclarationBytesUnchanged=True,schemaModuleAuthorizedDifference="EXECUTABLE_PIN_ONLY",
++ authorizedAgentContext=MEM))
++save("preservation.json",dict(branchUnchanged=True,HEADUnchanged=True,indexUnchanged=True,
++ A421SourcePreservedAtEntry=E["A421Continuity"],historicalReceiptsUnchanged=True,
++ HealthV9=True,HealthV2=True,Task8=True,mobile=True,APIs=True,schema=True,migrations=True,
++ configuration=True,credentials=True,packageAndLockfiles=True,MainPromotion=False,
++ GitWrites=False,serviceRestarts=False,deployment=False,liveDatabaseOrR2=False,
++ providerNetwork=False,SQLiteOpened=False,acceptance=False,runtimeQualification=False))
++diff=git("A422-unified-diff","diff","--no-ext-diff","--no-textconv","--binary","--full-index",E["HEAD"])
++for n,v in sorted(changed.items()):
++    if v["kind"]=="ADDED":
++        diff+=(f"diff --git a/{n} b/{n}\nnew file mode 100644\n"+
++         "".join(difflib.unified_diff([], (ROOT/n).read_text().splitlines(keepends=True),
++                                    fromfile="/dev/null",tofile="b/"+n))).encode()
++(OUT/"complete-source.diff").write_bytes(diff)
++(OUT/"A421-plus-A422.diff").write_bytes(git("cumulative-diff","diff","--no-ext-diff",
++ "--no-textconv","--binary","--full-index","4adadad296a85cb9278d855ffd4673dfb8069618")+b"\n")
++# New source files are untracked and therefore absent from Git's cumulative
++# diff; append their exact additions once.
++with (OUT/"A421-plus-A422.diff").open("ab") as f:
++    for n,v in sorted(changed.items()):
++        if v["kind"]=="ADDED":
++            f.write((f"diff --git a/{n} b/{n}\nnew file mode 100644\n"+
++             "".join(difflib.unified_diff([], (ROOT/n).read_text().splitlines(keepends=True),
++                                        fromfile="/dev/null",tofile="b/"+n))).encode())
++inventory=json.loads((OUT/"current-allocation-inventory.json").read_text())
++assert inventory["sourceSHA256"]==B["inventory"]["sourceSHA256"]
++assert all(sha((ROOT/n).read_bytes())==h for n,h in inventory["files"].items())
++commandValidity=[]
++commands=json.loads((OUT/"commands.json").read_text())
++current={}
++for command in commands:
++    valid=command["exitCode"]==0 and all(Path(n).is_file() and sha(Path(n).read_bytes())==h
++       for n,h in {**command["inputs"],**command["outputs"]}.items())
++    commandValidity.append(dict(name=command["name"],stdout=command["stdout"],current=valid))
++    if valid:current[command["name"]]=command
++required=["compile-"+n for n in ("connectionHostA29.node.c","catalogReaderA28.node.c",
++ "catalogCombinedA28.node.c","inspectionGuardianA27.node.c","runtimeTraceA28.node.c")]
++required+=["current-source-discovery","changed-TypeScript","guard-candidate-generation",
++ "layout-compile-entry","layout-compile-final","new-pure-source-regressions"]
++assert all(n in current for n in required),[n for n in required if n not in current]
++save("command-source-validity.json",commandValidity)
++save("current-input-build-receipts.json",{n:current[n] for n in required})
++
++baseline=ROOT/"generated-artifacts/p212-a421/continuation-1795433042667352141/RAHAL_P2.12_A40.21_SOURCE_AND_CHANGE_PACKAGE.zip"
++assert sha(baseline.read_bytes())=="00fd729726bb3039620fa6478b1f6cb46533de94b8107bc0d71a1c9365fbedb2"
++with zipfile.ZipFile(baseline) as z:
++    assert z.testzip() is None
++    old=json.loads(z.read("evidence/resource-reconciliation.json"))
++    matrix=list(csv.DictReader(io.StringIO(z.read("evidence/construction-matrix.csv").decode())))
++    originalMatrices={n.split("/")[-1]:z.read(n) for n in z.namelist()
++                      if n.startswith("evidence/") and n.endswith("-matrix.csv")}
++    historyChanges=z.read("evidence/complete-source.diff")
++    preservedSources={n[7:]:sha(z.read(n)) for n in z.namelist()
++                      if n.startswith("source/") and not n.endswith("/")}
++save("A421-source-continuity.json",dict(archiveSHA256=sha(baseline.read_bytes()),
++ sourcePaths=preservedSources,entryMatches=True,
++ verifiedAgainstEntrySource=True,legitimateCheckpointDescendant=True))
++(OUT/"historical-A421-complete-source.diff").write_bytes(historyChanges)
++assert len(matrix)==30
++for row in matrix:
++    key=next(str(v) for v in row.values() if re.fullmatch(r"C\d\d",str(v)))
++    specific={"C01":"Added same-engine persistent filename tuple validation.",
++     "C02":"Guarded temporary reopen retained; parent-child generated aliases remain incomplete.",
++     "C15":"A421 generated Worker preserved; actual Inspector controller remains incomplete.",
++     "C16":"Dual-role same-engine Backup remains incomplete; existing fixture route not promoted.",
++     "C17":"Owner before-open refusal preserved; trusted predecessor chain remains incomplete."}
++    row["A422_sourceIncrement"]=specific.get(key,
++       "Preserved prior source; no claim of completed acceptance or implementation.")
++    row["A422_sourceComplete"]=False
++    row["A422_qualification"]="NOT_RUN"
++table("construction-matrix.csv",matrix)
++# Keep all historical matrices with their original contents and labels. They
++# are historical evidence, never current qualification.
++for name,data in originalMatrices.items():
++    (OUT/("historical-A421-"+name)).write_bytes(data)
++
++rows={r["site"]:copy.deepcopy(r) for r in old["sites"]}
++live={s["site"]:s for s in inventory["sites"]}
++for sid,s in live.items():
++    r=rows.setdefault(sid,dict(site=sid,canonical=False,occurrences=[],sourceVariants=[]))
++    r["occurrences"].append(dict(provenance=dict(label="A422_CURRENT_DISCOVERY",
++      sourceSet=inventory["sourceSHA256"]),record=s))
++    r["sourceVariants"]=sorted(set(r.get("sourceVariants",[])+[s["sha256"]]))
++for sid,r in rows.items():
++    r.update(current=sid in live,currentSourceSHA256=live[sid]["sha256"] if sid in live else None,
++      semanticStatus="UNKNOWN_NOT_ADMITTED",missingCostIsZero=False,
++      safeDestructionOrRetirementProven=False)
++save("resource-reconciliation.json",dict(historicalInputs=old["historicalInputs"],
++ A421=dict(union=1038,current=982,canonical=839,historicalNotCurrent=56),
++ currentSourceSHA256=inventory["sourceSHA256"],currentDiscoveryCount=len(live),
++ preservedUnionCount=len(rows),canonicalSites=sum(r["canonical"] for r in rows.values()),
++ historicalNotCurrent=sum(s not in live for s in rows),sourceBoundRegistryComplete=False,
++ accountingComplete=False,sites=[rows[k] for k in sorted(rows)]))
++semantic=[]
++for sid,s in sorted(live.items()):
++    local=s["file"]==P+"localMetadataA422.node.h"
++    semantic.append(dict(site=sid,path=s["file"],SHA256=s["sha256"],line=s["line"],
++     function=s["function"],allocator=s["creator"],dimension=s["allocator"],
++     reachability="CURRENT_CONDITIONAL_NATIVE_BOOTSTRAP" if local else "CURRENT_REACHABILITY_NOT_PROVEN",
++     actor="GUARDIAN" if local else "NOT_PROVEN",phase="BOOTSTRAP" if local else "NOT_PROVEN",
++     bytesOrFiniteBound="Payload uses exact sizeof/rounded journal plan; kernel/allocator overhead UNKNOWN" if local else "UNKNOWN_NOT_ZERO",
++     multiplicity="Four journal files; one separately journaled Scratch directory" if local else "UNKNOWN",
++     liveOverlap="All five holds retained simultaneously" if local else "UNKNOWN",
++     destructor="Whole-graph local cleanup and authenticated provider release; incomplete" if local else "NOT_PROVEN",
++     releaseLifecycle="RETAINED_NOT_RELEASED",preEffectAdmission="R39 + authenticated provider; full source policy required" if local else "UNREVIEWED_ROUTE_NOT_ADMITTED",
++     failure="Quarantine exact holds and descriptors; no retry/free" if local else "Whole-engine admission remains closed",
++     semanticReviewComplete=False,unknownCostIsZero=False))
++table("semantic-allocation-review.csv",semantic)
++
++
++def location(file,needle):
++    text=(ROOT/P/file).read_text();at=text.find(needle)
++    assert at>=0,(file,needle)
++    return dict(source=P+file,line=text[:at].count("\n")+1,needle=needle,
++                SHA256=sha(text.encode()))
++
++
++def statusrow(item,file,needle,status,remaining):
++    return dict(item=item,**location(file,needle),status=status,remaining=remaining,
++                qualified=False,sourceSet=inventory["sourceSHA256"])
++
++
++metadata=[]
++for dimension,scope,remaining in [
++ ("Bytes/extents","Four journals physically preallocated and pinned","All category object pools; complete allocator and physical metadata bounds"),
++ ("Inodes/object slots","Five R39 obligations precede effects; four journal inodes pinned","Dynamic object pools and full terminal reuse"),
++ ("Directory entries","Four exact journal edges verified; Scratch waits for durable DIRECTORY_INTENT","All dynamic parent-child aliases and directory capacity lifecycle"),
++ ("Registry slots","Two fixed embedded regions separately charged","Deletion and whole-graph terminal release"),
++ ("Sideband slots","Two preallocated reference journals retain unchanged v4/v2 layouts","Owner-death restore and complete resource classification"),
++ ("Scratch slots","One held directory plan; mkdir only after settled directory intent","Whole Scratch cleanup/recovery and terminal proof"),
++ ("SHM pages","A421 charged generations and tombstones preserved","SHM metadata pool plus exact kernel/COW and release authority"),
++ ("Generation/owner-death","Exact epoch/ns/generation and single-use slot consumption","Complete crash restore and verified reuse/release"),
++]:
++    metadata.append(dict(dimension=dimension,currentSource=scope,remaining=remaining,
++      **location("localMetadataA422.node.h","static R422MetadataPool"),
++      reserve="CONNECTED_FOR_BOOTSTRAP_SUBSET",verify="CONNECTED_FOR_BOOTSTRAP_SUBSET",
++      consume="CONNECTED_FOR_BOOTSTRAP_SUBSET",settle="AFTER_DURABLE_CHECKPOINT",
++      release="NOT_COMPLETE_HOLDS_RETAINED",complete=False))
++table("metadata-authority-matrix.csv",metadata)
++categories=["MAIN","WAL","SHM","SQLiteTemp","WorkerFiles","Scratch","Registry",
++ "CleanupJournal","RecoveryMetadata","Other"]
++ten=[]
++for category in categories:
++    file="localMetadataA422.node.h" if category in ("Scratch","Registry","CleanupJournal") else "localStorageA40.node.h"
++    ten.append(dict(category=category,actor="GUARDIAN; producer-specific actor integration remains incomplete",
++      namespace="Exact stage/Scratch split retained",identity="Epoch + namespace + generation + named inode + mount",
++      grant="Private physical bootstrap capability" if file.startswith("localMetadata") else "Existing source-token/category native plan",
++      reservation="One R39 issuer; no external receipt fabricated",producer="Bootstrap production caller connected" if file.startswith("localMetadata") else "Not all actual callers connected",
++      lifecycle="Pinned/consumed/checkpointed bootstrap subset" if file.startswith("localMetadata") else "Source implementation partial",
++      cleanup="Terminal whole-graph proof incomplete; holds retained",
++      recovery="Historical receipts preserved; full restore incomplete",
++      terminalDisposition="NOT_RELEASED_OR_REUSABLE",complete=False,
++      **location(file,"r422_metadata_reserve" if file.startswith("localMetadata") else "r420_local_create_kind")))
++table("ten-category-lifecycle-matrix.csv",ten)
++table("VFS-SHM-lifecycle-matrix.csv",[
++ statusrow("Persistent filename API","guardianVfsA405.node.h","r422_vfs_filename405",
++   "CONNECTED_COMPILE_ONLY","Runtime verification; complete generated parent-child aliases"),
++ statusrow("Generated temp identity","guardianServiceA415.node.h","r421_storage_request",
++   "A421_PRESERVED","Physical pool/reuse and complete suffix alias lifecycle"),
++ statusrow("SHM tombstones","guardianSharedA420.node.h","r421_shared_main_graph",
++   "A421_PRESERVED","Metadata/provider release and safely reusable slots"),
++ statusrow("DELETE lifecycle","localStorageA40.node.h","r420_local_release_ticket",
++   "EXISTING_PARTIAL","Whole graph closure and terminal category settlement")])
++blockers=[]
++def blocker(id,kind,title,file,needle,missing):
++    blockers.append(dict(id=id,classification=kind,title=title,**location(file,needle),
++                         remaining=missing,U2Impact="PREVENTS_SOURCE_COMPLETE_OR_QUALIFICATION"))
++blocker("LOCAL-META","LOCAL_ENGINEERING","Complete local metadata lifecycle",
++ "localMetadataA422.node.h","static R422MetadataPool",
++ "Extend physical bootstrap subset to all producers, durable owner-death recovery and independently proven terminal release.")
++blocker("LOCAL-RESOURCE","LOCAL_ENGINEERING","Whole-engine semantic resource model",
++ "inspectionGuardianA27.node.c","production_manifest40",
++ "Review current reachable costs/multiplicities/overlap/destructors including Node/V8, SQLite, OS and loaders; connect all pre-effect points.")
++blocker("LOCAL-TEN","LOCAL_ENGINEERING","All ten production lifecycles",
++ "inspectionGuardianA27.node.c","engine_file_plans40",
++ "Original read-only MAIN, WorkerFiles, Other and all internal producer/cleanup/recovery paths.")
++blocker("LOCAL-ALIASES","LOCAL_ENGINEERING","Complete temporary pool and suffix aliases",
++ "sqliteFilePolicyA420.node.h","r420_temp_kind",
++ "Exact parent-child identities, physical pool allocation, terminal reclamation; no arbitrary filename fallback.")
++blocker("LOCAL-INSPECTOR","LOCAL_ENGINEERING","Trusted real Inspector controller",
++ "inspectionActualA27.node.ts","A24_FIXTURE_POLICY",
++ "Replace fixture admission with trusted one-use capability and actual Guardian-launched generated Worker.")
++blocker("LOCAL-BACKUP","LOCAL_ENGINEERING","Dual-role same-engine Backup",
++ "storeOwnership.node.ts","await backup(stageDb",
++ "Original read-only MAIN and authorized Scratch destination must use separate actual Guardian-VFS handles.")
++blocker("LOCAL-OWNER","LOCAL_ENGINEERING","Trusted Owner predecessor chain",
++ "privateConnectionA29.node.ts","throwBeforeOpening29();",
++ "Actual trusted inspection, source/resource/catalog/profile and namespace proof must precede consuming one-use admission.")
++blocker("LOCAL-ACTORS","LOCAL_ENGINEERING","Secondary actor/runtime composition",
++ "inspectionGuardianA27.node.c","engine_admit39",
++ "Connect roles, sessions, pidfds, termination/reap and complete PT_INTERP/transitive DSO manifest.")
++blocker("LOCAL-SHM","LOCAL_ENGINEERING_AND_KERNEL_AUTHORITY","SHM terminal graph",
++ "guardianSharedA420.node.h","r421_shared_main_graph",
++ "Full local metadata settlement and verified all-holder reclamation; preserve old charges.")
++blocker("B03","EXTERNAL_PROVIDER","Authenticated provider reserve/release",
++ "inspectionGuardianA27.node.c","static R40Provider provider40",
++ "Real reserve/release contract, authenticated canonical receipt schema, verifier/trust root, workspace/volume/filesystem binding and lease/COW semantics.")
++blocker("RUNTIME","ENVIRONMENT_ARTIFACT_UNAVAILABLE","Exact approved artifacts absent at inspected retained locations",
++ "inspectionPins.node.ts","executable:",
++ "Supply existing artifacts matching Owner pins; do not select the measured mismatching candidates or download substitutes.")
++blocker("ORACLE","OWNER_AUTHORITY","Operational Guard Oracle",
++ "operationalGuards.node.ts","operationallyAccepted: false",
++ "Approved complete operational G1-G10 definitions. The 21 exact drafts and 28 historical classifications are not approval.")
++blocker("MAPPING","KERNEL_AUTHORITY_AND_LOCAL_ENGINEERING","Exact mapping and COW authority",
++ "runtimeClosureA28.node.ts","MappingEvidence33",
++ "Exact backing-object identity and admissible COW/kernel observation; historical mismatch refusal remains.")
++blocker("LATER","OWNER_GOVERNED_LATER_GATES","D9A and later semantics",
++ "operationalMutationContract.node.ts","D9",
++ "Exact accepted D9A, Sequence A/B, Survivor, Restore and Unsupported Close semantics where required; no invention or U3 activation.")
++table("remaining-blockers.csv",blockers)
++table("provider-and-owner-input-packet.csv",[b for b in blockers if b["classification"] in
++ ("EXTERNAL_PROVIDER","ENVIRONMENT_ARTIFACT_UNAVAILABLE","OWNER_AUTHORITY","OWNER_GOVERNED_LATER_GATES")])
++table("actor-runtime-matrix.csv",[
++ statusrow(role,"inspectionGuardianA27.node.c","engine_admit39","INCOMPLETE",
++  "Actual role-specific launch/session/descriptor custody, resource admission and terminal reap remain unqualified")
++ for role in ("Owner","Inspector","Worker","Recovery")])
++table("Inspector-Backup-Owner-matrix.csv",[
++ statusrow("Inspector","inspectionActualA27.node.ts","A24_FIXTURE_POLICY","NOT_COMPLETE",
++  "A421 native Reader/Worker preserved, but production controller/capability/launch incomplete."),
++ statusrow("Backup","storeOwnership.node.ts","await backup(stageDb","NOT_COMPLETE",
++  "Existing fixture route is not the required dual-handle original-source-to-Scratch path."),
++ statusrow("Owner","privateConnectionA29.node.ts","throwBeforeOpening29();","CLOSED_GUARD_PRESERVED",
++  "Replacement trusted predecessor is not connected; guard must remain.")])
++table("R3-R4-R5-source-status.csv",[
++ dict(contract="R3_GUARD_CATALOG",state="NOT_COMPLETE",detail="21 exact source draft definitions exported; 28 historical proposals retained; operational G1-G10 incomplete."),
++ dict(contract="R4_SAFE_SCRATCH_INSPECTOR",state="NOT_COMPLETE",detail="Bounded A421 Reader preserved; trusted controller, real child and capability flow incomplete."),
++ dict(contract="R5_PHYSICAL_CATALOG",state="NOT_COMPLETE",detail="9 tables/46 explicit indexes/8 PK indexes/39 FK requirements preserved; complete physical acceptance deferred.")])
++
++pins=[]
++for base,label in ((ROOT/"artifacts/rahal/lib/rawEvidence","ACTIVE_SOURCE_OR_TEST"),
++                   (ROOT/"scripts/p212","TOOLING")):
++    for f in sorted(base.rglob("*")):
++        if f.is_file() and f.suffix in (".ts",".mjs",".c",".h",".py"):
++            for number,line in enumerate(f.read_text().splitlines(),1):
++                if any(pin in line for pin in (oldPin.decode(),newPin.decode(),
++                 "39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621",
++                 "ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e62139")):
++                    kind="Test expectation" if ".test." in f.name or "Focused" in f.name or f.name.startswith("focused") or f.name=="package-a422.py" else \
++                     "Build manifest" if f.name.startswith(("buildA","inspectionBuild")) else \
++                     "Historical tooling not executed" if label=="TOOLING" and f.name!="build-a422.py" else "Active runtime pin"
++                    pins.append(dict(path=str(f.relative_to(ROOT)),line=number,classification=kind,
++                     text=line.strip(),SHA256=sha(f.read_bytes())))
++table("runtime-pin-occurrence-classification.csv",pins)
++assert not any(oldPin.decode() in r["text"] or "39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621" in r["text"]
++ for r in pins if r["path"].startswith(P))
++types=json.loads((OUT/"changed-typescript-semantic.json").read_text())
++assert not types["introduced"]
++report=f"""# A40.22 technical report
++
++## Result
++U1 CLOSED; U2 OPEN; U3/U4 NOT ACTIVATED.
++**U2 source is not complete; no acceptance, runtime qualification or closure is claimed.**
++Application admission CLOSED; native materialization REFUSED; capacity NOT_RESERVED;
++provider authority UNKNOWN; accounting incomplete.
++
++## Continuity
++Entry branch `{E['branch']}`, HEAD `{E['HEAD']}`, tree `{E['tree']}`.
++Index `{E['indexSHA256']}` unchanged. Entry was clean in a legitimate newer
++checkpoint, not the dirty snapshot described in the attachment. All 359 A40.21
++packaged source paths matched byte-for-byte on entry. No archived source was restored.
++Full A422-only and cumulative A421+A422 diffs, before-images and ABSENT records included.
++
++## Actual production construction
++1. Replaced the empty metadata authority with private native reserve/verify/
++   one-use consume/checkpoint settlement callbacks. One R39 issuer acquires all
++   five bootstrap holds before effects; four real journal files are created,
++   preallocated, pinned and identity checked. No duplicate byte reservation.
++2. Scratch has a reserved inode/entry plan, NOT an invented existing inode.
++   Its mkdir remains after the durable DIRECTORY_INTENT checkpoint; the exact
++   new directory FD, namespace and generation pass the original native bind path.
++3. Journal creation failures quarantine and retain exact obligations/descriptors.
++   This is a bootstrap subset, **not** all metadata dimensions or terminal release.
++   Physical allocation still requires independently authenticated B03 bounds;
++   missing provider authority is not replaced with local counters or a self-signed receipt.
++4. Added SQLite's own database/journal/WAL filename tuple validation before a VFS grant.
++   Generated temp aliases are not silently enabled; no default/parent VFS fallback.
++5. Corrected active source/build/test runtime pins to the explicit A40.22 values.
++   Historical receipts remain unchanged. Updated project authority context.
++6. Extended discovery to filesystem metadata/extents/resizing and raw syscalls.
++   The current inventory has {len(live)} sites, and the preserved union has {len(rows)}.
++   Canonical 839 identities and all prior variants remain. Expanded discovery is
++   not a semantic review or an increased resource-term limit.
++7. Generated 21 exact existing draft SQL definitions with verified hashes, all
++   28 historical proposal classifications and G1-G10 source responsibilities.
++   This is not a complete operational Oracle, approval or installed trigger set.
++
++## Runtime reconciliation
++Owner's explicit pins govern active source. The retained executable, archive's
++embedded executable and GCC support library do not match those executable/support
++pins. This is an **artifact availability blocker**, not a request to choose pins.
++Retained official archive hash and signature were checked offline. Actual hashes,
++resolved paths and ELF observations are in runtime-identity-reconciliation.json
++and raw logs. Neither mismatching candidate was executed. No downloads/substitutions.
++Workspace Node 22 is used solely to parse/generate/check source; it is not a
++qualification runtime or evidence for Node 26, SQLite, N-API or runtime authority.
++
++## Permitted verification
++Five current native targets compiled with -Wall -Wextra -Werror. Undefined
++SQLite globals were checked; no second SQLite engine was linked.
++Frozen persisted sizes/offsets matched entry: A403 v2 67968 bytes, object 240,
++reference sideband 62096, legacy reference 32912. Raw launcher disassembled,
++never executed. New pure metadata planner/refusal regression passed; no positive
++physical reservation test, SQLite open, Guardian main or actor launch occurred.
++Changed TypeScript: baseline {len(types['baseline'])}, current {len(types['current'])},
++introduced {len(types['introduced'])}. This is not a clean full typecheck;
++pre-existing diagnostics remain. No full API typecheck was run.
++Exact git diff check and protected hashes passed. Complete raw logs include
++earlier failed compile attempts, plus current-input/staleness classification.
++
++## Unfinished work — not all attributable to B03
++Full local metadata pool/recovery/release; source-bound semantic review and
++pre-effect admission; ten-category producer/cleanup/recovery integration;
++temporary parent-child aliases/physical reuse; real Inspector controller and
++Guardian child; dual-connection original-readonly-MAIN to writable-Scratch backup;
++actual trusted Owner opener; secondary roles and reap; complete runtime/DSO/
++kernel mapping/COW identity; operational Guard rules; complete physical catalog
++comparison and mandatory acceptance remain unfinished.
++The attached directive's requested complete U2 source endpoint was **not reached**.
++remaining-blockers.csv gives exact current source anchors/hashes and distinguishes
++local engineering, external provider, environmental artifact and Owner inputs.
++Unknown resource costs remain UNKNOWN, never zero; successful generation,
++compilation and pure regressions do not admit any application route.
++
++## Deliverable contents
++All relevant ending source, every changed production/tooling file, before-images,
++ABSENT records, full diffs, source hashes, raw commands/exit codes, entry/ending
++identities, protected comparison, C01-C30, semantic/resource inventories,
++metadata/ten-category/VFS/SHM/Inspector/Backup/Owner/actor/R3/R4/R5 matrices,
++candidate packet, runtime reconciliation and consolidated external/Owner packet.
++Matrices explicitly mark incomplete cells, not false PASS placeholders.
++No commits, pushes, history edits, Main promotion, service restart, deployment,
++migration, live DB/R2 call, trigger installation or configuration change occurred.
++"""
++(OUT/"A40.22_TECHNICAL_REPORT.md").write_text(report)
++(OUT/"README.md").write_text("# A40.22 source and change package\n\n"
++ "U2 OPEN. Incomplete source delivery, not qualification or closure.\n\n"
++ "Read A40.22_TECHNICAL_REPORT.md and remaining-blockers.csv. Source drafts are "
++ "NOT INSTALLABLE. UNKNOWN costs are not zero. Historical matrices retain their "
++ "old labels and are not current acceptance. SHA256SUMS covers every other member.\n")
++save("source-identities.json",dict(entry=E["A421Continuity"],
++ endingSourceSetSHA256=inventory["sourceSHA256"],currentSources=inventory["files"]))
++save("closure-state.json",dict(U1="CLOSED",U2="OPEN",U3="NOT_ACTIVATED",
++ U4="NOT_ACTIVATED",sourceComplete=False,applicationAdmission="CLOSED",
++ nativeMaterialization="REFUSED",capacityStatus="NOT_RESERVED",provider="UNKNOWN",
++ accounting=dict(complete=False),acceptanceExecuted=False))
++
++
++def finish_archive(path,members):
++    assert not path.exists(),path
++    checks={}
++    with zipfile.ZipFile(path,"w",zipfile.ZIP_DEFLATED) as z:
++        for name,data in sorted(members.items()):
++            z.writestr(name,data);checks[name]=sha(data)
++        z.writestr("SHA256SUMS","".join(h+"  "+n+"\n" for n,h in sorted(checks.items())))
++    with zipfile.ZipFile(path) as z:
++        assert z.testzip() is None
++        assert len(z.namelist())==len(checks)+1
++        for line in z.read("SHA256SUMS").decode().splitlines():
++            h,n=line.split("  ",1);assert sha(z.read(n))==h,n
++    return dict(path=str(path.relative_to(ROOT)),bytes=path.stat().st_size,SHA256=sha(path.read_bytes()),
++                ZIPIntegrity=True,everyInternalHashVerified=True)
++
++
++sourceMembers={}
++for n,v in changed.items():
++    sourceMembers["changed-source/"+n]=(ROOT/n).read_bytes()
++    if v["kind"]=="MODIFIED":sourceMembers["before-images/"+n]=before.read(n)
++    else:sourceMembers["before-images/"+n+".ABSENT"]=b"ABSENT AT ENTRY\n"
++sourcesZip=finish_archive(OUT/"RAHAL_P2.12_A40.22_CHANGED_SOURCE_FILES.zip",sourceMembers)
++members=dict(sourceMembers)
++for n in inventory["files"]:members["source/"+n]=(ROOT/n).read_bytes()
++for f in OUT.rglob("*"):
++    if f.is_file() and "entry-layout" not in f.parts and f.suffix!=".zip" and "gpgv-empty" not in f.parts:
++        members["evidence/"+str(f.relative_to(OUT))]=f.read_bytes()
++members["evidence/entry-source.zip"]=(OUT/"entry-source.zip").read_bytes()
++members["Owner-directive.txt"]=(ROOT/"attached_assets/Pasted-RAHAL-P2-12-A40-22-U2-REMAINING-SOURCE-COMPLETION-AND-P_1795436970902.txt").read_bytes()
++package=finish_archive(OUT/"RAHAL_P2.12_A40.22_SOURCE_AND_CHANGE_PACKAGE.zip",members)
++save("delivery-receipt.json",dict(package=package,sourceFiles=sourcesZip,changedFiles=len(changed),
++ changedPersistenceFiles=sum(n.startswith(P) for n in changed),sourceComplete=False,U2="OPEN"))
++print((OUT/"delivery-receipt.json").read_text())
+diff --git a/scripts/p212/static-types-a422.mjs b/scripts/p212/static-types-a422.mjs
+new file mode 100644
+--- /dev/null
++++ b/scripts/p212/static-types-a422.mjs
+@@ -0,0 +1,52 @@
++/* Workspace Node compiler tool only; application modules are never imported. */
++import fs from 'node:fs';
++import path from 'node:path';
++import vm from 'node:vm';
++import {createRequire} from 'node:module';
++import {createHash} from 'node:crypto';
++import {pathToFileURL} from 'node:url';
++const root=process.cwd(),out=path.resolve(process.argv[2]);
++if(path.dirname(out)!==path.join(root,'generated-artifacts/p212-a422'))throw Error('A422_OUTPUT');
++const ts=createRequire(path.join(root,'package.json'))('typescript');
++const prefix='artifacts/rahal/lib/rawEvidence/persistence/';
++const entry=JSON.parse(fs.readFileSync(path.join(out,'entry.json'),'utf8'));
++const baseline=path.join(out,'entry-layout');
++const changed=Object.keys(entry.tracked).filter(p=>p.startsWith(prefix)&&p.endsWith('.ts')&&
++ createHash('sha256').update(fs.readFileSync(p)).digest('hex')!==entry.tracked[p]);
++const {integratedWorkerSource29}=await import(pathToFileURL(path.join(root,prefix,'workerTransformA29.node.mjs')));
++const nativeHash=createHash('sha256').update(fs.readFileSync(path.join(out,'build/catalogCombinedA28.node.so'))).digest('hex');
++const virtual=path.join(root,prefix,'workerA422.generated.ts');
++const live=integratedWorkerSource29(path.join(root,prefix),'a30',nativeHash);
++const before=integratedWorkerSource29(path.join(baseline,prefix),'a30',nativeHash);
++fs.writeFileSync(path.join(out,'a30-worker-current.ts'),live);
++for(const p of changed){
++ const source=fs.readFileSync(p,'utf8');
++ const parsed=ts.createSourceFile(p,source,ts.ScriptTarget.Latest,true);
++ if(parsed.parseDiagnostics.length)throw Error(p+': '+JSON.stringify(parsed.parseDiagnostics));
++}
++const js=ts.transpileModule(live,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}});
++new vm.SourceTextModule(js.outputText);
++const options={strict:true,noEmit:true,skipLibCheck:true,target:ts.ScriptTarget.ES2022,
++ module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,
++ allowImportingTsExtensions:true,types:['node'],typeRoots:[path.join(root,'node_modules/@types')]};
++function check(old){
++ const host=ts.createCompilerHost(options),read=host.readFile.bind(host),exists=host.fileExists.bind(host);
++ host.fileExists=f=>path.resolve(f)===virtual||exists(f);
++ host.readFile=f=>{
++  if(path.resolve(f)===virtual)return old?before:live;
++  const relative=path.relative(root,f),saved=path.join(baseline,relative);
++  return old&&relative.startsWith(prefix)&&fs.existsSync(saved)?fs.readFileSync(saved,'utf8'):read(f);
++ };
++ return ts.getPreEmitDiagnostics(ts.createProgram([...changed.map(p=>path.join(root,p)),virtual],options,host)).map(d=>({
++  file:d.file?path.relative(root,d.file.fileName):null,code:d.code,
++  message:ts.flattenDiagnosticMessageText(d.messageText,'\n')}));
++}
++const old=check(true),current=check(false),counts=new Map();
++const key=d=>JSON.stringify([d.file,d.code,d.message]);
++for(const d of old)counts.set(key(d),(counts.get(key(d))??0)+1);
++const introduced=current.filter(d=>{const k=key(d),n=counts.get(k)??0;if(n){counts.set(k,n-1);return false;}return true;});
++const result={compiler:ts.version,changedRoots:changed,baseline:old,current,introduced,
++ fullAPITypecheck:false,applicationExecuted:false,generatedWorkerExecuted:false};
++fs.writeFileSync(path.join(out,'changed-typescript-semantic.json'),JSON.stringify(result,null,2)+'\n');
++console.log(JSON.stringify({changedRoots:changed.length,baseline:old.length,current:current.length,introduced:introduced.length}));
++if(introduced.length)process.exitCode=1;

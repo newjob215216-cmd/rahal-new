@@ -1,0 +1,50 @@
+# Health-relevant writer / lock inventory
+
+**Repository inventory, not an exhaustive runtime issuer attestation.** Search covered typed table references and raw DML in API routes/helpers/scripts, `lib/db` and root scripts. References below identify concrete additional paths beyond Health. Dynamic table helpers, deployed old releases, external scripts and provider actors cannot be declared absent from this search.
+
+Source paths are relative to `artifacts/api-server/src/` unless prefixed otherwise. All can execute concurrently in separate sessions unless a verified shared lock prevents it. “Conditional” means proposed native source protection could cover DML, but current H does not establish it. No row establishes a completed runtime concurrency proof.
+
+| Writer / source | Operation and material | Transaction / actual explicit locks | Implicit locks; proposed coverage; can win after C*? |
+|---|---|---|---|
+| Health current/categories/explanation, `routes/healthIntelligence.ts:173–223,298–301` | Snapshot/category insert/reuse; access reconciliation | Initial reads outside tx; final tx owner state + access/epoch; no C* | Owner-state insert unique/FK, output unique/FK. Current path can persist stale input. Future all output behind equality required. |
+| Health recalculate, same source | Same domain path, rate/in-flight maps not DB locks | Same transaction; coalescing is process-local | Same race; another process not coalesced. |
+| Maintenance completion, `routes/maintenance.ts`, `lib/maintenanceCommand.ts` | Authoritative maintenance row, metadata/completion/verification | Route transaction and owner/root command checks; helper uses caller tx | Record FK/unique and audit/sync writes; conditional root+complete-child protection. Exact cross-command order remains open; no unqualified post-C* guarantee. |
+| Garage maintenance CRUD, `routes/garage.ts:89, resource handlers through 1046` | Dynamic maintenance record create/update/delete including date/mileage/verification | Garage owner serialization, revision checks, transaction handlers | Actual row DML + FK/unique; child deletions matter even beyond loader cap. Conditional; current Health owner lock begins too late. |
+| Sync commands, `routes/sync.ts:115,319` | Ride mileage increment; motorcycle/config/maintenance mutations through command dispatch | Transaction owner lock, command/revision/idempotency work | Multiple tables/FKs/unique; conditional full native protection, not generic revision. Can commit between active initial load and final owner lock. |
+| Ride lifecycle, `routes/ride.ts:140–466` | SAVE inserts ride and increments motorcycle mileage; DELETE/RESTORE/trash affect lifecycle | Transaction first claims sync operation, then session/root-related work; row FOR UPDATE paths | Idempotency unique before later locks plus motorcycle DML. Do not infer owner-first ordering from sync route. Conditional root lock; implicit/order proof open. |
+| History command, `routes/history.ts:334–371` | Insert event/correction/tombstone changes active composition | Transaction owner lock then motorcycle FOR UPDATE | Event/correction FK, idempotency unique. Conditional parent + complete history row coverage; predicate insertion protection required. |
+| User-confirmed OCR, `routes/aiReceipt.ts:221–249` | Proposal commit inserts maintenance record with SELF_REPORTED provenance, VERIFIED_OCR tier | Transaction owner lock, proposal FOR UPDATE, scanner access, motorcycle FOR UPDATE | Maintenance FK/unique, proposal/credits/audit work. A real AI-induced indirect factual writer; conditional coverage, not “AI is harmless.” |
+| AI chat/media, `routes/ai.ts:656–840`, `routes/aiMedia.ts` | Conversations/media/credits; access helper may reconcile garage state | Transactions commonly use owner lock; provider work has separate phases | Not direct Health score writer. User follows advice through normal commands; those commands inherit their writer row. Cleanup/access effects need roster coverage. |
+| Documents/uploads, `routes/storage.ts`, garage dynamic documents | Claims/attachments/private storage; consumed maintenance verification only via separate factual commands | Storage transactions/owner lock; object operations outside database possible | Files themselves not H canonical; evidence-to-maintenance path above is. No object-store lock asserted to protect canonical rows. |
+| Configuration selection, `routes/garage.ts`, `lib/motorcycleIdentity.ts` | Saved configuration association and initial mileage | Garage command transactions/owner serialization; shared identity helper | Root FK/reference checks; conditional root/catalog protection. View-only catalog requests are not config authority. |
+| Catalog requests, `routes/motorcycleCatalog.ts:50–70` | Catalog request row, not direct modification of H selected facts | Direct insert | Not canonical by itself; subsequent importer/admin actions separate. |
+| Manufacturer administration, `routes/manufacturerKnowledge.ts:568–781` | Sources/versions/facts/conflicts add/update/status changes | Transactions; conflict resolution at 779 uses conflict FOR UPDATE; not assumed owner lock | Catalog DML/FKs/unique. Proposed catalog SHARE blocks membership/content mutations; startup/order and all dynamic update targets still need closure. |
+| Catalog import/retirement, `lib/vpicCatalogImporter.ts:195–282` | Configuration inserts/import state; retirement updates supported/deletes configuration | Multiple operations; retirement explicit transaction at 270, no Health owner lock established | Catalog FKs/unique/deletes. Supported flag alone is not read by M tuple lookup; deletion/tuple availability is. Conditional catalog protection, no whole-import atomicity claim. |
+| Ownership transfer, `routes/ownership.ts:50–68` | Change owner/end epoch/start CURRENT epoch | Transfer transaction; owner serialization must be assessed for both principals | Root/epoch FKs/uniques; conditional parent/epoch/access locks. A→B→A must fail E0 even if owner returns. |
+| Bike deletion/restore/purge, `routes/garage.ts` | deleted_at, restored root/children, final purge | Owner-scoped transaction paths; cleanup also callable outside HTTP | Row/FK/trigger work; no broad claim from soft-delete route alone. Full cleanup/transfer lock order still open. |
+| Account deletion, `routes/account.ts:511–591` | Deletes maintenance/history/ownership/access/bikes; authorized purge context | Transaction owner lock at 516; sets foundation purge flag | Broad FK/trigger/delete order and Health history purge scope. Conditional locks may block DML, but full lock-order/victim behavior unresolved. Never treat as ordinary immutable-history writer. |
+| Garage access/state, `lib/garageAccess.ts:35–181`, middleware | Null classifications assigned, promotions, owner-state initialization | Caller transactions; owner-state insert then FOR UPDATE | Unique/FK and other owner-bike row writes. Target-only root lock insufficient; subscription clock expiry requires no writer. |
+| Billing, `routes/billing.ts:256–345` | Verified subscription/entitlement changes alter access | Transactions with owner lock at 257/297/345 | Subscription/entitlement DML/unique/FK; parent+all access rows conditional coverage, natural expiry separately checked. |
+| Simulator registration, `scripts/registerSimulatorMotorcycle.ts` | Bike registration with initial mileage/configuration | Direct script path; full transaction/lock participation not established by route inventory | FK/unique; outside claimed normal route roster until exact execution/authorization/order mapped. Do not assume absent in runtime. |
+| Bootstrap/migration/compatibility, `lib/db/src/phase2.ts:241–256,336–343` | Migration/session advisory lock and compatibility fixture inserts | Migration advisory lock differs from Health; utility/fixture direct SQL | DDL/FK/unique and privileged changes. Not normal application contract; deployment execution/capability must be identified, not counted as routine route coverage. |
+| Background jobs, `index.ts:42–93` | Garage/ride trash purge, media/private cleanup, credit recovery, ride discard | Timers call independent helpers/transactions, not one global Health lock | Material effect varies; garage purge/access effects relevant, file-only cleanup not direct canonical. Transitive helper/issuer and order inventory is still incomplete. |
+| Tests/qualification/import-repair SQL | Test suites and qualification sources can directly modify source/output tables | Independent clients and deliberately adversarial schedules | Not production participants by default; include only if actually capable of reaching accepted target. No blanket coverage. |
+| Old release/external DBA/provider | Arbitrary DML, DDL, maintenance, bypass/disabled triggers | UNKNOWN | Outside proved application contract. Ordinary constrained DML may obey native locks; privileged/autonomous actions not universally fenced. |
+
+## Exact coverage conclusion
+
+This closes the mistaken **route-only/owner-lock-only scope assumption**, not the complete writer-proof gap. In particular, ride idempotency-first work, OCR's additional proposal/credit locks, importer catalog DML and account/cleanup deletion paths must participate in the proof. No evidence here establishes their complete compatible lock order and every implicit acquisition.
+
+Proposed application guarantee is limited to explicitly inventoried accepted-release ordinary DML under verified schema/native locks. Until background transitive helpers, dynamic administrative targets, initialization order and accepted runtime issuer roster are complete, there is **no complete enough application-writer guarantee** to declare sufficiency. Do not claim every writer can no longer win after C*; the conditional native-lock argument in `CSTAR-PROTECTION-DESIGN.md` remains conditional.
+
+```text
+Health V9 = OPEN
+Freshness defect = OPEN
+Population = STOPPED
+Catalog = NOT STARTED
+Final adversarial = NOT STARTED
+H5 = NOT STARTED
+Provider selection = NOT FINAL
+Provisioning = NOT AUTHORIZED
+DESIGN INSUFFICIENT — MORE DESIGN REQUIRED
+```

@@ -1,0 +1,1715 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/buildA28.node.mjs b/artifacts/rahal/lib/rawEvidence/persistence/buildA28.node.mjs
+index 81fa27a587de126f7dcc28adc08e7007194b3e8f..80c6d3f95b05dadaeffb16c5aee9cee414bf1632 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/buildA28.node.mjs
++++ b/artifacts/rahal/lib/rawEvidence/persistence/buildA28.node.mjs
+@@ -34,6 +34,11 @@ if(m.artifacts.runtime.sha256!=='0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb
+  throw new Error('A28_APPROVED_RUNTIME_OR_SUPPORT_IDENTITY');
+ m.artifacts.bundle=artifact(join(out,'worker.cjs'));
+ m.artifacts.extension=artifact(join(out,'catalog-combined.so'));
++for(const name of ['catalogReaderA28.node.c','catalogCombinedA28.node.c','catalogCapture.node.c',
++  'catalogCapture.node.h','catalogLimitsA38.node.h','inspectionSha256A24.node.h',
++  'guardianVfsA405.node.h','sqliteEngineIdentityA407.node.h']){
++  const path=join(p,name);m.inputs[path]={sha256:sha(path),bytes:statSync(path).size};
++}
+ for(const [name]of Object.entries(built.metafile.inputs)){
+   if(name==='<stdin>'||name==='inspectionProcessA28.generated.ts')continue;
+   const path=resolve(name);if(existsSync(path))m.inputs[path]={sha256:sha(path),bytes:statSync(path).size};
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/buildA29.node.mjs b/artifacts/rahal/lib/rawEvidence/persistence/buildA29.node.mjs
+index f4393f500208b4e5d4ab8be1e0472ff7151d7d0a..9eee097a183b6cef5f5808e8713fca36f1175a94 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/buildA29.node.mjs
++++ b/artifacts/rahal/lib/rawEvidence/persistence/buildA29.node.mjs
+@@ -42,6 +42,15 @@ if(version==='a30'){
+ if(m.artifacts.runtime.sha256!=='0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b'||
+  m.artifacts.atomic.sha256!=='39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621')throw new Error('A29_APPROVED_IDENTITIES');
+ m.artifacts.bundle=item(join(out,'worker.cjs'));m.artifacts.extension=item(join(out,'combined.so'));
++// Bind the native catalog translation units AND their private header closure.
++// JS bundler metadata cannot account for C includes. Older source receipts
++// remain historical; rebuilding must not silently omit the new VFS/engine pins.
++for(const name of ['catalogReaderA28.node.c','catalogCombinedA28.node.c','catalogCapture.node.c',
++  'catalogCapture.node.h','catalogLimitsA38.node.h','inspectionSha256A24.node.h',
++  'guardianVfsA405.node.h','sqliteEngineIdentityA407.node.h',
++  ...(version==='a30'?['scratchCloseA30.node.c']:[])]){
++  const f=join(p,name);m.inputs[f]={sha256:sha(f),bytes:statSync(f).size};
++}
+ // Current source provenance; unchanged baseline source claims are not recycled
+ // for authorized Store/Repository integrations.
+ for(const name of Object.keys(m.inputs))if(existsSync(name))m.inputs[name]={sha256:sha(name),bytes:statSync(name).size};
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/catalogCapture.node.c b/artifacts/rahal/lib/rawEvidence/persistence/catalogCapture.node.c
+index e5bcf928bf0f26101945a86444ecf5f30445d121..4e6582124e2495265cefb7384be09f33dcb5bac6 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/catalogCapture.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/catalogCapture.node.c
+@@ -9,13 +9,19 @@ SQLITE_EXTENSION_INIT1
+ #include <stdio.h>
+ #include <limits.h>
+ #include "catalogCapture.node.h"
++#include "sqliteEngineIdentityA407.node.h"
+ 
+ typedef struct {
+   sqlite3 *db;
+   uint64_t cap, cell, rowcap, cellcap;
+   uint64_t bytes, rows, cells, logical, largest;
+-  int configured, measured, consumed;
++  int configured, measured, consumed,refs;
+ } A22;
++/* RESOURCE-U2-R3 payload only: the private sequential Inspector uses one
++ * process-image workspace. No sqlite3_malloc fallback. SQLite UDF/statement/
++ * parser overhead is separate, not accepted as zero or a whole-engine bound. */
++static A22 capture_workspace407;
++static atomic_flag capture_claim407=ATOMIC_FLAG_INIT;
+ static void be(unsigned char *p, uint64_t n, unsigned size) {
+   while (size) { p[--size]=(unsigned char)n; n>>=8; }
+ }
+@@ -175,31 +181,41 @@ static void capture(sqlite3_context *ctx,int argc,sqlite3_value **argv) {
+   memcpy(out,"RAHAL22\0",8);be(out+8,1,4);be(out+12,A22_PROJECTIONS,4);be(out+16,t.bytes,8);be(out+24,t.rows,8);
+   sqlite3_result_blob64(ctx,out,t.bytes,sqlite3_free);
+ }
+-static void destroy(void *p) { sqlite3_free(p); }
++static void destroy(void *p) {
++  A22 *s=p;
++  if(--s->refs)return;
++  memset(s,0,sizeof(*s));
++  atomic_flag_clear_explicit(&capture_claim407,memory_order_release);
++}
+ #ifdef _WIN32
+ __declspec(dllexport)
+ #endif
+ int sqlite3_catalogcapture_init(sqlite3 *db,char **error,const sqlite3_api_routines *api) {
+-  SQLITE_EXTENSION_INIT2(api);
++  int binding=r407_sqlite_bind_engine(api);if(binding!=SQLITE_OK)return binding;
+   if (sqlite3_libversion_number()!=3054000 ||
+       strcmp(sqlite3_sourceid(),"2026-10-09 15:46:58 be8d059e9a49089ab2dce5ed26dd87aaf598fdc5fbe0b107c0dd758464bcd5e3")) {
+-    *error=sqlite3_mprintf("A22_EXACT_EMBEDDED_SQLITE_REQUIRED");return SQLITE_MISMATCH;
++    if(error)*error=sqlite3_mprintf("A22_EXACT_EMBEDDED_SQLITE_REQUIRED");
++    return SQLITE_MISMATCH;
+   }
+-  A22 *s=sqlite3_malloc64(sizeof(*s)); if (!s) return SQLITE_NOMEM;
+-  memset(s,0,sizeof(*s));s->db=db;
+-  /* Each function shares connection-private state. Destructor registered only
+-   * on the final owner function; SQLite closes all statements before db close. */
+-  int flags=SQLITE_UTF8|SQLITE_DIRECTONLY,rc;
+-  rc=sqlite3_create_function_v2(db,"a22_capture",0,flags,s,capture,0,0,destroy);
+-  if (rc!=SQLITE_OK) return rc; /* SQLite invoked destroy on failure. */
+-  rc=sqlite3_create_function(db,"a22_configure",5,flags,s,configure,0,0);
+-  if (rc==SQLITE_OK) rc=sqlite3_create_function(db,"a22_preflight",0,flags,s,preflight,0,0);
+-  if (rc==SQLITE_OK) rc=sqlite3_create_function(db,"a23_limit",2,flags,s,a23limit,0,0);
+-  if (rc!=SQLITE_OK) {
+-    sqlite3_create_function(db,"a22_configure",5,flags,0,0,0,0);
+-    sqlite3_create_function(db,"a22_preflight",0,flags,0,0,0,0);
+-    sqlite3_create_function(db,"a23_limit",2,flags,0,0,0,0);
+-    sqlite3_create_function_v2(db,"a22_capture",0,flags,0,0,0,0,0);
++  if(atomic_flag_test_and_set_explicit(&capture_claim407,memory_order_acquire))return SQLITE_BUSY;
++  A22 *s=&capture_workspace407;memset(s,0,sizeof(*s));s->db=db;s->refs=1;
++  /* ALL four functions retain state. A prepared configure/preflight/limit
++   * statement may outlive replacement of capture; one sole destructor would
++   * release its userdata too early. SQLite owns each v2-destructor reference,
++   * including when registration fails. */
++  const char *names[]={"a22_capture","a22_configure","a22_preflight","a23_limit"};
++  const int argc[]={0,5,0,2};
++  void (*fn[])(sqlite3_context*,int,sqlite3_value**)={capture,configure,preflight,a23limit};
++  int flags=SQLITE_UTF8|SQLITE_DIRECTONLY,rc=SQLITE_OK;
++  for(unsigned i=0;i<4;i++){
++    s->refs++;
++    rc=sqlite3_create_function_v2(db,names[i],argc[i],flags,s,fn[i],0,0,destroy);
++    if(rc!=SQLITE_OK){
++      for(unsigned j=0;j<i;j++)
++        sqlite3_create_function_v2(db,names[j],argc[j],flags,0,0,0,0,0);
++      break;
++    }
+   }
++  destroy(s);
+   return rc;
+ }
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/catalogCombinedA28.node.c b/artifacts/rahal/lib/rawEvidence/persistence/catalogCombinedA28.node.c
+index d42af0d4dea154dcf2672c3e8c81a3e79c982e12..47675be743ee7584fc145f7d8bdb4b000678af74 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/catalogCombinedA28.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/catalogCombinedA28.node.c
+@@ -18,7 +18,13 @@ int sqlite3_catalog28_init(sqlite3 *db,char **error,const sqlite3_api_routines *
+   if(rc!=SQLITE_OK)return rc;
+   rc=sqlite3_catalogreader28_init(db,error,api);
+ #ifdef RAHAL_A30_REGISTERED_CLEANUP
+-  if(rc==SQLITE_OK)rc=sqlite3_create_function(db,"a30_scratch_close_policy",0,SQLITE_UTF8|SQLITE_DIRECTONLY,NULL,scratch_close_policy30,NULL,NULL);
++  /* Reader's process-resident VFS code requires permanent DSO retention.
++   * SQLITE_OK_LOAD_PERMANENTLY is success, not a reason to skip cleanup UDFs
++   * or downgrade the final return code to an unloadable SQLITE_OK. */
++  if(rc==SQLITE_OK||rc==SQLITE_OK_LOAD_PERMANENTLY){
++    int cleanup=sqlite3_create_function(db,"a30_scratch_close_policy",0,SQLITE_UTF8|SQLITE_DIRECTONLY,NULL,scratch_close_policy30,NULL,NULL);
++    if(cleanup!=SQLITE_OK)return cleanup;
++  }
+ #endif
+   return rc;
+ }
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c b/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
+index d40ccbc6917c58955713ad43385c71aa93eeb91f..961bdf8c5495e82b3c77505647222db49c035716 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
+@@ -9,17 +9,20 @@ SQLITE_EXTENSION_INIT1
+ #include <stdint.h>
+ #include <string.h>
+ #include <stdio.h>
++#include <stdarg.h>
+ #include <stdatomic.h>
+ #include "catalogCapture.node.h"
+ #include "inspectionSha256A24.node.h"
+ #include "catalogLimitsA38.node.h"
+ #include "guardianVfsA405.node.h"
++#include "sqliteEngineIdentityA407.node.h"
+ #define ROWMAX 65536
+ #define CELLMAX 32768
+ #define TOTALMAX (262144-32)
+ typedef struct {
+   sqlite3 *db;sqlite3_stmt *stmt;unsigned p,width,expected,count;
+   uint64_t bytes,rows,cells;int state,failed,refs;
++  uint64_t preflightBytes,preflightRows;
+   sqlite3_int64 changes;A24Sha hash;
+   unsigned char row[ROWMAX];
+ } Reader;
+@@ -30,7 +33,6 @@ typedef struct {
+  * separate UNKNOWN R3 terms, not zero. */
+ static Reader reader_arena405;
+ static atomic_flag reader_claim405=ATOMIC_FLAG_INIT;
+-static _Atomic(const sqlite3_api_routines *) reader_engine_api405;
+ static void put(unsigned char *b,uint64_t v,unsigned n){while(n){b[--n]=(unsigned char)v;v>>=8;}}
+ static int utf8(const unsigned char *p,unsigned n){
+   for(unsigned i=0;i<n;){
+@@ -81,9 +83,92 @@ static int consistent(Reader *s){
+   return !s->failed&&!sqlite3_get_autocommit(s->db)&&sqlite3_total_changes64(s->db)==s->changes&&
+     catalog_limits38_check(s->db,0);
+ }
++/* LOCKSTEP-U2-R4: every projection is measured in this same private read
++ * transaction BEFORE the caller allocates the observation arena or requests
++ * a single row blob. SQLite LIMIT_LENGTH/SQL_LENGTH/SCHEMA still precede
++ * this SQL. These scalar aggregates do NOT prove RESOURCE-U2-R3's internal
++ * SQLite parser/pager/conversion allocation bounds. No engine-bound claim. */
++static int append407(char *out,size_t cap,size_t *at,const char *format,...){
++  if(*at>=cap)return 0;
++  va_list args;va_start(args,format);
++  int n=vsnprintf(out+*at,cap-*at,format,args);va_end(args);
++  if(n<0||(size_t)n>=cap-*at)return 0;
++  *at+=(size_t)n;return 1;
++}
++static int preflight407(Reader *s){
++  uint64_t total=0,rows=0;
++  for(unsigned p=0;p<86;p++){
++    char base[512],sql[8192];unsigned width,expected;size_t at=0;
++    if(!query(p,base,&width,&expected)||!width||width>8)return 0;
++    if(p==0||p>=84){
++      sqlite3_stmt *scalar=NULL;
++      if(sqlite3_prepare_v3(s->db,base,-1,0,&scalar,NULL)!=SQLITE_OK||!scalar){
++        if(scalar)sqlite3_finalize(scalar);
++        return 0;
++      }
++      int ok=sqlite3_step(scalar)==SQLITE_ROW&&
++        sqlite3_column_type(scalar,0)==SQLITE_INTEGER;
++      sqlite3_int64 value=ok?sqlite3_column_int64(scalar,0):0;
++      ok=ok&&value>=-A22_SAFE&&value<=A22_SAFE&&(!p?value==0:1)&&
++        sqlite3_step(scalar)==SQLITE_DONE;
++      if(sqlite3_finalize(scalar)!=SQLITE_OK)ok=0;
++      if(!ok||total>TOTALMAX-25)return 0;
++      total+=25;rows++;continue;
++    }
++    if(!append407(sql,sizeof(sql),&at,"WITH p("))return 0;
++    for(unsigned col=0;col<width;col++)
++      if(!append407(sql,sizeof(sql),&at,"%sc%u",col?",":"",col))return 0;
++    if(!append407(sql,sizeof(sql),&at,") AS (SELECT * FROM (%s) LIMIT %u) SELECT count(*),coalesce(max(",
++      base,expected+1))return 0;
++    /* Per-cell byte maximum, then total wire bytes, largest wire row, and
++     * exact allowed storage classes/safe integers. Never return raw values. */
++    if(width>1&&!append407(sql,sizeof(sql),&at,"max("))return 0;
++    for(unsigned col=0;col<width;col++)
++      if(!append407(sql,sizeof(sql),&at,"%sCASE typeof(c%u) WHEN 'text' THEN length(CAST(c%u AS BLOB)) WHEN 'integer' THEN 8 ELSE 0 END",
++        col?",":"",col,col))return 0;
++    if(width>1&&!append407(sql,sizeof(sql),&at,")"))return 0;
++    if(!append407(sql,sizeof(sql),&at,"),0),coalesce(sum(%u",width*5))return 0;
++    for(unsigned col=0;col<width;col++)
++      if(!append407(sql,sizeof(sql),&at,"+CASE typeof(c%u) WHEN 'text' THEN length(CAST(c%u AS BLOB)) WHEN 'integer' THEN 8 ELSE 0 END",col,col))return 0;
++    if(!append407(sql,sizeof(sql),&at,"),0),coalesce(max(%u",width*5))return 0;
++    for(unsigned col=0;col<width;col++)
++      if(!append407(sql,sizeof(sql),&at,"+CASE typeof(c%u) WHEN 'text' THEN length(CAST(c%u AS BLOB)) WHEN 'integer' THEN 8 ELSE 0 END",col,col))return 0;
++    if(!append407(sql,sizeof(sql),&at,"),0),coalesce(max("))return 0;
++    for(unsigned col=0;col<width;col++){
++      if(!append407(sql,sizeof(sql),&at,"%s(typeof(c%u) NOT IN (",col?" OR ":"",col))return 0;
++      int comma=0;
++      const int kinds[]={SQLITE_NULL,SQLITE_INTEGER,SQLITE_TEXT};
++      const char *names[]={"null","integer","text"};
++      for(unsigned k=0;k<3;k++)if(storage(p,col,kinds[k])){
++        if(!append407(sql,sizeof(sql),&at,"%s'%s'",comma?",":"",names[k]))return 0;
++        comma=1;
++      }
++      if(!comma||!append407(sql,sizeof(sql),&at,") OR (typeof(c%u)='integer' AND c%u NOT BETWEEN -9007199254740991 AND 9007199254740991))",col,col))return 0;
++    }
++    if(!append407(sql,sizeof(sql),&at,"),0) FROM p"))return 0;
++    sqlite3_stmt *stmt=NULL;const char *tail=NULL;
++    if(sqlite3_prepare_v3(s->db,sql,-1,0,&stmt,&tail)!=SQLITE_OK||!stmt||!tail||*tail){
++      if(stmt)sqlite3_finalize(stmt);
++      return 0;
++    }
++    int ok=sqlite3_step(stmt)==SQLITE_ROW;
++    sqlite3_int64 v[5]={0};
++    for(unsigned k=0;ok&&k<5;k++){
++      ok=sqlite3_column_type(stmt,k)==SQLITE_INTEGER;
++      v[k]=sqlite3_column_int64(stmt,k);if(v[k]<0)ok=0;
++    }
++    ok=ok&&v[0]==expected&&v[1]<=CELLMAX&&v[3]<=ROWMAX&&!v[4]&&
++      sqlite3_step(stmt)==SQLITE_DONE;
++    if(sqlite3_finalize(stmt)!=SQLITE_OK)ok=0;
++    if(!ok||total>TOTALMAX-12||(uint64_t)v[2]>TOTALMAX-total-12||
++      rows>8192-(uint64_t)expected)return 0;
++    total+=12+(uint64_t)v[2];rows+=expected;
++  }
++  s->preflightBytes=total;s->preflightRows=rows;return 1;
++}
+ static void begin(sqlite3_context *c,int argc,sqlite3_value **argv){
+   (void)argc;(void)argv;Reader *s=sqlite3_user_data(c);
+-  if(s->state||sqlite3_get_autocommit(s->db)){fail(c,s,"A28_PRIVATE_READ_TRANSACTION_REQUIRED");return;}
++  if(s->failed||s->state||sqlite3_get_autocommit(s->db)){fail(c,s,"A28_PRIVATE_READ_TRANSACTION_REQUIRED");return;}
+   /* Bounds precede statement preparation/row stepping. These do not prove
+    * complete SQLite heap admission; requireA22MemoryAdmission stays intact. */
+   if(!catalog_limits38_check(s->db,0)){fail(c,s,"A38_CATALOG_LIMIT_PROFILE_CHANGED");return;}
+@@ -107,6 +192,7 @@ static void begin(sqlite3_context *c,int argc,sqlite3_value **argv){
+     sqlite3_column_int(inventory,3)==0&&sqlite3_column_int(inventory,4)==0&&sqlite3_step(inventory)==SQLITE_DONE;
+   sqlite3_finalize(inventory);
+   if(!inventory_ok){fail(c,s,"A34_EXACT_PHYSICAL_INVENTORY");return;}
++  if(!preflight407(s)){fail(c,s,"A407_PREMATERIALIZATION_CATALOG_BOUND");return;}
+   s->changes=sqlite3_total_changes64(s->db);s->state=1;a24sha_init(&s->hash);sqlite3_result_int(c,ROWMAX);
+ }
+ static void send(sqlite3_context *c,Reader *s,unsigned length){
+@@ -171,7 +257,8 @@ static void next(sqlite3_context *c,int argc,sqlite3_value **argv){
+ }
+ static void finish(sqlite3_context *c,int argc,sqlite3_value **argv){
+   (void)argc;(void)argv;Reader *s=sqlite3_user_data(c);
+-  if(!consistent(s)||s->state!=3||s->stmt||s->p!=86){fail(c,s,"A28_INCOMPLETE_OBSERVATION");return;}
++  if(!consistent(s)||s->state!=3||s->stmt||s->p!=86||
++    s->bytes!=s->preflightBytes||s->rows!=s->preflightRows){fail(c,s,"A28_INCOMPLETE_OBSERVATION");return;}
+   char hash[65],receipt[256];a24sha_final(&s->hash,hash);s->state=4;
+   int n=snprintf(receipt,sizeof(receipt),"{\"abi\":\"RAHAL28/ROW-BODY/1\",\"bodyBytes\":%llu,\"rows\":%llu,\"cells\":%llu,\"sha256\":\"%s\",\"projections\":86}",
+     (unsigned long long)s->bytes,(unsigned long long)s->rows,(unsigned long long)s->cells,hash);
+@@ -186,10 +273,7 @@ __attribute__((visibility("default")))
+ int sqlite3_catalogreader28_init(sqlite3 *db,char **error,const sqlite3_api_routines *api){
+   /* A process-resident VFS must not subsequently be rebound to another
+    * SQLite API table, even one reporting equal version/source strings. */
+-  const sqlite3_api_routines *expected=NULL;
+-  if(!api||(!atomic_compare_exchange_strong(&reader_engine_api405,&expected,api)&&expected!=api))
+-    return SQLITE_MISMATCH;
+-  SQLITE_EXTENSION_INIT2(api);
++  int bound=r407_sqlite_bind_engine(api);if(bound!=SQLITE_OK)return bound;
+   if(sqlite3_libversion_number()!=3054000||strcmp(sqlite3_sourceid(),"2026-10-09 15:46:58 be8d059e9a49089ab2dce5ed26dd87aaf598fdc5fbe0b107c0dd758464bcd5e3")){
+     *error=sqlite3_mprintf("A28_EXACT_RETAINED_ENGINE_REQUIRED");return SQLITE_MISMATCH;
+   }
+@@ -209,17 +293,17 @@ int sqlite3_catalogreader28_init(sqlite3 *db,char **error,const sqlite3_api_rout
+     s->refs++;int rc=sqlite3_create_function_v2(db,names[i],0,SQLITE_UTF8|SQLITE_DIRECTONLY,s,functions[i],0,0,destroy);
+     if(rc!=SQLITE_OK){for(unsigned j=0;j<i;j++)sqlite3_create_function_v2(db,names[j],0,SQLITE_UTF8,0,0,0,0,0);destroy(s);return rc;}
+   }
+-  /* Register only after successful initialization. A VFS outlives a Database
++  /* A VFS outlives a Database
+    * connection: returning ordinary SQLITE_OK would let connection-close
+    * unload the DSO while SQLite still retained pointers into it. SQLite's
+    * documented permanent-load result retains this exact image for the
+    * process lifetime (an R3 obligation, not free memory on Reader close).
+    * No default replacement, bootstrap connection or host authority is issued.
+-   * The absent private Guardian transport keeps VFS access refused. */
+-  int vfs405=r405_vfs_register405(NULL);
+-  if(vfs405!=SQLITE_OK){
+-    for(unsigned i=0;i<3;i++)sqlite3_create_function_v2(db,names[i],0,SQLITE_UTF8,0,0,0,0,0);
+-    destroy(s);return vfs405;
+-  }
++   * No null-host registration: it poisoned future authenticated registration.
++   * Reader loading is not a VFS authority handshake. Until the real native
++   * host installs this non-default VFS BEFORE the target database opens,
++   * SQLite cannot select it. There is no JS/SQL host setter or default fallback.
++   */
++  (void)r405_vfs_register405;
+   destroy(s);return SQLITE_OK_LOAD_PERMANENTLY;
+ }
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/cowObserverA40.node.h b/artifacts/rahal/lib/rawEvidence/persistence/cowObserverA40.node.h
+index 4db4d9f3fc4797c5091820b2750b21bbf8055cf3..25dc7166481530ea6db1833691a4d516a8fc3f92 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/cowObserverA40.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/cowObserverA40.node.h
+@@ -7,6 +7,7 @@
+ #include <linux/fs.h>
+ #include <sys/ioctl.h>
+ #include "cowUffdDeviceA405.node.h"
++#include "cowUffdUserModeA407.node.h"
+ #define R40_PAGE_REGIONS 256
+ #define R405_COW_EVENTS 64
+ typedef struct {
+@@ -19,16 +20,19 @@ typedef struct {
+   unsigned beforeCount,afterCount,armed,quarantined;
+   RahalA405Uffd device;
+   R405CowEvent events[R405_COW_EVENTS];unsigned eventCount,rangeInvalidated;
++  unsigned userModeOnly;
+ } R40Cow;
+-static inline int r40_cow_open(R40Cow *o,uint64_t epoch){
++static inline int r407_cow_open_route(R40Cow *o,uint64_t epoch,unsigned userModeOnly){
+   memset(o,0,sizeof(*o));o->uffd=o->pagemap=-1;
+   o->device.fd=o->device.device_fd=-1;
+   long page=sysconf(_SC_PAGESIZE);if(!epoch||page<=0){errno=EINVAL;return 0;}
+   o->actor=getpid();o->epoch=epoch;o->page=(uint64_t)page;
++  o->userModeOnly=userModeOnly;
+   uint64_t required=UFFD_FEATURE_PAGEFAULT_FLAG_WP|UFFD_FEATURE_WP_UNPOPULATED|
+     UFFD_FEATURE_WP_ASYNC|UFFD_FEATURE_EVENT_FORK|UFFD_FEATURE_EVENT_REMAP|
+     UFFD_FEATURE_EVENT_UNMAP|UFFD_FEATURE_EVENT_REMOVE;
+-  int opened=rahal_a405_uffd_open_device(required,&o->device);
++  int opened=userModeOnly?rahal_a407_uffd_open_usermode_once(required,&o->device):
++    rahal_a405_uffd_open_device(required,&o->device);
+   o->uffd=o->device.fd;
+   if(opened)goto refused;
+   o->pagemap=open("/proc/self/pagemap",O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+@@ -38,6 +42,12 @@ refused:
+   o->quarantined=1; /* descriptors retained for native cleanup; no blind retry */
+   return 0;
+ }
++static inline int r40_cow_open(R40Cow *o,uint64_t epoch){
++  return r407_cow_open_route(o,epoch,0);
++}
++static inline int r407_cow_open_usermode(R40Cow *o,uint64_t epoch){
++  return r407_cow_open_route(o,epoch,1);
++}
+ /* Bounded nonblocking event drain. A fork notification gives a new UFFD,
+  * not a child PID. Preserve it for the native causal tracer; never infer mm
+  * lineage from event order. Remap/unmap/remove invalidates the armed range
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/cowUffdDeviceA405.node.c b/artifacts/rahal/lib/rawEvidence/persistence/cowUffdDeviceA405.node.c
+index 0f4995994b0916639caae6077271e4c1c3c48576..2ea301709a1315e28ce01977d6bb162998fc95f9 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/cowUffdDeviceA405.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/cowUffdDeviceA405.node.c
+@@ -9,6 +9,32 @@
+ #include <unistd.h>
+ #include <errno.h>
+ #include <string.h>
++#include <stdatomic.h>
++#include <sys/syscall.h>
++#include "cowUffdUserModeA407.node.h"
++
++static atomic_flag usermode_attempt407=ATOMIC_FLAG_INIT;
++int rahal_a407_uffd_open_usermode_once(uint64_t required,RahalA405Uffd *out){
++  if(!out){errno=EINVAL;return -1;}
++  memset(out,0,sizeof(*out));out->fd=out->device_fd=-1;
++  out->requested_features=required;
++  if(atomic_flag_test_and_set_explicit(&usermode_attempt407,memory_order_acq_rel)){
++    errno=EALREADY;return -1;
++  }
++  /* Explicit new Owner authorization, not an automatic device fallback.
++   * UFFD_USER_MODE_ONLY excludes kernel-origin faults. Negotiation of a
++   * feature bit does not enlarge that coverage. */
++  out->fd=(int)syscall(SYS_userfaultfd,UFFD_USER_MODE_ONLY|O_CLOEXEC|O_NONBLOCK);
++  if(out->fd<0)return -1;
++  struct uffdio_api api={.api=UFFD_API,.features=required};
++  if(ioctl(out->fd,UFFDIO_API,&api))return -1;
++  out->negotiated_features=api.features;out->api_ioctls=api.ioctls;
++  if(api.api!=UFFD_API||(api.features&required)!=required||
++    !(api.ioctls&(UINT64_C(1)<<_UFFDIO_REGISTER))){
++    errno=ENOTSUP;return -1;
++  }
++  out->api_initialized=1;return 0;
++}
+ 
+ int rahal_a405_uffd_open_device(uint64_t required,RahalA405Uffd *out){
+   if(!out){errno=EINVAL;return -1;}
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h
+index c6d82e93419438741a121e0d057eeb07c9dd3da3..03c64f1dbfc0fbb7a83ed7f51db7b993d6dd2b98 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h
+@@ -18,7 +18,7 @@
+ #define R405_VFS_PATH 4096
+ enum {R405_VFS_OPEN=1,R405_VFS_WRITE,R405_VFS_TRUNCATE,R405_VFS_DELETE,
+   R405_VFS_SHM,R405_VFS_CLOSE,R405_VFS_UNMAP,R405_VFS_SYNC,R405_VFS_HINT,
+-  R405_VFS_LOCK,R405_VFS_UNLOCK,R405_VFS_SHM_LOCK};
++  R405_VFS_LOCK,R405_VFS_UNLOCK,R405_VFS_SHM_LOCK,R407_VFS_SHM_ACQUIRE};
+ /* Category values are the retained R39 ABI: MAIN=0,WAL=1,SHM=2,TEMP=3.
+  * All ten categories remain Guardian-owned; non-SQLite categories do not
+  * acquire an alternate creation path through this wrapper. */
+@@ -26,7 +26,17 @@ typedef struct {
+   uint64_t reservation,generation,epoch,namespaceId,maximum,token;
+   unsigned category,operation;sqlite3_int64 offset,length;
+   const char *canonicalPath;
++  uint64_t connection;
++  int flags,referenceDelta,mapped;
+ } R405VfsRequest;
++/* RESOURCE-U2-R5: a reservation is not an operation ticket. Only the native
++ * Guardian transport may supply this independently checked object grant.
++ * The callbacks below remain unusable until that real authority is installed;
++ * a numeric ID here is not a provider receipt or metadata proof. */
++typedef struct {
++  uint64_t reservation,generation,epoch,namespaceId,maximum,token;
++  unsigned category;
++} R407VfsGrant;
+ typedef struct {
+   /* These callbacks must independently bind actual native namespace/site,
+    * provider/local holds, Source and actor epoch. Returning success without
+@@ -36,10 +46,17 @@ typedef struct {
+   void (*quarantine)(uint64_t);
+   char root[R405_VFS_PATH];
+   uint64_t epoch,namespaceId;
++  int (*acquire)(const R405VfsRequest *,R407VfsGrant *);
+ } R405VfsHost;
+ typedef struct {
+   sqlite3_file base,*real;
+   uint64_t reservation,generation,maximum,shmReservation;unsigned category,failed;
++  uint64_t token,connection;
++  R407VfsGrant shm;
++  sqlite3_int64 shmExtent;
++  unsigned shmAttached,shmDetached;
++  int shmPageBytes;
++  char shmPath[R405_VFS_PATH];
+   char path[R405_VFS_PATH];
+   _Alignas(max_align_t) unsigned char os[R405_VFS_OS_BYTES];
+ } R405VfsFile;
+@@ -47,6 +64,7 @@ static sqlite3_vfs r405_vfs;
+ static R405VfsHost r405_vfs_host;
+ static atomic_flag r405_vfs_mutex=ATOMIC_FLAG_INIT;
+ static unsigned r405_vfs_registered,r405_vfs_live;
++static uint64_t r407_vfs_connection;
+ static int r405_vfs_slot_used[R405_VFS_FILES];
+ static R405VfsFile r405_vfs_files[R405_VFS_FILES];
+ /* SQLite owns its sqlite3_file wrapper bytes. Actual parent-VFS file payloads
+@@ -61,6 +79,7 @@ static void r405_vfs_unlock405(void){
+ }
+ static int r405_vfs_ready405(void){
+   return r405_vfs_host.before&&r405_vfs_host.after&&r405_vfs_host.quarantine&&
++    r405_vfs_host.acquire&&
+     r405_vfs_host.epoch&&r405_vfs_host.namespaceId&&r405_vfs_host.root[0]=='/'&&
+     memchr(r405_vfs_host.root,0,sizeof(r405_vfs_host.root));
+ }
+@@ -80,17 +99,39 @@ static R405VfsRequest r405_vfs_request405(R405VfsFile *f,unsigned operation,
+   return (R405VfsRequest){.reservation=f->reservation,.generation=f->generation,
+     .epoch=r405_vfs_host.epoch,.namespaceId=r405_vfs_host.namespaceId,
+     .maximum=f->maximum,.category=f->category,.operation=operation,.offset=offset,
+-    .length=length,.canonicalPath=f->path};
++    .length=length,.canonicalPath=f->path,.token=f->token,.connection=f->connection};
++}
++static int r407_vfs_grant405(const R405VfsRequest *q,R407VfsGrant *grant){
++  memset(grant,0,sizeof(*grant));
++  int acquired=r405_vfs_ready405()&&r405_vfs_host.acquire(q,grant)==1;
++  int valid=acquired&&
++    grant->reservation&&grant->generation&&grant->token&&grant->maximum&&
++    grant->maximum<=INT64_MAX&&grant->epoch==q->epoch&&
++    grant->namespaceId==q->namespaceId&&grant->category==q->category&&
++    q->length>=0&&(uint64_t)q->length<=grant->maximum;
++  if(acquired&&!valid&&grant->reservation)r405_vfs_host.quarantine(grant->reservation);
++  return valid;
+ }
+ static int r405_vfs_before405(R405VfsFile *f,R405VfsRequest *q,uint64_t *ticket){
+   if(!r405_vfs_ready405()||f->failed||q->offset<0||q->length<0||
+     q->offset>INT64_MAX-q->length||
+     r405_vfs_category405(q->canonicalPath)!=(int)q->category)return 0;
++  if(q->operation!=R405_VFS_OPEN&&q->operation!=R405_VFS_DELETE&&
++    (!q->reservation||!q->generation||!q->token||!q->maximum))return 0;
++  if((q->operation==R405_VFS_WRITE||q->operation==R405_VFS_TRUNCATE||
++      q->operation==R405_VFS_HINT||q->operation==R405_VFS_SHM)&&
++     (uint64_t)(q->offset+q->length)>q->maximum)return 0;
+   *ticket=0;
+   return r405_vfs_host.before(q,ticket)==1&&*ticket;
+ }
+ static int r405_vfs_after405(R405VfsFile *f,R405VfsRequest *q,uint64_t ticket,int rc){
+   int verified=r405_vfs_host.after(q,ticket,f->real,rc);
++  /* A verified denied lock is ordinary SQLite contention, not an ambiguous
++   * write/close or permission to release a reservation. Preserve its exact
++   * return code so SQLite can retry. The host must verify the no-new-lock
++   * outcome; a transport error or unverified BUSY still quarantines. */
++  if(verified==1&&(q->operation==R405_VFS_LOCK||q->operation==R405_VFS_SHM_LOCK)&&
++    ((rc&255)==SQLITE_BUSY||(rc&255)==SQLITE_LOCKED))return rc;
+   if(rc!=SQLITE_OK||verified!=1){
+     f->failed=1;r405_vfs_host.quarantine(ticket);
+     return rc==SQLITE_OK?SQLITE_IOERR:rc;
+@@ -106,7 +147,9 @@ static int r405_vfs_close405(sqlite3_file *p){
+   R405VfsRequest q=r405_vfs_request405(f,R405_VFS_CLOSE,0,0);uint64_t ticket=0;
+   /* Even an uncertain object must be closed once; hold/quarantine survives.
+    * No numeric FD retry, unlink or capacity recycling on close ambiguity. */
+-  int admitted=r405_vfs_before405(f,&q,&ticket);
++  /* SQLite normally calls xShmUnmap first. Never silently recycle the native
++   * slot if a caller closes MAIN while its independent SHM reference survives. */
++  int admitted=!f->shmAttached&&r405_vfs_before405(f,&q,&ticket);
+   int rc=f->real->pMethods->xClose(f->real);
+   if(!admitted||r405_vfs_after405(f,&q,ticket,rc)!=SQLITE_OK){
+     if(r405_vfs_host.quarantine)r405_vfs_host.quarantine(f->reservation);
+@@ -140,6 +183,7 @@ static int r405_vfs_sync405(sqlite3_file *p,int flags){
+   R405VfsFile *f=r405_vfs_file405(p);
+   if(!f)return SQLITE_IOERR_FSYNC;
+   R405VfsRequest q=r405_vfs_request405(f,R405_VFS_SYNC,0,0);uint64_t ticket;
++  q.flags=flags;
+   if(!r405_vfs_before405(f,&q,&ticket))return SQLITE_IOERR_FSYNC;
+   return r405_vfs_after405(f,&q,ticket,f->real->pMethods->xSync(f->real,flags));
+ }
+@@ -150,14 +194,14 @@ static int r405_vfs_size405(sqlite3_file *p,sqlite3_int64 *size){
+ static int r405_vfs_lock_file405(sqlite3_file *p,int lock){
+   R405VfsFile *f=r405_vfs_file405(p);
+   if(!f)return SQLITE_IOERR_LOCK;
+-  R405VfsRequest q=r405_vfs_request405(f,R405_VFS_LOCK,0,lock);uint64_t ticket;
++  R405VfsRequest q=r405_vfs_request405(f,R405_VFS_LOCK,0,0);uint64_t ticket;q.flags=lock;
+   if(!r405_vfs_before405(f,&q,&ticket))return SQLITE_IOERR_LOCK;
+   return r405_vfs_after405(f,&q,ticket,f->real->pMethods->xLock(f->real,lock));
+ }
+ static int r405_vfs_unlock_file405(sqlite3_file *p,int lock){
+   R405VfsFile *f=r405_vfs_file405(p);
+   if(!f)return SQLITE_IOERR_UNLOCK;
+-  R405VfsRequest q=r405_vfs_request405(f,R405_VFS_UNLOCK,0,lock);uint64_t ticket;
++  R405VfsRequest q=r405_vfs_request405(f,R405_VFS_UNLOCK,0,0);uint64_t ticket;q.flags=lock;
+   if(!r405_vfs_before405(f,&q,&ticket))return SQLITE_IOERR_UNLOCK;
+   return r405_vfs_after405(f,&q,ticket,f->real->pMethods->xUnlock(f->real,lock));
+ }
+@@ -187,43 +231,93 @@ static int r405_vfs_sector405(sqlite3_file *p){
+ static int r405_vfs_characteristics405(sqlite3_file *p){
+   (void)p;return 0; /* no optimistic atomic/powersafe/immutable claims */
+ }
++static R405VfsRequest r407_vfs_shm_request405(R405VfsFile *f,unsigned op,
++  sqlite3_int64 offset,sqlite3_int64 length){
++  return (R405VfsRequest){.reservation=f->shm.reservation,
++    .generation=f->shm.generation,.epoch=r405_vfs_host.epoch,
++    .namespaceId=r405_vfs_host.namespaceId,.maximum=f->shm.maximum,
++    .token=f->shm.token,.category=2,.operation=op,.offset=offset,.length=length,
++    .canonicalPath=f->shmPath,.connection=f->connection};
++}
+ static int r405_vfs_shm_map405(sqlite3_file *p,int page,int bytes,int extend,void volatile **out){
+   R405VfsFile *f=r405_vfs_file405(p);if(out)*out=NULL;
+   if(!f||!out||f->category!=0||page<0||bytes<=0||
++    (f->shmPageBytes&&f->shmPageBytes!=bytes)||
+     f->real->pMethods->iVersion<2||!f->real->pMethods->xShmMap)return SQLITE_IOERR_SHMMAP;
+-  /* The SHM file is a different category/obligation from its MAIN owner. */
+-  R405VfsRequest q=r405_vfs_request405(f,R405_VFS_SHM,0,((sqlite3_int64)page+1)*bytes);
+-  char path[R405_VFS_PATH];size_t n=strlen(f->path);
+-  if(n>sizeof(path)-5)return SQLITE_CANTOPEN;
+-  memcpy(path,f->path,n);memcpy(path+n,"-shm",5);q.category=2;q.canonicalPath=path;
++  /* Acquire once per MAIN handle. Every connection gets an independent
++   * reference on the Guardian's shared SHM object. Global/process references
++   * belong to Guardian, not to a per-DSO counter. Repeated maps cannot replace
++   * the grant, shrink the retained extent, or reuse MAIN reservation fields. */
++  if(!f->shm.reservation||f->shmDetached){
++    size_t n=strlen(f->path);
++    if(n>sizeof(f->shmPath)-5)return SQLITE_CANTOPEN;
++    memcpy(f->shmPath,f->path,n);memcpy(f->shmPath+n,"-shm",5);
++    R405VfsRequest acquire=r407_vfs_shm_request405(f,R407_VFS_SHM_ACQUIRE,0,0);
++    R407VfsGrant grant;
++    if(!r407_vfs_grant405(&acquire,&grant))return SQLITE_FULL;
++    if(grant.reservation==f->reservation){
++      f->failed=1;r405_vfs_host.quarantine(grant.reservation);return SQLITE_IOERR_SHMMAP;
++    }
++    /* A successful prior unmap closed that logical reference in Guardian.
++     * Reacquire instead of reusing its ticket; the durable obligation remains
++     * Guardian-owned. Failed unmap never reaches this branch (f->failed). */
++    f->shm=grant;f->shmDetached=0;
++    f->shmReservation=f->shm.reservation;
++  }
++  sqlite3_int64 extent=((sqlite3_int64)page+1)*bytes;
++  if(extent<f->shmExtent)extent=f->shmExtent;
++  R405VfsRequest q=r407_vfs_shm_request405(f,R405_VFS_SHM,0,extent);
++  /* SQLite supplies a C truth value, not necessarily the integer 1. Quota
++   * checks still cover the identical full extent before the parent effect. */
++  q.flags=extend!=0;q.referenceDelta=f->shmAttached?0:1;
+   uint64_t ticket;
+   if(!r405_vfs_before405(f,&q,&ticket))return SQLITE_FULL;
+   int rc=f->real->pMethods->xShmMap(f->real,page,bytes,extend,out);
++  q.mapped=*out!=NULL;
+   int result=r405_vfs_after405(f,&q,ticket,rc);
+   if(result!=SQLITE_OK)*out=NULL;
+-  else f->shmReservation=ticket;
++  else{
++    /* SQLite may return OK/NULL when extend=0 and no SHM file exists.
++     * The host sees pointer presence through q.mapped (not the address) and
++     * must retain any uncertain object/reference. */
++    f->shmAttached=1;
++    f->shmPageBytes=bytes;
++    if(*out&&extent>f->shmExtent)f->shmExtent=extent;
++  }
+   return result;
+ }
+ static int r405_vfs_shm_lock405(sqlite3_file *p,int offset,int n,int flags){
+   R405VfsFile *f=r405_vfs_file405(p);
+   if(!f||f->failed||!f->shmReservation||f->real->pMethods->iVersion<2||
+     !f->real->pMethods->xShmLock)return SQLITE_IOERR_SHMLOCK;
+-  if(offset<0||n<0)return SQLITE_IOERR_SHMLOCK;
+-  R405VfsRequest q=r405_vfs_request405(f,R405_VFS_SHM_LOCK,offset,n);uint64_t ticket;
++  if(offset<0||n<=0||offset>SQLITE_SHM_NLOCK-n||!f->shmAttached||
++    (flags!=(SQLITE_SHM_LOCK|SQLITE_SHM_SHARED)&&
++     flags!=(SQLITE_SHM_LOCK|SQLITE_SHM_EXCLUSIVE)&&
++     flags!=(SQLITE_SHM_UNLOCK|SQLITE_SHM_SHARED)&&
++     flags!=(SQLITE_SHM_UNLOCK|SQLITE_SHM_EXCLUSIVE)))return SQLITE_IOERR_SHMLOCK;
++  R405VfsRequest q=r407_vfs_shm_request405(f,R405_VFS_SHM_LOCK,offset,n);
++  uint64_t ticket;q.flags=flags;
+   if(!r405_vfs_before405(f,&q,&ticket))return SQLITE_IOERR_SHMLOCK;
+   return r405_vfs_after405(f,&q,ticket,f->real->pMethods->xShmLock(f->real,offset,n,flags));
+ }
+ static void r405_vfs_barrier405(sqlite3_file *p){
+   R405VfsFile *f=r405_vfs_file405(p);
+-  if(f&&f->real->pMethods->iVersion>=2&&f->real->pMethods->xShmBarrier)
++  /* Memory ordering only: not an fsync, durable receipt or release event. */
++  if(f&&!f->failed&&f->shmAttached&&f->real->pMethods->iVersion>=2&&f->real->pMethods->xShmBarrier)
+     f->real->pMethods->xShmBarrier(f->real);
+ }
+ static int r405_vfs_shm_unmap405(sqlite3_file *p,int remove){
+   R405VfsFile *f=r405_vfs_file405(p);
+-  if(!f||f->real->pMethods->iVersion<2||!f->real->pMethods->xShmUnmap)return SQLITE_IOERR_SHMMAP;
+-  R405VfsRequest q=r405_vfs_request405(f,R405_VFS_UNMAP,0,remove);uint64_t ticket;
++  if(!f||!f->shmAttached||
++    f->real->pMethods->iVersion<2||!f->real->pMethods->xShmUnmap)return SQLITE_IOERR_SHMMAP;
++  R405VfsRequest q=r407_vfs_shm_request405(f,R405_VFS_UNMAP,0,f->shmExtent);
++  uint64_t ticket;q.flags=remove!=0;q.referenceDelta=-1;
+   if(!r405_vfs_before405(f,&q,&ticket))return SQLITE_IOERR_SHMMAP;
+-  return r405_vfs_after405(f,&q,ticket,f->real->pMethods->xShmUnmap(f->real,remove));
++  /* Guardian must verify cross-process/all-reference closure BEFORE allowing
++   * remove=1. An unmap is never a local/provider release receipt. */
++  int rc=r405_vfs_after405(f,&q,ticket,f->real->pMethods->xShmUnmap(f->real,remove));
++  if(rc==SQLITE_OK){f->shmAttached=0;f->shmDetached=1;}
++  return rc;
+ }
+ static int r405_vfs_fetch405(sqlite3_file *p,sqlite3_int64 at,int n,void **out){
+   (void)p;(void)at;(void)n;if(!out)return SQLITE_MISUSE;*out=NULL;return SQLITE_OK;
+@@ -239,6 +333,7 @@ static const sqlite3_io_methods r405_vfs_methods={
+   r405_vfs_fetch405,r405_vfs_unfetch405};
+ static int r405_vfs_open405(sqlite3_vfs *v,const char *path,sqlite3_file *file,int flags,int *out){
+   file->pMethods=NULL;
++  ((R405VfsHandle *)file)->slot=NULL;
+   int category=r405_vfs_category405(path);
+   unsigned expected=category==0?SQLITE_OPEN_MAIN_DB:category==1?SQLITE_OPEN_WAL:
+     category==3?SQLITE_OPEN_MAIN_JOURNAL:0;
+@@ -249,15 +344,23 @@ static int r405_vfs_open405(sqlite3_vfs *v,const char *path,sqlite3_file *file,i
+     !r405_vfs_lock405())return SQLITE_CANTOPEN;
+   unsigned index;
+   for(index=0;index<R405_VFS_FILES;index++)if(!r405_vfs_slot_used[index])break;
+-  if(index==R405_VFS_FILES){r405_vfs_unlock405();return SQLITE_FULL;}
++  if(index==R405_VFS_FILES||r407_vfs_connection==UINT64_MAX){r405_vfs_unlock405();return SQLITE_FULL;}
++  uint64_t connection=++r407_vfs_connection;
+   r405_vfs_slot_used[index]=1;r405_vfs_live++;r405_vfs_unlock405();
+   R405VfsFile *f=&r405_vfs_files[index];memset(f,0,sizeof(*f));
++  f->connection=connection;
+   f->category=(unsigned)category;memcpy(f->path,path,strlen(path)+1);
+   f->real=(sqlite3_file *)f->os;
+-  R405VfsRequest q=r405_vfs_request405(f,R405_VFS_OPEN,0,flags);uint64_t ticket=0;
+-  int admitted=r405_vfs_before405(f,&q,&ticket),rc=SQLITE_CANTOPEN;
++  R405VfsRequest q=r405_vfs_request405(f,R405_VFS_OPEN,0,0);uint64_t ticket=0;
++  q.flags=flags;R407VfsGrant grant;
++  int acquired=r407_vfs_grant405(&q,&grant);
++  if(acquired){
++    f->reservation=grant.reservation;f->generation=grant.generation;
++    f->maximum=grant.maximum;f->token=grant.token;
++    q=r405_vfs_request405(f,R405_VFS_OPEN,0,0);q.flags=flags;
++  }
++  int admitted=acquired&&r405_vfs_before405(f,&q,&ticket),rc=SQLITE_CANTOPEN;
+   if(admitted){
+-    f->reservation=ticket;
+     sqlite3_vfs *parent=v->pAppData;
+     rc=parent->xOpen(parent,path,f->real,flags,out);
+     rc=r405_vfs_after405(f,&q,ticket,rc);
+@@ -265,7 +368,7 @@ static int r405_vfs_open405(sqlite3_vfs *v,const char *path,sqlite3_file *file,i
+   if(rc!=SQLITE_OK){
+     if(f->real->pMethods)(void)f->real->pMethods->xClose(f->real);
+     /* A failed effect or close is retained; only untouched slots recycle. */
+-    if(admitted){f->failed=1;return rc;}
++    if(acquired){f->failed=1;r405_vfs_host.quarantine(f->reservation);return rc;}
+     if(!r405_vfs_lock405()){f->failed=1;return SQLITE_CANTOPEN;}
+     memset(f,0,sizeof(*f));r405_vfs_slot_used[index]=0;r405_vfs_live--;r405_vfs_unlock405();
+     return rc;
+@@ -275,8 +378,15 @@ static int r405_vfs_open405(sqlite3_vfs *v,const char *path,sqlite3_file *file,i
+ static int r405_vfs_delete405(sqlite3_vfs *v,const char *path,int sync){
+   int category=r405_vfs_category405(path);if(category<0)return SQLITE_IOERR_DELETE;
+   R405VfsFile f={.category=(unsigned)category};memcpy(f.path,path,strlen(path)+1);
+-  R405VfsRequest q=r405_vfs_request405(&f,R405_VFS_DELETE,0,sync);uint64_t ticket;
+-  if(!r405_vfs_before405(&f,&q,&ticket))return SQLITE_IOERR_DELETE;
++  R405VfsRequest q=r405_vfs_request405(&f,R405_VFS_DELETE,0,0);uint64_t ticket;
++  q.flags=sync!=0;R407VfsGrant grant;
++  if(!r407_vfs_grant405(&q,&grant))return SQLITE_IOERR_DELETE;
++  f.reservation=grant.reservation;f.generation=grant.generation;
++  f.maximum=grant.maximum;f.token=grant.token;
++  q=r405_vfs_request405(&f,R405_VFS_DELETE,0,0);q.flags=sync!=0;
++  if(!r405_vfs_before405(&f,&q,&ticket)){
++    r405_vfs_host.quarantine(f.reservation);return SQLITE_IOERR_DELETE;
++  }
+   sqlite3_vfs *parent=v->pAppData;
+   return r405_vfs_after405(&f,&q,ticket,parent->xDelete(parent,path,sync));
+ }
+@@ -313,13 +423,18 @@ static int r405_vfs_error405(sqlite3_vfs *v,int n,char *out){
+ /* Native-only, immutable after first registration; never a SQL/JS setter.
+  * Absent real transport means all access through this VFS refuses. */
+ static inline int r405_vfs_register405(const R405VfsHost *host){
++  /* Null/partial authority must not poison a later legitimate installation.
++   * Registration never upgrades a SQL/JS caller or accepts an ACK as host. */
++  if(!host||!host->before||!host->after||!host->quarantine||!host->acquire||
++    !host->epoch||!host->namespaceId||host->root[0]!='/'||
++    !memchr(host->root,0,sizeof(host->root)))return SQLITE_AUTH;
+   if(!r405_vfs_lock405())return SQLITE_BUSY;
+-  if(r405_vfs_registered){r405_vfs_unlock405();return host?SQLITE_MISUSE:SQLITE_OK;}
++  if(r405_vfs_registered){r405_vfs_unlock405();return SQLITE_MISUSE;}
+   sqlite3_vfs *parent=sqlite3_vfs_find(NULL);
+   if(!parent||parent->szOsFile<=0||parent->szOsFile>R405_VFS_OS_BYTES){
+     r405_vfs_unlock405();return SQLITE_CANTOPEN;
+   }
+-  if(host)r405_vfs_host=*host;
++  r405_vfs_host=*host;
+   r405_vfs=(sqlite3_vfs){.iVersion=1,.szOsFile=sizeof(R405VfsHandle),
+     .mxPathname=R405_VFS_PATH-1,.zName="rahal-guardian-a405",.pAppData=parent,
+     .xOpen=r405_vfs_open405,.xDelete=r405_vfs_delete405,.xAccess=r405_vfs_access405,
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionBuildA27.node.mjs b/artifacts/rahal/lib/rawEvidence/persistence/inspectionBuildA27.node.mjs
+index 330fcdb6691f3c5d524329874cf9f9bfc35d2276..783107ff6aa01427db333a1b20b0b8bc27500ed2 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionBuildA27.node.mjs
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionBuildA27.node.mjs
+@@ -33,7 +33,8 @@ cc([...boundFlags,'-mtls-dialect=gnu','-fPIC','-shared','-pthread','-I',
+ const old=JSON.parse(readFileSync(join(p,'native-artifacts/a26/build/manifest.json'),'utf8'));
+ const manifest={...old,artifacts:{...old.artifacts,lease:item(join(out,'lease.node'))},inputs:{...old.inputs}};
+ for(const name of ['inspectionLeaseA27.node.c','inspectionBrokerA27.node.h','inspectionGuardianA27.node.c','scratchRegistryA30.node.h','inspectionActualA27.node.ts','inspectionBuildA27.node.mjs',
+-  'runtimeActorA40.node.c','cowObserverA40.node.h','cowUffdDeviceA405.node.h','cowUffdDeviceA405.node.c']){
++  'runtimeActorA40.node.c','cowObserverA40.node.h','cowUffdDeviceA405.node.h','cowUffdDeviceA405.node.c',
++  'cowUffdUserModeA407.node.h']){
+   const path=join(p,name);manifest.inputs[path]={sha256:hash(path),bytes:statSync(path).size};
+ }
+ manifest.a27={broker:item(join(out,'broker')),ownerSupport:old.a26.owner,commands,retainedLease:old.artifacts.lease,
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeActorA40.node.c b/artifacts/rahal/lib/rawEvidence/persistence/runtimeActorA40.node.c
+index 381337121a0593741501cadeac0940a80389ef0a..a4a6fbd83d76e71fa935452daff9d8ebac515e26 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeActorA40.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeActorA40.node.c
+@@ -199,7 +199,7 @@ refused:
+ }
+ static napi_value read_source40(napi_env e,napi_callback_info i){return read_source_impl40(e,i,0);}
+ static napi_value read_trusted403(napi_env e,napi_callback_info i){return read_source_impl40(e,i,1);}
+-static napi_value prepare_cow40(napi_env e,napi_callback_info info){
++static napi_value prepare_cow_route407(napi_env e,napi_callback_info info,unsigned userModeOnly){
+   size_t argc=0;napi_value out,value;(void)info;
+   (void)argc;
+   pthread_mutex_lock(&source_mutex40);
+@@ -207,9 +207,12 @@ static napi_value prepare_cow40(napi_env e,napi_callback_info info){
+     pthread_mutex_unlock(&source_mutex40);return error40(e,"A40_COW_ACTOR_OR_RETRY_REFUSED");
+   }
+   cow_attempted40=1;
+-  int ready=r40_cow_open(&actor_cow40,a27_start(getpid())),saved=errno;
++  int ready=userModeOnly?r407_cow_open_usermode(&actor_cow40,a27_start(getpid())):
++    r40_cow_open(&actor_cow40,a27_start(getpid()));
++  int saved=errno;
+   if(napi_create_object(e,&out)!=napi_ok)goto failed;
+-  if(napi_create_string_utf8(e,"/dev/userfaultfd:USERFAULTFD_IOC_NEW",NAPI_AUTO_LENGTH,&value)!=napi_ok||
++  if(napi_create_string_utf8(e,userModeOnly?"userfaultfd:UFFD_USER_MODE_ONLY":
++    "/dev/userfaultfd:USERFAULTFD_IOC_NEW",NAPI_AUTO_LENGTH,&value)!=napi_ok||
+     napi_set_named_property(e,out,"creationRoute",value)!=napi_ok)goto failed;
+   if(napi_create_string_utf8(e,ready?"SELF_MM_FDS_READY":"UNSUPPORTED",NAPI_AUTO_LENGTH,&value)!=napi_ok||
+     napi_set_named_property(e,out,"status",value)!=napi_ok)goto failed;
+@@ -224,12 +227,19 @@ static napi_value prepare_cow40(napi_env e,napi_callback_info info){
+ failed:
+   pthread_mutex_unlock(&source_mutex40);return error40(e,"A40_COW_RECEIPT_ALLOCATION");
+ }
++static napi_value prepare_cow40(napi_env e,napi_callback_info i){
++  return prepare_cow_route407(e,i,0);
++}
++static napi_value prepare_cow_usermode407(napi_env e,napi_callback_info i){
++  return prepare_cow_route407(e,i,1);
++}
+ NAPI_MODULE_INIT(){
+   pthread_mutex_lock(&source_mutex40);
+   if(source_env40){pthread_mutex_unlock(&source_mutex40);return error40(env,"A40_MULTIPLE_NATIVE_LOADER_ENVS_REFUSED");}
+   source_env40=env;pthread_mutex_unlock(&source_mutex40);
+   napi_property_descriptor props[]={{.utf8name="readPinnedSource40",.method=read_source40},
+     {.utf8name="prepareCowObserver40",.method=prepare_cow40},
++    {.utf8name="prepareUserModeCowObserver407",.method=prepare_cow_usermode407},
+     {.utf8name="bindSourceRoot402",.method=bind_root402},
+     {.utf8name="bindTrustedSourceRoot403",.method=bind_trusted403},
+     {.utf8name="trustedSourceInfo403",.method=source_info403},
+diff --git a/scripts/p212/allocation-inventory-a402.mjs b/scripts/p212/allocation-inventory-a402.mjs
+index e5dbd2658d0db01f52e3e79b9082df9528bd5082..43b68a57b3ea39f3b3d118f43080a31467392955 100644
+--- a/scripts/p212/allocation-inventory-a402.mjs
++++ b/scripts/p212/allocation-inventory-a402.mjs
+@@ -22,6 +22,17 @@ const cClasses={
+   fopen:'LIBC_STREAM',fdopen:'LIBC_STREAM',napi_create_buffer_copy:'NAPI_BUFFER_AND_COPY',
+   napi_create_object:'NAPI_OBJECT',napi_create_array_with_length:'NAPI_ARRAY',
+   napi_create_string_utf8:'NAPI_STRING',napi_create_external_arraybuffer:'NAPI_EXTERNAL',
++  sqlite3_malloc:'SQLITE_HEAP',sqlite3_malloc64:'SQLITE_HEAP',
++  sqlite3_realloc:'SQLITE_HEAP',sqlite3_realloc64:'SQLITE_HEAP',
++  sqlite3_prepare:'SQLITE_STATEMENT',sqlite3_prepare_v2:'SQLITE_STATEMENT',
++  sqlite3_prepare_v3:'SQLITE_STATEMENT',sqlite3_open:'SQLITE_CONNECTION',
++  sqlite3_open_v2:'SQLITE_CONNECTION',sqlite3_backup_init:'SQLITE_BACKUP',
++  sqlite3_result_blob:'SQLITE_RESULT_OR_COPY',sqlite3_result_blob64:'SQLITE_RESULT_OR_COPY',
++  sqlite3_result_text:'SQLITE_RESULT_OR_COPY',sqlite3_result_text64:'SQLITE_RESULT_OR_COPY',
++  sqlite3_column_text:'SQLITE_VALUE_OR_CONVERSION',sqlite3_column_blob:'SQLITE_VALUE_OR_CONVERSION',
++  sqlite3_column_bytes:'SQLITE_VALUE_OR_CONVERSION',sqlite3_mprintf:'SQLITE_HEAP',
++  sqlite3_create_function:'SQLITE_FUNCTION',sqlite3_create_function_v2:'SQLITE_FUNCTION',
++  dlopen:'NATIVE_LOADER',dlmopen:'NATIVE_LOADER',opendir:'LIBC_DIRECTORY',
+ };
+ function cTokens(source){
+   const rows=[];const re=/\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_]\w*|[^\s]/g;
+@@ -43,7 +54,8 @@ function cSites(source){
+       if(tokens[end].text===')'&&!--level)break;
+     }
+     if(depth===0&&tokens[end+1]?.text==='{'){fn=t.text;continue;}
+-    const allocator=cClasses[t.text]??(t.text==='syscall'?'RAW_SYSCALL_UNCLASSIFIED':undefined);
++    const allocator=cClasses[t.text]??(t.text==='syscall'?'RAW_SYSCALL_UNCLASSIFIED':
++      /^napi_create_/.test(t.text)?'NAPI_CREATOR_UNCLASSIFIED':undefined);
+     if(allocator)rows.push({at:t.at,function:fn,creator:t.text,allocator});
+   }return rows;
+ }
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/cowUffdUserModeA407.node.h b/artifacts/rahal/lib/rawEvidence/persistence/cowUffdUserModeA407.node.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..fe9ccd6fb2c698d7d8324f19749d91eed601a2a7
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/cowUffdUserModeA407.node.h
+@@ -0,0 +1,7 @@
++/* Distinct A40.7 user-space-only capability route. No device retry, no
++ * privileged/kernel-fault handling and no fallback from either route. */
++#ifndef RAHAL_COW_UFFD_USER_MODE407
++#define RAHAL_COW_UFFD_USER_MODE407
++#include "cowUffdDeviceA405.node.h"
++int rahal_a407_uffd_open_usermode_once(uint64_t,RahalA405Uffd *);
++#endif
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/sqliteEngineIdentityA407.node.h b/artifacts/rahal/lib/rawEvidence/persistence/sqliteEngineIdentityA407.node.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..1195d270133ab1727ea6f5425a9f5b1368dba24f
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/sqliteEngineIdentityA407.node.h
+@@ -0,0 +1,28 @@
++/* Same-image, exact SQLite API-table binding. Not a loader trust oracle.
++ * Shared by standalone/combined catalog entrypoints; no second engine.
++ * A later entry must never rewrite sqlite3_api, even with an equal pointer:
++ * concurrent ordinary-pointer stores would still be a C data race. */
++#ifndef RAHAL_SQLITE_ENGINE_IDENTITY407
++#define RAHAL_SQLITE_ENGINE_IDENTITY407
++#include <stdatomic.h>
++#include <string.h>
++static atomic_flag r407_sqlite_binding_mutex=ATOMIC_FLAG_INIT;
++static const sqlite3_api_routines *r407_sqlite_bound_api;
++static int r407_sqlite_bind_engine(const sqlite3_api_routines *api){
++  if(!api||!api->libversion_number||!api->sourceid)return SQLITE_MISMATCH;
++  if(atomic_flag_test_and_set_explicit(&r407_sqlite_binding_mutex,memory_order_acquire))
++    return SQLITE_BUSY;
++  int rc=SQLITE_OK;
++  if(r407_sqlite_bound_api){
++    if(r407_sqlite_bound_api!=api)rc=SQLITE_MISMATCH;
++  }else if(api->libversion_number()!=3054000||
++    strcmp(api->sourceid(),"2026-10-09 15:46:58 be8d059e9a49089ab2dce5ed26dd87aaf598fdc5fbe0b107c0dd758464bcd5e3"))
++    rc=SQLITE_MISMATCH;
++  else{
++    SQLITE_EXTENSION_INIT2(api);
++    r407_sqlite_bound_api=api;
++  }
++  atomic_flag_clear_explicit(&r407_sqlite_binding_mutex,memory_order_release);
++  return rc;
++}
++#endif
+diff --git a/scripts/p212/engine-identity-a407.c b/scripts/p212/engine-identity-a407.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..e2d2b423be8dd7487af2c2fd4fefdb3e0edcd9e7
+--- /dev/null
++++ b/scripts/p212/engine-identity-a407.c
+@@ -0,0 +1,22 @@
++/* Component check of API-table identity, not a second SQLite implementation.
++ * No engine is linked, opened or executed here. Real-engine loads are separate. */
++#include <sqlite3ext.h>
++SQLITE_EXTENSION_INIT1
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/sqliteEngineIdentityA407.node.h"
++#include <assert.h>
++#include <stdio.h>
++static int version(void){return 3054000;}
++static const char *source(void){
++  return "2026-10-09 15:46:58 be8d059e9a49089ab2dce5ed26dd87aaf598fdc5fbe0b107c0dd758464bcd5e3";
++}
++int main(void){
++  sqlite3_api_routines first={.libversion_number=version,.sourceid=source};
++  sqlite3_api_routines equal_strings={.libversion_number=version,.sourceid=source};
++  sqlite3_api_routines empty={0};
++  assert(r407_sqlite_bind_engine(NULL)==SQLITE_MISMATCH);
++  assert(r407_sqlite_bind_engine(&empty)==SQLITE_MISMATCH&&!r407_sqlite_bound_api);
++  assert(r407_sqlite_bind_engine(&first)==SQLITE_OK&&sqlite3_api==&first);
++  assert(r407_sqlite_bind_engine(&equal_strings)==SQLITE_MISMATCH&&sqlite3_api==&first);
++  assert(r407_sqlite_bind_engine(&first)==SQLITE_OK&&sqlite3_api==&first);
++  puts("{\"event\":\"a407-api-identity-component\",\"equalStringsDoNotReplaceTable\":true,\"realEngineProof\":false}");
++}
+diff --git a/scripts/p212/package-a407.py b/scripts/p212/package-a407.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..92d61f2d791529bb772b41fc55bf6f113f0cd8c5
+--- /dev/null
++++ b/scripts/p212/package-a407.py
+@@ -0,0 +1,296 @@
++"""Package exact A407 source and honest scoped evidence, never gate closure.
++Does not execute workloads, modify Git/configuration or contact any provider.
++"""
++import csv
++import hashlib
++import io
++import json
++import os
++from pathlib import Path
++import subprocess
++import sys
++import time
++import zipfile
++
++ROOT = Path(__file__).resolve().parents[2]
++BASE = ROOT / "generated-artifacts/p212-a407"
++QUAL = (ROOT / sys.argv[1]).resolve()
++assert QUAL.is_relative_to(BASE) and (QUAL / "receipt.json").is_file()
++OUT = BASE / ("delivery-" + str(time.time_ns()))
++OUT.mkdir(parents=True, exist_ok=False)
++ENV = {"PATH": os.environ["PATH"], "LANG": "C", "LC_ALL": "C", "TERM": "dumb",
++       "GIT_OPTIONAL_LOCKS": "0", "GIT_PAGER": "cat", "PAGER": "cat"}
++commands = []
++
++def sha(p):
++    return hashlib.sha256(Path(p).read_bytes()).hexdigest()
++
++def write(name, obj):
++    p = OUT / name
++    p.parent.mkdir(parents=True, exist_ok=True)
++    p.write_text(obj if isinstance(obj, str) else json.dumps(obj, indent=2) + "\n")
++
++def git(*args):
++    p = subprocess.run(["git", "--no-pager", *args], cwd=ROOT, env=ENV,
++                       text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
++    commands.append({"command": ["git", "--no-pager", *args], "exitCode": p.returncode,
++                     "stdout": p.stdout, "stderr": p.stderr})
++    assert p.returncode in (0, 1) and not p.stderr
++    return p.stdout
++
++def table(name, rows):
++    stream = io.StringIO()
++    w = csv.DictWriter(stream, fieldnames=list(rows[0]))
++    w.writeheader()
++    w.writerows(rows)
++    write(name, stream.getvalue())
++
++def identity():
++    files = {}
++    for base in ["artifacts/rahal/lib/rawEvidence", "scripts/p212"]:
++        for p in sorted((ROOT / base).rglob("*")):
++            if (p.is_file() and not p.is_symlink() and "native-artifacts" not in p.parts
++                and "node_modules" not in p.parts and p.suffix in [".ts", ".mjs", ".c", ".h", ".py"]):
++                files[str(p.relative_to(ROOT))] = sha(p)
++    for name in ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml",
++                 "artifacts/rahal/package.json", "artifacts/api-server/package.json",
++                 "scripts/post-merge.sh", "scripts/post-merge.test.mjs"]:
++        files[name] = sha(ROOT / name)
++    files = dict(sorted(files.items()))
++    digest = hashlib.sha256("".join(p + "\0" + h + "\n" for p, h in files.items()).encode()).hexdigest()
++    return {"sha256": digest, "files": files}
++
++baseline = json.loads((BASE / "baseline-1795322834528081575/receipt.json").read_text())
++receipt = json.loads((QUAL / "receipt.json").read_text())
++assert not receipt["error"] and receipt["sourceStable"]
++source = identity()
++assert source["sha256"] == receipt["source"]["sha256"]
++assert git("rev-parse", "HEAD").strip() == baseline["HEAD"]
++assert git("branch", "--show-current").strip() == baseline["branch"]
++assert not git("diff", "--cached", "--name-status")
++git("diff", "--check")
++preservation = {}
++for kind in ["protected", "health", "historical", "a403"]:
++    rows = json.loads((ROOT / "generated-artifacts/p212-a404/baseline" /
++                       (kind + "-preservation.json")).read_text())
++    assert all(sha(ROOT / r["path"]) == r["expected"] for r in rows), kind
++    preservation[kind] = {"count": len(rows), "allExact": True}
++write("preservation.json", preservation)
++changed = [{"status": row.split("\t")[0], "path": row.split("\t")[1]}
++           for row in git("diff", "--name-status", "--no-renames").splitlines()]
++changed += [{"status": "A", "path": n} for n in git("ls-files", "--others", "--exclude-standard").splitlines()]
++changed.sort(key=lambda r: r["path"])
++assert all(r["path"].startswith(("artifacts/rahal/lib/rawEvidence/persistence/",
++                                 "scripts/p212/", ".agents/memory/")) for r in changed)
++assert all(not r["path"].endswith((".json", ".yaml", ".toml")) for r in changed)
++diff = git("diff", "--full-index", "--binary", "--no-ext-diff")
++cumulative = git("diff", "--full-index", "--binary", "--no-ext-diff",
++                 "493375679a32d2786b49e4634e012e9235d9fe33")
++for row in changed:
++    if row["status"] == "A":
++        new = git("diff", "--no-index", "--full-index", "--binary", "--", "/dev/null", row["path"])
++        diff += new
++        cumulative += new
++    row["sha256"], row["bytes"] = sha(ROOT / row["path"]), (ROOT / row["path"]).stat().st_size
++write("full-unified.diff", diff)
++write("cumulative-since-a403.diff", cumulative)
++write("changed-files.json", changed)
++write("exact-name-status.txt", "".join(r["status"] + "\t" + r["path"] + "\n" for r in changed))
++write("tracked-diff-stat.txt", git("diff", "--stat"))
++write("source-manifest.json", source)
++write("identity.json", {"baseline": baseline, "finalSource": source,
++      "branch": baseline["branch"], "HEAD": baseline["HEAD"],
++      "parentChain": git("rev-list", "--parents", "HEAD"),
++      "workingTree": git("status", "--porcelain=v1", "--untracked-files=all"),
++      "workingTreeClean": False, "allChangesUncommitted": True})
++inventory = json.loads((QUAL / "inventory/inventory.json").read_text())
++original = json.loads((ROOT / "generated-artifacts/p212-a403/focused-1795313991149439096"
++                      "/inventory/original-839-dispositions.json").read_text())
++live = {s["site"]: s for s in inventory["sites"]}
++dispositions = []
++for row in original:
++    dispositions.append({"site": row["site"], "originalFileSHA256": row["originalFileSHA256"],
++      "currentFileSHA256": source["files"].get(row["file"]),
++      "currentSitePresent": row["site"] in live, "disposition": "UNKNOWN",
++      "semanticReviewComplete": False,
++      "reason": "No generic entry refusal or scanner result is promoted to whole-site semantic proof."})
++assert len(dispositions) == 839
++write("resource-original-839.json", dispositions)
++write("resource-current-sites.json", inventory["sites"])
++write("resource-site-reconciliation.json", {
++    "historical": 839, "a405ScannerCount": 860, "current": len(live),
++    "historicalStillPresent": sum(r["currentSitePresent"] for r in dispositions),
++    "historicalMissingRetainedNotDiscarded": [r["site"] for r in dispositions if not r["currentSitePresent"]],
++    "newSiteIds": sorted(set(live) - {r["site"] for r in dispositions}),
++    "newScannerCoverage": "SQLite allocators/statements/value conversions/UDFs and other N-API creators",
++    "semanticReviewComplete": False, "wholeEngineMaximum": "UNKNOWN"})
++phases = ["bootstrap", "load", "copy", "inspect", "transfer", "compare", "recover", "terminate"]
++table("resource-r3-25-by-8.csv", [
++    {"requirement": "RESOURCE-U2-R3", "term": term["id"], "phase": phase,
++     "source": term["path"], "sourceSHA256": source["files"][term["path"]],
++     "maximumPayload": "UNKNOWN", "allocatorMetadata": "UNKNOWN",
++     "maximumLiveInstances": "UNKNOWN", "actorRetainers": "UNKNOWN",
++     "overlapAndCrashRetention": "UNKNOWN", "acceptedFinite": False,
++     "accountingComplete": False}
++    for term in inventory["bindings"] for phase in phases])
++write("resource-formula.json", {
++    "formula": "For each phase, sum every term's (payload + allocator + external/kernel metadata) times maximum live instances, plus overlapping phase and quarantine/recovery obligations.",
++    "wholeEngineMaximum": "UNKNOWN", "numericMaximumClaimed": False,
++    "knownSourceBounds": {"readerWorkspaceInstances": 1, "captureWorkspaceInstances": 1,
++                         "vfsNativeSlots": 16, "catalogProjections": 86,
++                         "catalogWireMaximum": 262144, "rowBlobMaximum": 65536,
++                         "cellMaximum": 32768},
++    "caveat": "Payload/workspace caps and compiler stack-usage output are not Node/V8/SQLite/libc/kernel whole-engine bounds."})
++P = "artifacts/rahal/lib/rawEvidence/persistence/"
++categories = [
++    ("MAIN", "guardianVfsA405.node.h", "Open/write/truncate/sync through granted VFS; parent FD authority remains incomplete"),
++    ("WAL", "guardianVfsA405.node.h", "Real WAL wrapper writes verified with synthetic test host only"),
++    ("SHM", "guardianVfsA405.node.h", "Independent grant, connection reference deltas, monotone extent and map/lock/barrier/unmap"),
++    ("SQLiteTemp", "guardianVfsA405.node.h", "Rollback journal wrapper exercised; unsupported temp routes still refused"),
++    ("WorkerFiles", "storageSitesA403.node.h", "Dynamic native production slots/lifecycle not implemented"),
++    ("Scratch", "inspectionGuardianA27.node.c", "Retained capability/pool path; complete reserve/verify authority not installed"),
++    ("Registry", "bootstrapJournalA403.node.h", "Retained journal registry region; complete authority/release unproved"),
++    ("CleanupJournal", "bootstrapJournalA403.node.h", "Retained pair provisioning; native metadata authority uninstalled"),
++    ("RecoveryMetadata", "inspectionBrokerA27.node.h", "Retained marker path; complete bounded authority/recovery unproved"),
++    ("Other", "storageSitesA403.node.h", "Unknown routes remain refused; full reachability proof incomplete")]
++table("resource-r5-ten-categories.csv", [
++    {"requirement": "RESOURCE-U2-R5", "category": category, "source": P + file,
++     "sourceSHA256": source["files"][P + file], "productionState": state,
++     "localAuthority": "UNKNOWN", "providerReservation": "UNKNOWN",
++     "providerRelease": "UNKNOWN", "allReferenceClosure": "UNKNOWN", "status": "OPEN"}
++    for category, file, state in categories])
++table("u2-requirement-crosswalk.csv", [
++    {"requirement": req, "source": P + file, "sourceSHA256": source["files"][P + file],
++     "evidence": evidence, "remaining": remaining, "status": "OPEN"}
++    for req, file, evidence, remaining in [
++        ("LOCKSTEP-U2-R3", "guardSpecification.node.ts", "Retained U2 zero-trigger phase; full current source included",
++         "Complete approved guard provenance/dispositions; missing canonical LOCKSTEP/Owner Register"),
++        ("LOCKSTEP-U2-R4", "catalogReaderA28.node.c", "Exact 86-projection preflight/observation and byte-identical isolated fixture",
++         "Actual useful trusted-lease/coherent-backup/Owner/Guardian handoff"),
++        ("LOCKSTEP-U2-R5", "catalogCombinedA28.node.c", "New changed-reader and file-backed VFS checks; raw physical wire included",
++         "All mandatory positive/negative catalog/Inspector integrated acceptance"),
++        ("RESOURCE-U2-R3", "catalogCapture.node.c", "Fixed shared-reference workspace; new native allocation scanner coverage",
++         "All-site semantic dispositions, whole Node/V8/SQLite/libc/kernel finite envelope"),
++        ("RESOURCE-U2-R5", "guardianVfsA405.node.h", "Independent reservation/tickets and SHM lifecycle callbacks",
++         "Authenticated native host transport, actual local metadata callbacks, all ten productive paths, provider proof"),
++        ("Runtime/Mapping/COW", "cowObserverA40.node.h", "One distinct user-mode-only attempt returned EPERM; no device retry",
++         "Exact old device mismatch, actual all-actor/loader/OFD/VMA/fork-COW lineage")]])
++status = {
++    "SOURCE COMPLETE": False, "BUILD VERIFIED": "Changed paths only", "TEST VERIFIED": "Focused checks only",
++    "UNIT CLOSED": False, "officialCompletionPercent": 25,
++    "U1": "UNIT CLOSED", "U2": "OPEN", "U3": "NOT ACTIVATED", "U4": "NOT ACTIVATED",
++    "applicationAdmission": "CLOSED", "nativeMaterialization": "REFUSED",
++    "capacityStatus": "NOT_RESERVED", "accounting.complete": False,
++    "mandatoryAcceptance": "NOT RUN: full U2 source is not complete",
++    "provider": "UNKNOWN", "supportRequest": "NOT SUBMITTED",
++    "originalMappingMismatch": "0:122 versus 0:114 preserved; not reconciled",
++    "canonicalContracts": "Full LOCKSTEP v1.0 and Owner Decision Register not located; no missing decision inferred",
++    "unfinishedIndependentSource": ["Private authenticated Guardian VFS installation/transport and actual Owner connection selection",
++      "Actual local metadata reserve/verify callbacks where real authority exists",
++      "Dynamic internal/Worker slots and all ten production storage lifecycles",
++      "Original Guard Catalog/complete useful Safe Scratch Inspector integration",
++      "All-site semantic R3 review and useful finite whole-engine admission",
++      "All real actors, inherited descriptors, loader/DSO, mapping and COW coverage"],
++    "newUserModeAttempt": json.loads((BASE / "user-mode-attempt.json").read_text()),
++    "noClaimIndependentWorkExhausted": True}
++write("status.json", status)
++write("report.md", f"""# A40.7 source and changed-path evidence — U2 remains OPEN
++
++**This is not the requested complete P2.12 delivery. SOURCE COMPLETE=false.
++Only U1 is closed (25%); U3/U4 remain inactive.**
++
++## Baseline
++Preserved live descendant `{baseline['HEAD']}` on `{baseline['branch']}`.
++Its 281-file source matched A40.5 `{baseline['source']['sha256']}` exactly.
++Final source: `{source['sha256']}` ({len(source['files'])} files).
++All {len(changed)} changed/new files are included; changes are uncommitted.
++
++## Implemented production changes
++- Removed null-host VFS registration and kept Reader loading separate from host authority.
++- Separated object reservations from operation tickets and SHM grants from MAIN.
++- Added per-connection reference deltas, monotone SHM extent, flag propagation,
++  reacquisition after verified unmap, and uncertain-close slot retention.
++- Corrected C truth-value handling and verified ordinary SQLite lock contention.
++- Added same-transaction preflight of all 86 catalog projections before observation output.
++- Fixed capture workspace lifetime across all UDFs; one bounded native workspace, no state heap fallback.
++- Bound a single exact SQLite API table without later concurrent pointer reassignment.
++- Preserved permanent-load success when installing the retained cleanup UDF.
++- Bound new native catalog headers in production build manifests.
++- Added the explicitly authorized one-shot user-mode-only COW route, without device fallback.
++- Expanded the production allocation inventory's missing SQLite/N-API creator coverage.
++
++## Evidence and limitations
++The final focused receipt and raw logs are included. Real same-engine file-backed
++WAL exercised the production VFS wrapper, but its host grants were explicitly
++synthetic test callbacks, NOT installed production Guardian/provider authority.
++The actual physical observation binary, comparison, source identities, compiler
++stack-usage output and original/current allocation-site reconciliation are included.
++Resource matrices retain UNKNOWN rather than invented maxima.
++
++The distinct user-mode-only UFFD attempt returned EPERM. It was not repeated.
++The absent device was not retried. This provides no COW proof.
++Full U2 acceptance was not run because source is incomplete.
++No provider request or support submission was made.
++
++## Unfinished requirements
++Authenticated Guardian VFS transport/selection, positive metadata reserve/verify,
++all ten actual storage lifecycles, full Guard Catalog and useful trusted Scratch
++Inspector integration, all-site semantic finite accounting, all actors/loaders/
++mapping/COW, and final mandatory acceptance remain incomplete.
++The full canonical LOCKSTEP and Owner Decision Register were not located.
++No claim is made that all remaining work is external or that independent work is exhausted.
++
++## Preserved boundaries
++Protected {preservation['protected']['count']}, Health {preservation['health']['count']},
++historical {preservation['historical']['count']}, and retained A40.3
++{preservation['a403']['count']} pins all match.
++No commits, pushes, branch/HEAD changes, Main promotion, configuration/dependency/
++secret changes, API/workflow restarts, deployment, migrations, live databases or R2.
++The preserved file/VMA device mismatch is not normalized or waived.
++
++## Prior failed checks retained
++The first baseline lookup used the wrong ZIP member prefix and was corrected before
++source edits. A new real-WAL check initially failed; raw failures and native debug
++receipts remain included. They are not acceptance receipts. The final focused
++receipt must be read separately from those failed development checks.
++""")
++write("packaging-commands.json", commands)
++historical = ROOT / "generated-artifacts/p212-a405/delivery-1795319530361235690/A405-complete-source-and-evidence.zip"
++assert sha(historical) == "e30199fde7592704a8b8c7ed932856b681245897796dfeba5411f9384a43418d"
++payloads = {n: ROOT / n for n in source["files"]}
++payloads.update({r["path"]: ROOT / r["path"] for r in changed})
++payloads["historical/A405-complete-source-and-evidence.zip"] = historical
++for p in BASE.rglob("*"):
++    if p.is_file() and not p.is_relative_to(OUT):
++        payloads["development-evidence/" + str(p.relative_to(BASE))] = p
++for p in OUT.rglob("*"):
++    if p.is_file():
++        payloads["evidence/" + str(p.relative_to(OUT))] = p
++for name in ["README_SEND_TO_REPLIT_(1)_1795322713552.md",
++             "RAHAL_P2.12_A40.7_SINGLE_OWNER_MASTER_DIRECTIVE_1795322713553.md"]:
++    payloads["owner-directive/" + name] = ROOT / "attached_assets" / name
++manifest = {n: {"sha256": sha(p), "bytes": p.stat().st_size} for n, p in sorted(payloads.items())}
++archive = OUT / "A407-source-and-scoped-evidence.zip"
++with zipfile.ZipFile(archive, "x", zipfile.ZIP_DEFLATED) as z:
++    for n, p in sorted(payloads.items()):
++        data = p.read_bytes()
++        assert hashlib.sha256(data).hexdigest() == manifest[n]["sha256"]
++        info = zipfile.ZipInfo(n, (2026, 1, 1, 0, 0, 0))
++        info.compress_type = zipfile.ZIP_DEFLATED
++        info.external_attr = 0o100644 << 16
++        z.writestr(info, data)
++    z.writestr("MANIFEST.json", json.dumps(manifest, indent=2) + "\n")
++with zipfile.ZipFile(archive) as z:
++    assert z.testzip() is None
++    assert all(hashlib.sha256(z.read(n)).hexdigest() == m["sha256"] for n, m in manifest.items())
++assert identity() == source
++assert git("rev-parse", "HEAD").strip() == baseline["HEAD"]
++digest = sha(archive)
++assert subprocess.check_output(["sha256sum", str(archive)], env=ENV, text=True).split()[0] == digest
++result = {"archive": str(archive.relative_to(ROOT)), "sha256": digest,
++          "bytes": archive.stat().st_size, "payloads": len(manifest),
++          "sourceSHA256": source["sha256"], "changedFiles": len(changed),
++          "allPayloadHashesVerified": True, "zipCRCVerified": True,
++          "U2": "OPEN", "completeRequestDelivered": False}
++write("packaging-verification.json", result)
++print(json.dumps(result))
+diff --git a/scripts/p212/reader-regression-a407.mjs b/scripts/p212/reader-regression-a407.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e73b1f39af385508621b6c38bfb539819a214cff
+--- /dev/null
++++ b/scripts/p212/reader-regression-a407.mjs
+@@ -0,0 +1,80 @@
++/* Changed reader preflight only, NOT integrated U2 acceptance. Real approved
++ * SQLite, isolated file-backed fixtures, no application DB/provider access. */
++import assert from 'node:assert/strict';
++import {DatabaseSync} from 'node:sqlite';
++import {mkdirSync,realpathSync,readFileSync,writeFileSync} from 'node:fs';
++import {createHash} from 'node:crypto';
++import {resolve,join,relative,isAbsolute} from 'node:path';
++import {V2_RETAINED_SCHEMA_SQL,V2_METADATA} from '../../artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.ts';
++import {BoundedV2PhysicalObservation} from '../../artifacts/rahal/lib/rawEvidence/persistence/boundedObservation.node.ts';
++import {compareBoundedV2} from '../../artifacts/rahal/lib/rawEvidence/persistence/boundedComparator.node.ts';
++const extension=realpathSync(process.argv[2]),root=realpathSync(process.argv[3]);
++const entry=process.argv[4]??'sqlite3_catalogreader28_init';
++assert(root.startsWith(resolve('generated-artifacts/p212-a407/focused-')));
++assert(!Object.hasOwn(process.env,'DATABASE_URL')&&!Object.hasOwn(process.env,'MIGRATION_DATABASE_URL'));
++assert.equal(process.version,'v26.13.0');
++const dir=join(root,'reader-fixtures');mkdirSync(dir,{mode:0o700});
++const digest=p=>createHash('sha256').update(readFileSync(p)).digest('hex');
++const results=[];
++for(const [name,incarnation,rejected] of [['valid','a407-private',false],['oversized','x'.repeat(32769),true]]){
++  const file=join(dir,name+'.sqlite'),host=join(dir,name+'-host.sqlite');
++  const escaped=relative(root,file);assert(!escaped.startsWith('..')&&!isAbsolute(escaped));
++  const seed=new DatabaseSync(file);
++  try{
++    seed.exec(`PRAGMA page_size=4096;PRAGMA trusted_schema=OFF;${V2_RETAINED_SCHEMA_SQL}
++      PRAGMA application_id=${V2_METADATA.application_id};PRAGMA user_version=2;`);
++    const stmt=seed.prepare('INSERT INTO meta VALUES(1,2,?,?,?,?,?)');
++    try{stmt.run(V2_METADATA.schema_identity,incarnation,1,1,'{}');}finally{stmt.close();}
++  }finally{seed.close();}
++  const before=digest(file),db=new DatabaseSync(host,{allowExtension:true});
++  const scalar=sql=>{const s=db.prepare(sql);try{return s.get().v;}finally{s.close();}};
++  try{
++    assert.equal(scalar('select sqlite_version() AS v'),'3.54.0');
++    assert.equal(scalar('select sqlite_source_id() AS v'),'2026-10-09 15:46:58 be8d059e9a49089ab2dce5ed26dd87aaf598fdc5fbe0b107c0dd758464bcd5e3');
++    db.loadExtension(extension,entry);
++    if(entry==='sqlite3_catalog28_init'){
++      assert.equal(scalar('select a23_limit(0,-1) AS v'),65536);
++      assert.equal(scalar('select a30_scratch_close_policy() AS v'),1);
++      assert.throws(()=>db.loadExtension(extension,entry));
++      assert.equal(scalar('select a23_limit(0,-1) AS v'),65536);
++    }
++    db.enableLoadExtension(false);
++    const attach=db.prepare('ATTACH DATABASE ? AS scratch');
++    try{attach.run('file:'+file+'?mode=ro');}finally{attach.close();}
++    db.exec('PRAGMA trusted_schema=OFF;PRAGMA query_only=ON;PRAGMA scratch.mmap_size=0;BEGIN');
++    if(rejected){
++      assert.throws(()=>scalar('select a28_catalog_begin() AS v'),/A407_PREMATERIALIZATION_CATALOG_BOUND/);
++      results.push({case:name,preflight:'REFUSED_BEFORE_OBSERVATION_BUFFER_OR_ROW_BLOB'});
++    }else{
++      assert.equal(scalar('select a28_catalog_begin() AS v'),65536);
++      /* Fixture output allocation occurs only AFTER all native preflights.
++       * This is not production whole-engine memory admission. */
++      const wire=Buffer.alloc(262144);let frames=0,bytes=0;
++      for(;;){
++        const row=scalar('select a28_catalog_next() AS v');if(row===null)break;
++        assert(row instanceof Uint8Array&&row.length<=65536&&++frames<=16384);
++        assert(bytes+32+row.length<=wire.length);wire.set(row,32+bytes);bytes+=row.length;
++      }
++      const receipt=JSON.parse(scalar('select a28_catalog_finish() AS v'));
++      assert.equal(receipt.bodyBytes,bytes);assert.equal(receipt.projections,86);
++      wire.write('RAHAL22\0',0,'binary');wire.writeUInt32BE(1,8);wire.writeUInt32BE(86,12);
++      wire.writeBigUInt64BE(BigInt(bytes+32),16);wire.writeBigUInt64BE(BigInt(receipt.rows),24);
++      const body=wire.subarray(32,32+bytes);
++      assert.equal(createHash('sha256').update(body).digest('hex'),receipt.sha256);
++      const data=wire.subarray(0,32+bytes),sha=createHash('sha256').update(data).digest('hex');
++      const sink=BoundedV2PhysicalObservation.receiver(data.length,sha,262144);
++      sink.write(data);const comparison=compareBoundedV2(sink.end(),'U2_PRE_ENFORCEMENT');
++      assert.equal(comparison.status,'BASELINE_MATCH');
++      writeFileSync(join(root,'physical-observation.rah22'),data,{flag:'wx'});
++      writeFileSync(join(root,'physical-comparison.json'),JSON.stringify({receipt,sha256:sha,comparison,
++        mandatoryAcceptance:false,guardianAuthority:false},null,2)+'\n',{flag:'wx'});
++      results.push({case:name,preflight:'EXACT_ALL_86',bytes,rows:receipt.rows,frames});
++    }
++    db.exec('ROLLBACK');
++    /* Reader initialization must not reserve the VFS name with a null host. */
++    assert.throws(()=>db.exec("ATTACH DATABASE 'file:/unapproved/catalog.sqlite?vfs=rahal-guardian-a405' AS absent"));
++  }finally{db.close();}
++  assert.equal(digest(file),before);
++}
++console.log(JSON.stringify({event:'a407-native-catalog-preflight',results,sourceUnchanged:true,
++  internalSQLiteAllocationBounds:'UNKNOWN',mandatoryU2Acceptance:'NOT RUN'}));
+diff --git a/scripts/p212/run-a407.py b/scripts/p212/run-a407.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..621a9badc94e3bd28dcd72ec8ca7a069997f1923
+--- /dev/null
++++ b/scripts/p212/run-a407.py
+@@ -0,0 +1,139 @@
++"""Only A407 changed-source checks. Never runs historical batches, a workflow,
++live DB, migration, provider request or integrated acceptance.
++--usermode-once claims a durable attempt marker BEFORE invoking that new route.
++"""
++import hashlib
++import json
++import os
++from pathlib import Path
++import subprocess
++import sys
++import time
++import zipfile
++
++ROOT = Path(__file__).resolve().parents[2]
++P = ROOT / "artifacts/rahal/lib/rawEvidence/persistence"
++BASE = ROOT / "generated-artifacts/p212-a407"
++OUT = BASE / ("focused-" + str(time.time_ns()))
++NODE = ROOT / "generated-artifacts/p212-a33/runtime-recovery-public-verifier/runtime/node-v26.13.0-linux-x64/bin/node"
++HEADERS = ROOT / "generated-artifacts/p212-a33/runtime-recovery-public-verifier/headers/node-v26.13.0/include/node"
++SUPPORT = Path("/nix/store/55byk2fn6548ni8ibgd2dyzpmk4z180w-gcc-12.2.0-lib/lib/libatomic.so.1")
++ENV = {"PATH": os.environ["PATH"], "HOME": str(ROOT), "LANG": "C", "LC_ALL": "C",
++       "GIT_PAGER": "cat", "PAGER": "cat", "GIT_OPTIONAL_LOCKS": "0", "TERM": "dumb"}
++NENV = {**ENV, "LD_LIBRARY_PATH": str(SUPPORT.parent)}
++OUT.mkdir(parents=True, exist_ok=False)
++commands, pins = [], []
++source = after = error = None
++
++def sha(p):
++    return hashlib.sha256(Path(p).read_bytes()).hexdigest()
++
++def run(name, cmd, env=None):
++    start = time.time_ns()
++    try:
++        p = subprocess.run([str(v) for v in cmd], cwd=ROOT, env=env or ENV,
++                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
++        content, code = p.stdout, p.returncode
++    except subprocess.TimeoutExpired as ex:
++        content, code = (ex.stdout or b"") + b"\nCHECK_TIMEOUT\n", 124
++    log = OUT / (name + ".log")
++    log.write_bytes(content)
++    commands.append({"name": name, "command": [str(v) for v in cmd], "startNS": start,
++                     "endNS": time.time_ns(), "exitCode": code,
++                     "log": str(log.relative_to(ROOT)), "logSHA256": sha(log)})
++    print(name, code, content.decode(errors="replace")[-3000:], flush=True)
++    if code:
++        raise RuntimeError(name + "_FAILED")
++    return content.decode()
++
++def verify(phase):
++    for p, expected in [(NODE, "0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b"),
++                        (SUPPORT, "39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621")]:
++        one = sha(p)
++        two = subprocess.check_output(["sha256sum", str(p)], env=ENV, text=True).split()[0]
++        elf = subprocess.check_output(["readelf", "-h", str(p)], env=ENV, text=True)
++        assert one == two == expected and "ELF64" in elf and "Advanced Micro Devices X86-64" in elf
++        pins.append({"phase": phase, "path": str(p), "resolved": str(p.resolve()),
++                     "pythonSHA256": one, "sha256sum": two, "elf": elf})
++
++def identity():
++    return json.loads(subprocess.check_output([str(NODE), "--input-type=module", "-e",
++        "import{sourceIdentity}from'./scripts/p212/source-identity.mjs';console.log(JSON.stringify(sourceIdentity()))"],
++        cwd=ROOT, env=NENV, text=True))
++
++try:
++    verify("before")
++    source = identity()
++    with zipfile.ZipFile(OUT / "exact-source-inputs.zip", "x", zipfile.ZIP_DEFLATED) as z:
++        for name, expected in source["files"].items():
++            assert sha(ROOT / name) == expected
++            z.write(ROOT / name, name)
++    inventory = OUT / "inventory"
++    inventory.mkdir()
++    run("source-bindings", [NODE, "--input-type=module", "-e",
++        "import{inventory402,bindingHeader402}from'./scripts/p212/allocation-inventory-a402.mjs';"
++        "import{writeFileSync}from'node:fs';const i=inventory402();"
++        f"writeFileSync({json.dumps(str(inventory / 'source-bindings.h'))},bindingHeader402(i),{{flag:'wx'}});"
++        f"writeFileSync({json.dumps(str(inventory / 'inventory.json'))},JSON.stringify(i,null,2),{{flag:'wx'}});"
++        "console.log(JSON.stringify({sites:i.sites.length,source:i.sourceSHA256,inventoryComplete:i.inventoryComplete}))"], NENV)
++    binding = '-DRAHAL_SOURCE_BINDING_HEADER="' + str(inventory / "source-bindings.h") + '"'
++    cc = ["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-fstack-usage", binding]
++    sdk = "-Igenerated-artifacts/p212-a34/sqlite-sdk"
++    run("build-changed-runtime", cc + ["-mtls-dialect=gnu", "-shared", "-fPIC", "-pthread",
++        "-I" + str(HEADERS), P / "runtimeActorA40.node.c", P / "cowUffdDeviceA405.node.c",
++        "-o", OUT / "runtime-actor.node"])
++    run("build-changed-reader", cc + ["-shared", "-fPIC", sdk,
++        P / "catalogReaderA28.node.c", "-o", OUT / "reader.so"])
++    run("build-changed-combined", cc + ["-shared", "-fPIC", "-DRAHAL_A30_REGISTERED_CLEANUP", sdk,
++        P / "catalogCombinedA28.node.c", "-o", OUT / "combined.so"])
++    run("build-api-identity-check", cc + [sdk, "scripts/p212/engine-identity-a407.c",
++        "-o", OUT / "engine-tests"])
++    run("build-new-vfs-checks", cc + [sdk, "scripts/p212/vfs-regression-a407.c",
++        "-o", OUT / "vfs-tests"])
++    run("new-vfs-checks", [OUT / "vfs-tests"])
++    run("new-api-identity-check", [OUT / "engine-tests"])
++    vfs_fixture = OUT / "vfs-fixture"
++    vfs_fixture.mkdir(mode=0o700)
++    run("build-real-vfs-exercise", cc + ["-shared", "-fPIC", sdk,
++        '-DRAHAL_A407_TEST_ROOT="' + str(vfs_fixture) + '"',
++        "scripts/p212/vfs-engine-a407.c", "-o", OUT / "test-vfs.so"])
++    real_vfs = run("real-file-backed-wal-wrapper", [NODE, "scripts/p212/vfs-engine-a407.mjs",
++        OUT / "test-vfs.so", vfs_fixture], NENV)
++    if '"event":"a407-real-wal-wrapper"' not in real_vfs or "EXERCISE_FAILED" in real_vfs:
++        raise RuntimeError("REAL_VFS_SUCCESS_MARKER_MISSING")
++    run("real-native-reader-preflight", [NODE, "scripts/p212/reader-regression-a407.mjs",
++        OUT / "reader.so", OUT], NENV)
++    combined = OUT / "combined-fixture"
++    combined.mkdir(mode=0o700)
++    run("real-combined-preflight-and-retention", [NODE, "scripts/p212/reader-regression-a407.mjs",
++        OUT / "combined.so", combined, "sqlite3_catalog28_init"], NENV)
++    run("changed-builder-syntax", [NODE, "--check", P / "inspectionBuildA27.node.mjs"], NENV)
++    for name in ("buildA28.node.mjs", "buildA29.node.mjs"):
++        run(name + "-syntax", [NODE, "--check", P / name], NENV)
++    if "--usermode-once" in sys.argv:
++        marker = BASE / "user-mode-attempt.json"
++        with marker.open("x") as f:
++            json.dump({"sourceSHA256": source["sha256"], "output": str(OUT.relative_to(ROOT)),
++                       "route": "userfaultfd UFFD_USER_MODE_ONLY", "deviceRetry": False}, f)
++        run("one-distinct-user-mode-route", [NODE, "scripts/p212/runtime-regression-a407.mjs",
++            OUT / "runtime-actor.node", OUT], NENV)
++    run("diff-check", ["git", "--no-pager", "diff", "--check"])
++except Exception as ex:
++    error = repr(ex)
++finally:
++    try:
++        verify("after")
++        after = identity()
++    except Exception as ex:
++        error = (error or "") + ";AFTER:" + repr(ex)
++    receipt = {"source": source, "sourceAfter": after, "sourceStable": source is not None and source == after,
++               "commands": commands, "runtimePins": pins, "error": error,
++               "mandatoryIntegratedAcceptance": "NOT RUN: U2 source incomplete",
++               "gates": {"U1": "UNIT CLOSED", "U2": "OPEN", "U3": "NOT ACTIVATED", "U4": "NOT ACTIVATED",
++                         "applicationAdmission": "CLOSED", "nativeMaterialization": "REFUSED",
++                         "capacityStatus": "NOT_RESERVED", "accounting.complete": False}}
++    (OUT / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
++    print(json.dumps({"output": str(OUT.relative_to(ROOT)), "error": error,
++                      "sourceStable": receipt["sourceStable"]}), flush=True)
++if error or not receipt["sourceStable"]:
++    sys.exit(1)
+diff --git a/scripts/p212/runtime-regression-a407.mjs b/scripts/p212/runtime-regression-a407.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..3f6b4aec2f9adccbea7e172ca80a4a41087c2202
+--- /dev/null
++++ b/scripts/p212/runtime-regression-a407.mjs
+@@ -0,0 +1,21 @@
++/* One distinct, explicitly authorized A40.7 route. Never invokes the old
++ * device method. Negotiation is not fork/COW/mapping/provider qualification. */
++import assert from 'node:assert/strict';
++import {createRequire} from 'node:module';
++import {realpathSync,readFileSync,writeFileSync} from 'node:fs';
++import {resolve} from 'node:path';
++const addon=realpathSync(process.argv[2]),root=realpathSync(process.argv[3]);
++assert(root.startsWith(resolve('generated-artifacts/p212-a407/focused-')));
++assert.equal(process.version,'v26.13.0');
++const actor=createRequire(import.meta.url)(addon);
++assert.equal(typeof actor.prepareUserModeCowObserver407,'function');
++const receipt=actor.prepareUserModeCowObserver407();
++assert.equal(receipt.creationRoute,'userfaultfd:UFFD_USER_MODE_ONLY');
++assert(['UNSUPPORTED','SELF_MM_FDS_READY'].includes(receipt.status));
++assert.throws(()=>actor.prepareUserModeCowObserver407(),/ACTOR_OR_RETRY_REFUSED/);
++const output={event:'a407-distinct-usermode-only-route',...receipt,
++  attempts:1,retryRejectedBeforeSyscall:true,deviceInvoked:false,
++  kernelOriginFaultCoverage:false,forkCOW:'UNKNOWN',mappingIdentity:'UNKNOWN',provider:'UNKNOWN',
++  libatomicMappings:readFileSync('/proc/self/maps','utf8').split('\n').filter(s=>s.includes('libatomic'))};
++writeFileSync(root+'/user-mode-result.json',JSON.stringify(output,null,2)+'\n',{flag:'wx'});
++console.log(JSON.stringify(output));
+diff --git a/scripts/p212/vfs-engine-a407.c b/scripts/p212/vfs-engine-a407.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..6782530e9d5f75ead62f383b074d4dab7529ad4b
+--- /dev/null
++++ b/scripts/p212/vfs-engine-a407.c
+@@ -0,0 +1,110 @@
++/* File-backed WAL exercise of the PRODUCTION wrapper and real Node SQLite
++ * VFS. Only this test DSO supplies synthetic quota callbacks. They are NOT
++ * compiled into production, installed by JS, or claimed as Guardian authority.
++ * Root is a compiler-pinned new disposable directory, not an SQL argument. */
++#include <sqlite3ext.h>
++SQLITE_EXTENSION_INIT1
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h"
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/sqliteEngineIdentityA407.node.h"
++#include <stdio.h>
++#ifndef RAHAL_A407_TEST_ROOT
++#error Test root must be supplied by the isolated runner
++#endif
++static unsigned opens407,writes407,maps407,locks407,unmaps407,refs407,quarantines407;
++static uint64_t tickets407=900;
++static int acquire407(const R405VfsRequest *q,R407VfsGrant *grant){
++  if(q->category>3||r405_vfs_category405(q->canonicalPath)!=(int)q->category)return 0;
++  *grant=(R407VfsGrant){.reservation=100+q->category,.generation=11,
++    .epoch=q->epoch,.namespaceId=q->namespaceId,.maximum=4194304,
++    .token=200+q->category,.category=q->category};
++  return 1;
++}
++static int before407(const R405VfsRequest *q,uint64_t *ticket){
++  fprintf(stderr,"a407-vfs-before op=%u category=%u reservation=%llu delta=%d flags=%d length=%lld\n",
++    q->operation,q->category,(unsigned long long)q->reservation,q->referenceDelta,q->flags,(long long)q->length);
++  if(q->reservation!=100+q->category||q->generation!=11||
++    q->epoch!=17||q->namespaceId!=19||q->token!=200+q->category||
++    q->maximum!=4194304)return 0;
++  if(q->category==2&&q->operation==R405_VFS_UNMAP&&q->flags&&refs407>1)return 0;
++  *ticket=++tickets407;return 1;
++}
++static int after407(const R405VfsRequest *q,uint64_t ticket,sqlite3_file *p,int rc){
++  (void)p;
++  fprintf(stderr,"a407-vfs-after op=%u category=%u rc=%d mapped=%d\n",q->operation,q->category,rc,q->mapped);
++  if(ticket<=900)return 0;
++  if(rc!=SQLITE_OK)return
++    (q->operation==R405_VFS_LOCK||q->operation==R405_VFS_SHM_LOCK)&&
++    ((rc&255)==SQLITE_BUSY||(rc&255)==SQLITE_LOCKED);
++  if(q->operation==R405_VFS_OPEN)opens407++;
++  if(q->operation==R405_VFS_WRITE)writes407++;
++  if(q->operation==R405_VFS_SHM)maps407++;
++  if(q->operation==R405_VFS_SHM_LOCK)locks407++;
++  if(q->operation==R405_VFS_UNMAP)unmaps407++;
++  if(q->referenceDelta==1)refs407++;
++  if(q->referenceDelta==-1){if(!refs407)return 0;refs407--;}
++  return 1;
++}
++static void quarantine407(uint64_t id){(void)id;quarantines407++;}
++static int count407(sqlite3 *db,int expected){
++  sqlite3_stmt *s=NULL;int rc=sqlite3_prepare_v2(db,"SELECT count(*) FROM sample",-1,&s,NULL);
++  int ok=rc==SQLITE_OK&&s&&sqlite3_step(s)==SQLITE_ROW&&
++    sqlite3_column_int(s,0)==expected&&sqlite3_step(s)==SQLITE_DONE;
++  if(s&&sqlite3_finalize(s)!=SQLITE_OK)ok=0;
++  return ok;
++}
++__attribute__((visibility("default")))
++int sqlite3_testvfs407_init(sqlite3 *bootstrap,char **error,const sqlite3_api_routines *api){
++  int rc=r407_sqlite_bind_engine(api);if(rc!=SQLITE_OK)return rc;
++  (void)bootstrap;
++  sqlite3 *a=NULL,*b=NULL;
++  R405VfsHost host={.before=before407,.after=after407,.quarantine=quarantine407,
++    .acquire=acquire407,.epoch=17,.namespaceId=19};
++  const char *root=RAHAL_A407_TEST_ROOT;
++  if(strlen(root)>=sizeof(host.root))return SQLITE_CANTOPEN;
++  memcpy(host.root,root,strlen(root)+1);
++  if(r405_vfs_register405(NULL)!=SQLITE_AUTH||r405_vfs_registered)return SQLITE_MISUSE;
++  rc=r405_vfs_register405(&host);if(rc!=SQLITE_OK)return rc;
++  char file[R405_VFS_PATH];
++  int n=snprintf(file,sizeof(file),"%s/catalog.sqlite",root);
++  if(n<0||n>=(int)sizeof(file))return SQLITE_CANTOPEN;
++  rc=sqlite3_open_v2(file,&a,SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE,"rahal-guardian-a405");
++  if(rc!=SQLITE_OK)goto failed;
++  rc=sqlite3_exec(a,"PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;PRAGMA wal_autocheckpoint=0;"
++    "CREATE TABLE sample(id INTEGER PRIMARY KEY, value TEXT);INSERT INTO sample VALUES(1,'a407');",NULL,NULL,NULL);
++  if(rc!=SQLITE_OK)goto failed;
++  rc=sqlite3_open_v2(file,&b,SQLITE_OPEN_READWRITE,"rahal-guardian-a405");
++  if(rc!=SQLITE_OK)goto failed;
++  if(!count407(b,1)){rc=SQLITE_MISMATCH;goto failed;}
++  rc=sqlite3_exec(a,"INSERT INTO sample VALUES(2,'wal-visible');",NULL,NULL,NULL);
++  if(rc!=SQLITE_OK)goto failed;
++  if(!count407(b,2)||refs407!=2||!maps407||!locks407||!writes407||opens407<3){
++    rc=SQLITE_MISMATCH;goto failed;
++  }
++  rc=sqlite3_close(b);if(rc!=SQLITE_OK)goto failed;b=NULL;
++  if(refs407!=1){rc=SQLITE_MISMATCH;goto failed;}
++  rc=sqlite3_close(a);if(rc!=SQLITE_OK)goto failed;a=NULL;
++  if(refs407||r405_vfs_live||quarantines407||unmaps407!=2){rc=SQLITE_MISMATCH;goto failed;}
++  printf("{\"event\":\"a407-real-wal-wrapper\",\"opens\":%u,\"writes\":%u,\"shmMaps\":%u,"
++    "\"shmLocks\":%u,\"shmUnmaps\":%u,\"localReferences\":%u,\"quarantines\":%u,"
++    "\"sameEngine\":true,\"fileBacked\":true,\"targetVfsExplicit\":true,"
++    "\"host\":\"SYNTHETIC_TEST_ONLY\",\"provider\":\"UNKNOWN\"}\n",
++    opens407,writes407,maps407,locks407,unmaps407,refs407,quarantines407);
++  return SQLITE_OK_LOAD_PERMANENTLY;
++failed:
++  fprintf(stderr,"a407-vfs-database-error extended=%d message=%s\n",
++    a?sqlite3_extended_errcode(a):rc,a?sqlite3_errmsg(a):"no target");
++  if(error)*error=sqlite3_mprintf("A407_REAL_VFS rc=%d opens=%u writes=%u maps=%u locks=%u refs=%u quarantine=%u",
++    rc,opens407,writes407,maps407,locks407,refs407,quarantines407);
++  if(b)(void)sqlite3_close(b);
++  if(a)(void)sqlite3_close(a);
++  /* Retain the test DSO if the VFS was registered, even on a failed exercise.
++   * An SQL error still reaches the Node checker through the missing success
++   * marker in the log; no failed exercise is promoted to successful evidence.
++   * Returning an error here could unload registered VFS function pointers. */
++  if(r405_vfs_registered){
++    fprintf(stderr,"A407_REAL_VFS_EXERCISE_FAILED rc=%d opens=%u writes=%u maps=%u locks=%u refs=%u quarantine=%u\n",
++      rc,opens407,writes407,maps407,locks407,refs407,quarantines407);
++    return SQLITE_OK_LOAD_PERMANENTLY;
++  }
++  return rc;
++}
+diff --git a/scripts/p212/vfs-engine-a407.mjs b/scripts/p212/vfs-engine-a407.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..acf559d1cd0a4ffffe3d9b306daf36416c8721d4
+--- /dev/null
++++ b/scripts/p212/vfs-engine-a407.mjs
+@@ -0,0 +1,15 @@
++/* Bootstrap is empty and disposable. Real target connections are opened
++ * afterwards by the test DSO, explicitly selecting the registered VFS. */
++import assert from 'node:assert/strict';
++import {DatabaseSync} from 'node:sqlite';
++import {realpathSync,lstatSync} from 'node:fs';
++import {resolve,join} from 'node:path';
++const extension=realpathSync(process.argv[2]),root=realpathSync(process.argv[3]);
++assert(root.startsWith(resolve('generated-artifacts/p212-a407/focused-')));
++assert.equal(lstatSync(root).mode&0o777,0o700);
++assert(!Object.hasOwn(process.env,'DATABASE_URL')&&!Object.hasOwn(process.env,'MIGRATION_DATABASE_URL'));
++const db=new DatabaseSync(join(root,'bootstrap.sqlite'),{allowExtension:true});
++try{
++  db.loadExtension(extension,'sqlite3_testvfs407_init');db.enableLoadExtension(false);
++}finally{db.close();}
++console.log(JSON.stringify({event:'a407-vfs-test-bootstrap-closed',applicationData:false,guardianAuthority:false}));
+diff --git a/scripts/p212/vfs-regression-a407.c b/scripts/p212/vfs-regression-a407.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..eb87b9f559ef27053393ca15362df4e0b6688369
+--- /dev/null
++++ b/scripts/p212/vfs-regression-a407.c
+@@ -0,0 +1,105 @@
++/* New changed-path component checks. The parent and quota callbacks are
++ * deliberately synthetic. They cannot qualify Guardian/provider authority. */
++#include <sqlite3ext.h>
++SQLITE_EXTENSION_INIT1
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h"
++#include <assert.h>
++#include <stdio.h>
++static unsigned effects,quarantines,maps,refs,acquisitions;
++static uint64_t next_ticket=900;
++static int permit=1,fail_after,fail_map;
++static R405VfsRequest last;
++static int acquire(const R405VfsRequest *q,R407VfsGrant *grant){
++  acquisitions++;
++  if(!permit)return 0;
++  *grant=(R407VfsGrant){.reservation=100+q->category,.generation=11,
++    .epoch=q->epoch,.namespaceId=q->namespaceId,.maximum=8192,
++    .token=200+q->category,.category=q->category};
++  return 1;
++}
++static int before(const R405VfsRequest *q,uint64_t *ticket){
++  if(!permit)return 0;
++  assert(q->reservation==100+q->category&&q->generation==11);
++  assert(q->token==200+q->category&&q->maximum==8192);
++  assert(q->epoch==17&&q->namespaceId==19&&q->connection);
++  if(q->category==2)assert(!strcmp(q->canonicalPath,"/fixture/catalog.sqlite-shm"));
++  else assert(q->category==0&&!strcmp(q->canonicalPath,"/fixture/catalog.sqlite"));
++  last=*q;*ticket=++next_ticket;return 1;
++}
++static int after(const R405VfsRequest *q,uint64_t ticket,sqlite3_file *p,int rc){
++  (void)p;assert(ticket>=901&&ticket!=q->reservation);
++  if(rc!=SQLITE_OK||fail_after)return 0;
++  if(q->referenceDelta==1){assert(q->category==2);refs++;}
++  if(q->referenceDelta==-1){assert(q->category==2&&refs);refs--;}
++  last=*q;return 1;
++}
++static void quarantine(uint64_t id){assert(id);quarantines++;}
++static int close_file(sqlite3_file *p){(void)p;effects++;return SQLITE_OK;}
++static int shm_map(sqlite3_file *p,int page,int bytes,int extend,void volatile **out){
++  (void)p;(void)page;(void)bytes;(void)extend;effects++;maps++;
++  *out=(void *)4096;return fail_map?SQLITE_IOERR_SHMMAP:SQLITE_OK;
++}
++static int shm_lock(sqlite3_file *p,int at,int n,int flags){
++  (void)p;(void)at;(void)n;(void)flags;effects++;return SQLITE_OK;
++}
++static int shm_unmap(sqlite3_file *p,int remove){(void)p;(void)remove;effects++;return SQLITE_OK;}
++static void barrier(sqlite3_file *p){(void)p;effects++;}
++static const sqlite3_io_methods methods={.iVersion=3,.xClose=close_file,
++  .xShmMap=shm_map,.xShmLock=shm_lock,.xShmBarrier=barrier,.xShmUnmap=shm_unmap};
++static int open_file(sqlite3_vfs *v,const char *path,sqlite3_file *p,int flags,int *out){
++  (void)v;(void)path;if(out)*out=flags;p->pMethods=&methods;effects++;return SQLITE_OK;
++}
++int main(void){
++  assert(r405_vfs_register405(NULL)==SQLITE_AUTH&&!r405_vfs_registered);
++  R405VfsHost partial={0};assert(r405_vfs_register405(&partial)==SQLITE_AUTH);
++  assert(!r405_vfs_registered&&!r405_vfs_ready405());
++  r405_vfs_host=(R405VfsHost){.before=before,.after=after,.quarantine=quarantine,
++    .acquire=acquire,.epoch=17,.namespaceId=19};
++  strcpy(r405_vfs_host.root,"/fixture");
++  sqlite3_vfs parent={.xOpen=open_file},vfs={.pAppData=&parent};
++  R405VfsHandle a={0},b={0};
++  int flags=SQLITE_OPEN_READWRITE|SQLITE_OPEN_MAIN_DB;
++  assert(r405_vfs_open405(&vfs,"/fixture/catalog.sqlite",&a.base,flags,NULL)==SQLITE_OK);
++  assert(r405_vfs_open405(&vfs,"/fixture/catalog.sqlite",&b.base,flags,NULL)==SQLITE_OK);
++  assert(a.slot->reservation==100&&b.slot->reservation==100);
++  assert(a.slot->connection&&a.slot->connection!=b.slot->connection);
++  void volatile *p=NULL;
++  assert(r405_vfs_shm_map405(&a.base,0,4096,1,&p)==SQLITE_OK&&p);
++  assert(refs==1&&a.slot->shm.reservation==102&&last.referenceDelta==1&&last.mapped);
++  uint64_t reservation=a.slot->shm.reservation;
++  unsigned acquired=acquisitions;
++  assert(r405_vfs_shm_map405(&a.base,1,4096,2,&p)==SQLITE_OK);
++  assert(last.flags==1);
++  assert(a.slot->shmExtent==8192&&refs==1&&last.referenceDelta==0);
++  assert(a.slot->shm.reservation==reservation&&acquisitions==acquired);
++  assert(r405_vfs_shm_map405(&a.base,0,4096,1,&p)==SQLITE_OK);
++  assert(a.slot->shmExtent==8192&&last.length==8192);
++  unsigned old=effects;
++  assert(r405_vfs_shm_map405(&a.base,2,4096,1,&p)==SQLITE_FULL&&!p&&effects==old);
++  assert(r405_vfs_shm_map405(&b.base,0,4096,1,&p)==SQLITE_OK&&refs==2);
++  assert(r405_vfs_shm_lock405(&a.base,0,1,SQLITE_SHM_LOCK|SQLITE_SHM_SHARED)==SQLITE_OK);
++  assert(last.category==2&&last.reservation==102&&last.flags==(SQLITE_SHM_LOCK|SQLITE_SHM_SHARED));
++  old=effects;
++  assert(r405_vfs_shm_lock405(&a.base,SQLITE_SHM_NLOCK,1,SQLITE_SHM_LOCK|SQLITE_SHM_SHARED)==SQLITE_IOERR_SHMLOCK);
++  assert(r405_vfs_shm_lock405(&a.base,0,1,0)==SQLITE_IOERR_SHMLOCK&&effects==old);
++  r405_vfs_barrier405(&a.base);assert(effects==old+1);
++  assert(r405_vfs_shm_unmap405(&a.base,0)==SQLITE_OK&&refs==1);
++  assert(last.category==2&&last.referenceDelta==-1&&last.reservation==102);
++  old=effects;assert(r405_vfs_shm_unmap405(&a.base,0)==SQLITE_IOERR_SHMMAP&&effects==old);
++  acquired=acquisitions;
++  assert(r405_vfs_shm_map405(&a.base,0,4096,1,&p)==SQLITE_OK&&refs==2);
++  assert(acquisitions==acquired+1);
++  assert(r405_vfs_shm_unmap405(&a.base,0)==SQLITE_OK&&refs==1);
++  assert(r405_vfs_close405(&a.base)==SQLITE_OK);
++  assert(r405_vfs_shm_unmap405(&b.base,0)==SQLITE_OK&&!refs);
++  assert(r405_vfs_close405(&b.base)==SQLITE_OK&&!r405_vfs_live&&!quarantines);
++  /* A failed verification retains the native slot and independent SHM grant.
++   * Close consumes the parent exactly once; it cannot imply reference release. */
++  R405VfsHandle bad={0};
++  assert(r405_vfs_open405(&vfs,"/fixture/catalog.sqlite",&bad.base,flags,NULL)==SQLITE_OK);
++  fail_after=1;
++  assert(r405_vfs_shm_map405(&bad.base,0,4096,1,&p)==SQLITE_IOERR&&!p);
++  assert(bad.slot->failed&&bad.slot->shm.reservation==102&&quarantines==1);
++  assert(r405_vfs_close405(&bad.base)==SQLITE_IOERR_CLOSE&&r405_vfs_live==1);
++  puts("{\"event\":\"a407-vfs-shm\",\"result\":\"CHECKED\",\"host\":\"SYNTHETIC_COMPONENT_ONLY\",\"provider\":\"UNKNOWN\"}");
++}

@@ -1,0 +1,80 @@
+/* Guardian side of the EXISTING authenticated A27 SCM_RIGHTS handoff.
+ * Not another source issuer, namespace registry, SQLite wrapper or release
+ * authority. Captures exact custody before consuming either descriptor.
+ * Caller/FD numbers are diagnostics, not OFD/mapping/SQLite engine proof. */
+#ifndef RAHAL_ORIGINAL_SOURCE_CUSTODY431
+#define RAHAL_ORIGINAL_SOURCE_CUSTODY431
+enum {R431_EMPTY,R431_TRANSFERRING,R431_PINNED,R431_UNCERTAIN,R431_LOCAL_CLOSED};
+typedef struct {
+ unsigned phase,index,ownerWrapperUnknown;
+ int previousFd,incomingFd;
+ uint32_t diagnosticOwnerFd;
+ uint64_t epoch,namespaceId,namespaceGeneration,reservation,ownerStart;
+ pid_t owner;
+ A27Source identity;
+ R423Checkpoint baselineCheckpoint;
+} R431OriginalCustody;
+static R431OriginalCustody original_custody431[3];
+#define R431_SOURCE_WORKSPACE_BYTES sizeof(original_custody431)
+static int r431_prepare(unsigned index,int incoming,uint32_t ownerFd,
+ const A27Source *observed){
+ if(index>=3||incoming<0||source[index]<0||incoming==source[index]||
+   original_custody431[index].phase||!observed||!observed->ino||
+   memcmp(observed,&state.sources[index],sizeof(*observed))||
+   !root_reservation39||!sealed_baseline||
+   memcmp(&sealed_baseline->sources[index],observed,sizeof(*observed))||
+   source_controls423.issuer!=&engine39||!source_controls423.initialized||
+   source_controls423.namespaceEpoch!=state.ownerStart||
+   !source_controls423.namespaceId||!source_controls423.namespaceGeneration||
+   source_controls423.root!=root||!r403_metadata_valid(&bootstrap403)||
+   !r403_provider_valid(&bootstrap403))return 0;
+ const R39Obligation *hold=r39_find(&engine39,root_reservation39);
+ const R40LocalObject *baseline=&source_controls423.objects[R40_LOCAL_SLOTS-2];
+ R422MetadataSlot *slot=r422_dynamic_slot(&engine39,baseline->reservation);
+ if(!hold||hold->state!=R39_HELD||hold->actorEpoch!=state.ownerStart||
+   hold->object!=state.rootIno||baseline->fd!=baseline_fd||
+   !slot||slot->state!=R422_META_SETTLED||
+   slot->accepted.context!=&source_controls423||
+   slot->accepted.index!=R40_LOCAL_SLOTS-2||
+   slot->accepted.phase!=R402_SYNC_COMMITTED||
+   slot->accepted.reservation!=baseline->reservation||
+   slot->accepted.object!=baseline->generation||
+   !slot->accepted.serial||!slot->accepted.sequence||
+   !slot->accepted.referenceSequence||
+   !r40_hash(slot->accepted.baseHash)||!r40_hash(slot->accepted.referenceHash))return 0;
+ int flags=fcntl(incoming,F_GETFL);
+ if(flags<0||(flags&O_ACCMODE)!=O_RDONLY)return 0;
+ original_custody431[index]=(R431OriginalCustody){.phase=R431_TRANSFERRING,
+  .index=index,.ownerWrapperUnknown=1,.previousFd=source[index],.incomingFd=incoming,
+  .diagnosticOwnerFd=ownerFd,.epoch=state.ownerStart,.owner=state.owner,
+  .ownerStart=state.ownerStart,.namespaceId=source_controls423.namespaceId,
+  .namespaceGeneration=source_controls423.namespaceGeneration,.reservation=root_reservation39,
+  .identity=*observed,.baselineCheckpoint=slot->accepted};
+ return 1;
+}
+static int r431_complete(unsigned index,int closed){
+ if(index>=3)return 0;
+ R431OriginalCustody *s=&original_custody431[index];
+ if(s->phase!=R431_TRANSFERRING||s->previousFd!=source[index]||
+   s->epoch!=state.ownerStart||s->owner!=state.owner||
+   s->reservation!=root_reservation39||!closed){
+  s->phase=R431_UNCERTAIN;return 0;
+ }
+ /* Only the real syscall's unambiguous success permits publishing the new
+  * pin. On EINTR/error neither FD is retried, forgotten, or used to ACK. */
+ source[index]=s->incomingFd;s->previousFd=-1;s->phase=R431_PINNED;
+ return 1;
+}
+static int r431_local_close(unsigned index,int fd,int closed){
+ if(index>=3)return 0;
+ R431OriginalCustody *s=&original_custody431[index];
+ if(!s->phase)return 1; /* initial Guardian pin, before Owner handoff */
+ if(s->phase!=R431_PINNED||fd!=s->incomingFd||!closed){
+  s->phase=R431_UNCERTAIN;return 0;
+ }
+ s->incomingFd=-1;s->phase=R431_LOCAL_CLOSED;
+ /* This acknowledges ONLY Guardian's one descriptor. Source wrapper,
+  * inherited OFDs, engine and mappings remain independently unknown. */
+ return 1;
+}
+#endif

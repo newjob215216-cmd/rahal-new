@@ -1,0 +1,640 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/causalTransportA39.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/causalTransportA39.node.ts
+index 79528f0..25e6fcd 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/causalTransportA39.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/causalTransportA39.node.ts
+@@ -11,13 +11,14 @@ const integer=(v:unknown)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0;
+ const positive=(v:unknown)=>integer(v)&&Number(v)>0;
+ export class CausalTransportEvidence39{
+   #budget:RuntimeObserverBudget;
+-  constructor(limits?:ConstructorParameters<typeof RuntimeObserverBudget>[0]){
+-    this.#budget=new RuntimeObserverBudget(limits);
++  constructor(limits?:ConstructorParameters<typeof RuntimeObserverBudget>[0],parent?:RuntimeObserverBudget){
++    this.#budget=RuntimeObserverBudget.scope(parent,limits);
++    this.transfers=new Map();this.roots=[];
+   }
+-  private transfers=new Map<number,Transfer>();
+-  private roots:E[]=[];
++  private transfers:Map<number,Transfer>;
++  private roots:E[];
+   observe(e:E){
+-    this.#observeOwned(this.#budget.capture(e));
++    this.#budget.apply(e,owned=>this.#observeOwned(owned));
+   }
+   close(){this.#budget.close();}
+   #observeOwned(e:E){
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h
+index 1bb0c6b..6c5f749 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h
+@@ -318,6 +318,24 @@ static int r420_delete_physical(R415Reference *r,const R415Frame *q){
+ static int r415_physical(R415Reference *r,const R415Frame *q,R415Frame *reply){
+  R40LocalObject *o=r->object;
+  if(q->length<0||q->offset<0||q->offset>INT64_MAX-q->length)return SQLITE_IOERR;
++ /* Revalidate the real hold at the producer, not merely when its ticket was
++  * admitted. Quarantine/policy changes between BEFORE and IO forbid effects. */
++ if(q->object!=R405_VFS_CLOSE){
++ uint64_t storage=q->object==R405_VFS_WRITE||q->object==R405_VFS_TRUNCATE||
++  q->object==R405_VFS_HINT?(uint64_t)(q->offset+q->length):0;
++ const R39Obligation *workspace=r39_find(&engine39,root_reservation39);
++ /* File holds are storage-only. The two actual RPC frames belong to the
++  * Guardian's existing fixed runtime reservation, NOT to each file payload.
++  * Do not fabricate per-file memory consumption or count the frames twice. */
++ if(!engine_root_held39()||!workspace||
++   r39_authorize_effect(&engine39,workspace->id,workspace->object,state.ownerStart,
++    R39_MAIN,2*sizeof(R415Frame),0)!=R39_OK)return SQLITE_AUTH;
++ if(!o||r39_authorize_effect(&engine39,o->reservation,o->generation,o->epoch,
++   o->category,0,storage)!=R39_OK)return SQLITE_AUTH;
++ }
++ /* CLOSE retires an already-owned descriptor using the established identity
++  * and single-close checks below. Do not turn lost growth admission into a
++  * new obstruction to cleanup. It releases no R39/provider capacity. */
+  if(q->object==R405_VFS_DELETE)return r420_delete_physical(r,q);
+  if(q->object==R405_VFS_OPEN){
+   if(r->fd>=0||r->closed)return SQLITE_CANTOPEN;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianSharedA420.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianSharedA420.node.h
+index 2f14b5e..34d032d 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianSharedA420.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianSharedA420.node.h
+@@ -211,6 +211,9 @@ static int r420_shared_create(R415Reference *r,uint64_t sequence,R420NativeShare
+   .capacity=R420_SHM_CAPACITY,.epoch=state.ownerStart,.namespaceId=local40.namespaceId,
+   .namespaceGeneration=local40.namespaceGeneration};
+  /* Reserve + record intent BEFORE allocating any shared backing. */
++ if(r39_authorize_effect(&engine39,id,generation,state.ownerStart,R39_SHM,
++   R420_SHM_CAPACITY,R420_SHM_CAPACITY)!=R39_OK)
++  return r420_shared_poison(r,b,sequence);
+  if(!r415_journal(r->object,R402_SYNC_COMMITTED))
+   return r420_shared_poison(r,b,sequence);
+  b->fd=(int)syscall(SYS_memfd_create,"rahal-guardian-shm",MFD_CLOEXEC|MFD_ALLOW_SEALING);
+@@ -272,6 +275,9 @@ static int r420_shared_service(const R415Frame *q,R415Frame *reply,int *right){
+  if(q->action==R420_SHARED_QUARANTINE)return r420_shared_poison(r,b,q->sequence);
+  if(m->state==R420_MAP_QUARANTINED)return SQLITE_IOERR;
+  if(q->action==R420_SHARED_MAP){
++  if(b&&r39_authorize_effect(&engine39,b->record.reservation,b->record.generation,
++    state.ownerStart,R39_SHM,b->record.capacity,b->record.capacity)!=R39_OK)
++   return r420_shared_poison(r,b,q->sequence);
+   if(q->sequence>INT64_MAX||q->offset<0||q->offset>=R420_SHM_PAGES||
+     q->length!=R420_SHM_PAGE_BYTES||
+     q->flags>1||q->observed||m->pendingSequence||m->state==R420_MAP_UNMAPPING)
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/mappingEvidenceA33.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/mappingEvidenceA33.node.ts
+index c98bbd0..cb054d9 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/mappingEvidenceA33.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/mappingEvidenceA33.node.ts
+@@ -4,6 +4,7 @@
+ import {insist} from './model.ts';
+ import {RuntimeObserverBudget} from './runtimeObserverBudget.node.ts';
+ type Event33=Record<string,unknown>;
++type DescriptorBinding35={generation:number;origin:string;cloexec:boolean|null;uncertain?:boolean};
+ type Mapping33={entry:Event33;exit?:Event33;vma?:Event33};
+ type Segment34={id:number;mmspace:number;start:bigint;end:bigint;fileOffset:bigint;
+   fdtable:number|null;epoch:number|null;inheritedFromMM?:number;requestedProtection:number|null;
+@@ -12,17 +13,21 @@ const uint=(n:unknown)=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0;
+ const positive=(n:unknown)=>uint(n)&&Number(n)>0;
+ export class MappingEvidence33{
+   #budget:RuntimeObserverBudget;
+-  constructor(limits?:ConstructorParameters<typeof RuntimeObserverBudget>[0]){
+-    this.#budget=new RuntimeObserverBudget(limits);
++  constructor(limits?:ConstructorParameters<typeof RuntimeObserverBudget>[0],parent?:RuntimeObserverBudget){
++    this.#budget=RuntimeObserverBudget.scope(parent,limits);
++    this.pins=new Map();this.mappings=new Map();this.unresolved=new Set();
++    this.segments=[];this.lifetimeEvents=[];this.active35=new Map();
++    this.actorMM=new Map();this.invalidations35=[];
+   }
+-  private pins=new Map<number,Event33>();
+-  private mappings=new Map<number,Mapping33>();
+-  private unresolved=new Set<string>();
+-  private segments:Segment34[]=[];
+-  private lifetimeEvents:Event33[]=[];
++  private pins:Map<number,Event33>;
++  private mappings:Map<number,Mapping33>;
++  private unresolved:Set<string>;
++  private segments:Segment34[];
++  private lifetimeEvents:Event33[];
+   private lastExit34:number|null=null;
+-  private active35=new Map<number,number>();
+-  private invalidations35:Event33[]=[];
++  private active35:Map<number,number>;
++  private actorMM:Map<number,number>;
++  private invalidations35:Event33[];
+   private slice35(s:Segment34,start:bigint,end:bigint):Segment34{
+     return {...s,start,end,fileOffset:s.fileOffset+start-s.start};
+   }
+@@ -113,13 +118,27 @@ export class MappingEvidence33{
+       actualPermissionsRevalidated:false});
+   }
+   observe(e:Event33){
+-    this.#observeOwned(this.#budget.capture(e));
++    this.#budget.apply(e,owned=>this.#observeOwned(owned));
+   }
+   close(){this.#budget.close();}
+   #observeOwned(e:Event33){
++    if((e.event==='initial-resource-lineage'||e.event==='exec-resource-lineage')&&
++      positive(e.tid)&&positive(e.mmspace))this.actorMM.set(Number(e.tid),Number(e.mmspace));
++    if(e.event==='exec-tid-transition'){
++      const mm=this.actorMM.get(Number(e.formerTid));
++      this.actorMM.delete(Number(e.formerTid));if(mm)this.actorMM.set(Number(e.tid),mm);
++    }
++    if(e.event==='task-exit'||e.event==='exec-leader-identity-retired'){
++      const tid=Number(e.tid),pending=this.active35.get(tid);
++      if(pending!==undefined&&!this.mappings.get(pending)?.exit)
++        this.invalidate35(this.mappings.get(pending)?.entry.mmspace,`ACTOR_EXIT_WITH_MAPPING_OPERATION:${pending}`);
++      this.active35.delete(tid);this.actorMM.delete(tid);
++      // Task exit alone cannot release shared mm users or private COW backing.
++    }
+     if(e.event==='mmspace-lineage'){
+       insist(positive(e.mmspace)&&positive(e.parentMM)&&uint(e.flags),'A35_MM_LINEAGE');
+       const child=Number(e.mmspace),parent=Number(e.parentMM);
++      if(positive(e.child))this.actorMM.set(Number(e.child),child);
+       if(Number(e.flags)&0x100)insist(child===parent,'A35_SHARED_MM_IDENTITY');
+       else{
+         insist(child!==parent&&!this.segments.some(s=>s.mmspace===child),'A35_COPIED_MM_IDENTITY');
+@@ -207,6 +226,10 @@ export class MappingEvidence33{
+       // so an exact permissions relationship remains an explicit open proof.
+       mapping.vma=e;
+       const mm=mapping.entry.mmspace;
++      if(pin.dev!==e.dev||pin.inode!==e.inode){
++        this.invalidate35(mm,`DESCRIPTOR_VMA_IDENTITY_TRANSLATION_UNPROVED:${id}:${String(pin.dev)}:${String(pin.inode)}:${e.dev}:${String(e.inode)}`);
++        return; // keep evidence, never copy mismatched backing into trusted MM lineage
++      }
+       if((BigInt(args[3])&0x40100n)!==0n){
+         this.unresolved.add(`GROWSDOWN_OR_HUGEPAGE_LIFETIME_UNPROVED:${id}`);
+       }else if(positive(mm)){
+@@ -221,8 +244,6 @@ export class MappingEvidence33{
+         this.normalize35();
+         insist(this.segments.length<=100000,'A34_LIVE_MAPPING_SEGMENT_BOUND');
+       }else this.unresolved.add(`MAPPING_MMSPACE_UNBOUND:${id}`);
+-      if(pin.dev!==e.dev||pin.inode!==e.inode)
+-        this.unresolved.add(`DESCRIPTOR_VMA_IDENTITY_TRANSLATION_UNPROVED:${id}:${String(pin.dev)}:${String(pin.inode)}:${e.dev}:${String(e.inode)}`);
+       this.unresolved.add(`VMA_PROTECTION_COW_AND_LIFETIME_UNPROVED:${id}`);
+     }
+   }
+@@ -240,6 +261,8 @@ export class MappingEvidence33{
+       descriptor:this.pins.get(id)??null})),unresolved:[...this.unresolved],
+       mappingLifetimes:{trackedDomain:'file-backed mappings with causal snapshots, not all anonymous allocations',
+         live:this.segments.map(s=>({...s,start:s.start.toString(),end:s.end.toString(),fileOffset:s.fileOffset.toString()})),
++        actorOwnership:[...this.actorMM].map(([actor,mmspace])=>({actor,mmspace})),
++        actorExitProvesPhysicalRelease:false,
+         events:this.lifetimeEvents.slice(),invalidations:this.invalidations35.slice(),complete:false},
+       observerAccounting:this.#budget.accounting(),runtimeClosureComplete:false as const};
+   }
+@@ -249,27 +272,30 @@ export class MappingEvidence33{
+  * Initial/inherited descriptors, SCM sender/OFD and unknown lineage stay open. */
+ export class DescriptorEvidence35{
+   #budget:RuntimeObserverBudget;
+-  constructor(limits?:ConstructorParameters<typeof RuntimeObserverBudget>[0]){
+-    this.#budget=new RuntimeObserverBudget(limits);
++  constructor(limits?:ConstructorParameters<typeof RuntimeObserverBudget>[0],parent?:RuntimeObserverBudget){
++    this.#budget=RuntimeObserverBudget.scope(parent,limits);
++    this.pending=new Map();this.tables=new Map();this.generations=new Map();
++    this.actorTables=new Map();this.splitEffects=new Map();
++    this.unresolved=new Set(['INITIAL_INHERITED_FD_INVENTORY_UNPROVED','SCM_RIGHTS_OFD_TRANSFER_UNPROVED']);
+   }
+-  private pending=new Map<number,Event33>();
+-  private tables=new Map<number,Map<number,{generation:number;origin:string;cloexec:boolean|null}>>();
+-  private generations=new Map<string,number>();
+-  private actorTables=new Map<number,number>();
+-  private splitEffects=new Map<number,{first:number;last:number;cloexec:boolean}>();
+-  private unresolved=new Set<string>(['INITIAL_INHERITED_FD_INVENTORY_UNPROVED','SCM_RIGHTS_OFD_TRANSFER_UNPROVED']);
++  private pending:Map<number,Event33>;
++  private tables:Map<number,Map<number,DescriptorBinding35>>;
++  private generations:Map<string,number>;
++  private actorTables:Map<number,number>;
++  private splitEffects:Map<number,{first:number;last:number;cloexec:boolean}>;
++  private unresolved:Set<string>;
+   private table(id:number){let t=this.tables.get(id);if(!t){t=new Map();this.tables.set(id,t);}return t;}
+-  private put(table:number,fd:number,origin:string,cloexec:boolean|null){
++  private put(table:number,fd:number,origin:string,cloexec:boolean|null,uncertain=false){
+     insist(uint(fd),'A35_DESCRIPTOR_RESULT');
+     const key=`${table}:${fd}`,generation=(this.generations.get(key)??0)+1;
+     // This is a logical receipt-history cap, NOT a kernel/allocator budget.
+     // Refuse a new key before creating its table, binding or generation entry.
+     insist(this.generations.has(key)||this.generations.size<100000,'A35_DESCRIPTOR_LEDGER_BOUND');
+     insist(Number.isSafeInteger(generation),'A35_DESCRIPTOR_GENERATION_BOUND');
+-    this.generations.set(key,generation);this.table(table).set(fd,{generation,origin,cloexec});
++    this.generations.set(key,generation);this.table(table).set(fd,{generation,origin,cloexec,uncertain});
+   }
+   observe(e:Event33){
+-    this.#observeOwned(this.#budget.capture(e));
++    this.#budget.apply(e,owned=>this.#observeOwned(owned));
+   }
+   close(){this.#budget.close();}
+   #observeOwned(e:Event33){
+@@ -298,7 +324,17 @@ export class DescriptorEvidence35{
+         }
+       }
+       this.actorTables.set(Number(e.event==='mmspace-lineage'?e.child:e.tid),child);
+-    }else if(e.event==='task-exit')this.actorTables.delete(Number(e.tid));
++    }else if(e.event==='exec-tid-transition'){
++      insist(positive(e.formerTid)&&positive(e.tid),'A35_EXEC_ACTOR_IDENTITY');
++      const table=this.actorTables.get(Number(e.formerTid));
++      this.actorTables.delete(Number(e.formerTid));
++      if(table)this.actorTables.set(Number(e.tid),table);
++      if(this.pending.has(Number(e.formerTid)))
++        this.unresolved.add(`EXEC_WITH_PENDING_DESCRIPTOR_OPERATION:${e.formerTid}`);
++    }else if(e.event==='task-exit'||e.event==='exec-leader-identity-retired'){
++      this.actorTables.delete(Number(e.tid));
++      if(this.pending.has(Number(e.tid)))this.unresolved.add(`ACTOR_EXIT_WITH_DESCRIPTOR_OPERATION:${e.tid}`);
++    }
+     if(e.event==='syscall-entry'){
+       if(!positive(e.tid)||!positive(e.fdtable)||!uint(e.epoch)||!positive(e.operation35))return;
+       const tid=Number(e.tid),old=this.pending.get(tid);
+@@ -312,7 +348,17 @@ export class DescriptorEvidence35{
+       }
+       this.pending.delete(tid);
+       insist(typeof e.result==='number'&&Number.isSafeInteger(e.result),'A35_FD_RESULT');
+-      if(e.result<0)return; // failed syscalls never mutate descriptor state
++      if(e.result<0){
++        // Linux close errors can consume the FD. Retain its obligation but
++        // never use that binding as an authoritative donor after uncertainty.
++        if(entry.nr===3||entry.nr===436){
++          const args=entry.args as number[],table=this.tables.get(Number(entry.fdtable));
++          if(table)for(const [fd,b]of table)if(entry.nr===3?fd===args[0]:fd>=args[0]&&fd<=args[1])
++            table.set(fd,{...b,uncertain:true});
++          this.unresolved.add(`DESCRIPTOR_CLOSE_EFFECT_UNCERTAIN:${entry.operation35}`);
++        }
++        return;
++      }
+       const nr=Number(entry.nr),a=entry.args as number[],result=e.result,table=Number(entry.fdtable),t=this.table(table);
+       if(nr===3)t.delete(a[0]);
+       else if(nr===436){
+@@ -326,13 +372,15 @@ export class DescriptorEvidence35{
+         if(nr===33&&a[0]===result)return;
+         const donor=t.get(a[0]);
+         if(!donor)this.unresolved.add(`DUP_DONOR_IDENTITY_UNPROVED:${table}:${a[0]}`);
+-        this.put(table,result,donor?.origin??'UNKNOWN_DUP_DONOR',nr===292?!!(a[2]&0x80000):nr===72&&a[1]===1030);
++        this.put(table,result,donor?.origin??'UNKNOWN_DUP_DONOR',
++          nr===292?!!(a[2]&0x80000):nr===72&&a[1]===1030,!donor||donor.uncertain===true);
+       }else if(nr===72&&a[1]===2){
+         const item=t.get(a[0]);if(item)t.set(a[0],{...item,cloexec:!!(a[2]&1)});
+         else this.unresolved.add('F_SETFD_UNKNOWN_DESCRIPTOR');
+       }else if([2,85,257,437,41,43,288,319,434,438,283,284,290,291,294,323].includes(nr)){
+         const flags=nr===2?a[1]:nr===257?a[2]:nr===85?0:nr===319?(a[1]&1?0x80000:0):null;
+-        this.put(table,result,`syscall:${nr}:operation:${entry.operation35}`,flags===null?null:!!(flags&0x80000));
++        this.put(table,result,`syscall:${nr}:epoch:${entry.epoch}:operation:${entry.operation35}`,
++          flags===null?null:!!(flags&0x80000));
+         if(nr===437||nr===438)this.unresolved.add(`FD_POINTER_OR_PIDFD_PROVENANCE_UNPROVED:${entry.operation35}`);
+       }
+     }else if(e.event==='exec-resource-lineage'){
+@@ -341,7 +389,7 @@ export class DescriptorEvidence35{
+       const old=this.tables.get(Number(e.oldTable));
+       let retained=0;if(old)for(const binding of old.values())if(binding.cloexec===false)retained++;
+       insist(retained<=100000-this.generations.size,'A35_DESCRIPTOR_LEDGER_BOUND');
+-      const next=new Map<number,{generation:number;origin:string;cloexec:boolean|null}>();
++      const next=new Map<number,DescriptorBinding35>();
+       if(old)for(const [fd,binding]of old){
+         if(binding.cloexec===false)next.set(fd,{...binding});
+         else if(binding.cloexec===null)this.unresolved.add(`EXEC_CLOEXEC_UNKNOWN:${e.oldTable}:${fd}`);
+@@ -351,7 +399,7 @@ export class DescriptorEvidence35{
+       this.actorTables.set(Number(e.tid),Number(e.fdtable));
+       this.pending.delete(Number(e.tid));
+     }else if(e.event==='scm-rights-observed'){
+-      if(positive(e.fdtable)&&uint(e.fd))this.put(Number(e.fdtable),Number(e.fd),'SCM_RIGHTS_UNBOUND_SENDER',null);
++      if(positive(e.fdtable)&&uint(e.fd))this.put(Number(e.fdtable),Number(e.fd),'SCM_RIGHTS_UNBOUND_SENDER',null,true);
+       this.unresolved.add('SCM_RIGHTS_REQUIRES_FRESH_OFD_PIN');
+     }
+   }
+@@ -361,7 +409,16 @@ export class DescriptorEvidence35{
+   #finishSnapshot(){
+     for(const e of this.pending.values())this.unresolved.add(`FD_PENDING_OPERATION:${e.operation35}`);
+     for(const tid of this.splitEffects.keys())this.unresolved.add(`FD_SPLIT_EFFECT_PENDING:${tid}`);
++    const aliases=new Map<string,{origin:string;uncertain:boolean;bindings:{table:number;fd:number;generation:number}[]}>();
++    for(const [table,fds]of this.tables)for(const [fd,binding]of fds){
++      const key=binding.uncertain?`${table}:${fd}:${binding.generation}`:binding.origin;
++      let group=aliases.get(key);
++      if(!group){group={origin:binding.origin,uncertain:!!binding.uncertain,bindings:[]};aliases.set(key,group);}
++      group.bindings.push({table,fd,generation:binding.generation});
++    }
+     return {tables:[...this.tables].map(([id,fds])=>({id,bindings:[...fds].map(([fd,binding])=>({fd,...binding}))})),
++      actorOwnership:[...this.actorTables].map(([actor,table])=>({actor,table})),
++      receiptDerivedAliases:[...aliases.values()],kernelOFDIdentityProved:false,
+       unresolved:[...this.unresolved],observerAccounting:this.#budget.accounting(),
+       descriptorClosureComplete:false,physicalResourcesReleased:false};
+   }
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/resourceAdmissionA39.node.h b/artifacts/rahal/lib/rawEvidence/persistence/resourceAdmissionA39.node.h
+index b8593b3..cd6d3a8 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/resourceAdmissionA39.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceAdmissionA39.node.h
+@@ -109,6 +109,24 @@ static inline R39Obligation *r39_find(R39Ledger *l,uint64_t id){
+   for(unsigned i=0;i<R39_SLOTS;i++)if(l->obligations[i].id==id)return &l->obligations[i];
+   return NULL;
+ }
++/* Consume only within an EXISTING reservation, immediately before the actual
++ * producer effect. The full hold is already charged, including idle/overlap
++ * time: this predicate never issues capacity or releases unused headroom.
++ * Category and actor/object identity are part of the admission, not labels a
++ * caller may substitute after the syscall. Unknown policy always refuses. */
++static inline int r39_authorize_effect(R39Ledger *l,uint64_t id,uint64_t object,
++  uint64_t epoch,unsigned category,uint64_t memory,uint64_t storage){
++  if(!l||!r39_owner(l)||!id||!object||!epoch||category>=R39_CATEGORIES)
++    return R39_BAD_STATE;
++  if(!r39_complete_policy(l))return R39_CAPACITY_UNKNOWN;
++  const R39Obligation *o=r39_find(l,id);
++  if(!o||o->state!=R39_HELD||o->object!=object||o->actorEpoch!=epoch||
++    (!o->bytes[R39_MEMORY][category]&&!o->bytes[R39_STORAGE][category]))
++    return R39_BAD_STATE;
++  if(memory>o->bytes[R39_MEMORY][category]||
++    storage>o->bytes[R39_STORAGE][category])return R39_OVER_LIMIT;
++  return R39_OK;
++}
+ static inline int r39_quarantine(R39Ledger *l,uint64_t id){
+   R39Obligation *o=r39_find(l,id);
+   if(!o||(o->state!=R39_HELD&&o->state!=R39_QUARANTINED))return R39_BAD_STATE;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts
+index 564e0b0..06ac65c 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts
+@@ -6,22 +6,22 @@ import {freezeData} from '../serialization.ts';
+ 
+ export const RUNTIME_ALLOCATION_BINDINGS=Object.freeze({
+   'productionBackupA426.node.h':'93c8b8743694143afad8a71ea2698e3e3ae8ef7b3951a196177d031b884ef98c',
+-  'runtimeClosureA28.node.ts':'178f6476644bff99d207f45ee732e142262dab58010572c6dfe6716312bb6d23',
+-  'mappingEvidenceA33.node.ts':'97fbea8900c5606825dc9b3f440b739d0dd4fc6c9842a55040cb630a11baedf9',
+-  'causalTransportA39.node.ts':'918bca9f26bf6d53f3c5146c3071a7d7f6728334eb48c4bdc993356efaf9dc85',
+-  'runtimeEvidenceA40.node.ts':'81527e6612c5e5c87839e72d450a11e754685de01e8b8ce88a9dfac9e15a80df',
++  'runtimeClosureA28.node.ts':'f064f5ff55d5200645b4e73a4832924b1dc5aaff2b4306b3ba46b07cc111d475',
++  'mappingEvidenceA33.node.ts':'0df2713717a169cdadc71320be7b73926eb690b19d786fb05dbab8ff0d3ae187',
++  'causalTransportA39.node.ts':'dd21830ce8fafb67868b71e0369c6c750271985ab5a188a08c9e1b4f640262fd',
++  'runtimeEvidenceA40.node.ts':'18cbc9b3ffa0af8b10b0de2a227a8fd542bb3090e7ed331c197fd4cd2e317e00',
+   'inspectionSupervisor.node.ts':'f9be84427daaf8ff0b6aee2792dbad8d3a2f7b2815e5c8eb68985af2d3571c7d',
+   'runtimeReceiptA29.node.ts':'ef05b045f8937afa4f4c7477c7105aff4348954e1c8cc5191d0361d61d5e4a7e',
+   'runtimeReceiptIO.node.ts':'6875157fe78a03b5841dfa566e8314fc68e4432266eeb75ab9373a017c106cf0',
+   'runtimeReceiptCustody.node.ts':'2241c6d60f78d4396c6aa6bb0a9e05a9bcbcd1c73526f6b4b3dc056a7d7a5176',
+-  'runtimeObserverBudget.node.ts':'1a9fd3412cc7c6e5f088218a2de6293df30e05504a5d348a4cd1e4387911ceca',
++  'runtimeObserverBudget.node.ts':'7fc6d996fb876ed52512a8c85d079c949749f1d6279408ee6d4cd2c32753c9ae',
+   'readinessEvidenceA24.node.ts':'843adf83007699d653d562a005a38aafad915bbbde801bb89e8fdea60237f90d',
+   'jsonParser.ts':'61a85ff0387eccbc056fcc1ae1c11f9271b509a0b62beb8689ebefc8fc8e9375',
+   'runtimeTraceA28.node.c':'734abc6a63858d18623c36e4539e922ef8898b2e6badf26dacdf5622e2ab26ec',
+   'inspectionMemory.node.ts':'087b3592568bc94bcfc41f3fc1dea83a6255735ac22a2a188b82d0ad6606cba3',
+   'connectionHostA29.node.c':'95edebae621eb09ce9aa26720cbce5ea5270d382db515fb4b6ed5d0cbd36e939',
+-  'guardianServiceA415.node.h':'f2372f58351cc2c5ce2814c7dfeb5d85ad06815422ccf7fd756032e75f161587',
+-  'guardianSharedA420.node.h':'c10d2197da4da4f3e39dc90c94f8bafb97bdec57bdecbb9d9d3cf9b40b70c87f',
++  'guardianServiceA415.node.h':'ada3948d103991435615cb26e08c63c3d6dd3ad9bab683c6b8fdbe954e12db07',
++  'guardianSharedA420.node.h':'95fb5232457a41e5df00d80414c0f65ff739e7a17b34765a363e9b4cdf6cc233',
+   'localPoolA405.node.h':'b1b7b51b42a5f345e202081bc214a39c4736b7ff5d09f0664c4824cf2c50403e',
+   'metadataLifecycleWave2.node.h':'00c9df96bb42bfe04d5947c4f28abd77933039aa96b71057886f9316642000c9',
+   'localStorageA40.node.h':'c28893c816b210fbfbc8a697074250396127c979d096184ddc6c6e224a90f380',
+@@ -61,10 +61,11 @@ const SPECS:readonly Spec[]=[
+   [trace,'collectCurrentRuntime28','Buffer.allocUnsafeSlow',1,'const buffer=Buffer.allocUnsafeSlow(65536)','Buffer.allocUnsafeSlow','READ_ARENA','local read buffer retained through trace drain/hash'],
+   [trace,'collectCurrentRuntime28','Map',1,'pins=new Map<number,Event>()','new Map','CONTAINER','pins retain parsed events through result currentPins'],
+   [trace,'collectCurrentRuntime28','Set',1,'mapped=new Set<number>()','new Set','CONTAINER','mapped IDs copied into result'],
+-  [trace,'collectCurrentRuntime28','MappingEvidence33',1,'const mappingEvidence=new MappingEvidence33()','new MappingEvidence33','OBSERVER','mapping finish creates additional arrays; returned result retains events'],
+-  [trace,'collectCurrentRuntime28','DescriptorEvidence35',1,'const descriptorEvidence=new DescriptorEvidence35()','new DescriptorEvidence35','OBSERVER','descriptor finish copies bindings; JS reclaim time unknown'],
+-  [trace,'collectCurrentRuntime28','CausalTransportEvidence39',1,'const causalTransport=new CausalTransportEvidence39()','new CausalTransportEvidence39','OBSERVER','transfer send/receive events retained by result'],
+-  [trace,'collectCurrentRuntime28','RuntimeEvidence40',1,'const runtime40=new RuntimeEvidence40()','new RuntimeEvidence40','OBSERVER','supplemental result retains roots/outputs/pins/refusals'],
++  [trace,'collectCurrentRuntime28','RuntimeObserverBudget',1,'const observerBudget=new RuntimeObserverBudget()','new RuntimeObserverBudget','OBSERVER','one shared logical trace family, closed in finally; no global physical byte proof'],
++  [trace,'collectCurrentRuntime28','MappingEvidence33',1,'const mappingEvidence=new MappingEvidence33(undefined,observerBudget)','new MappingEvidence33','OBSERVER','mapping and backing/actor snapshots share the trace ceiling; returned graphs remain retained'],
++  [trace,'collectCurrentRuntime28','DescriptorEvidence35',1,'const descriptorEvidence=new DescriptorEvidence35(undefined,observerBudget)','new DescriptorEvidence35','OBSERVER','descriptor and alias graphs share aggregate admission; JS reclaim time unknown'],
++  [trace,'collectCurrentRuntime28','CausalTransportEvidence39',1,'const causalTransport=new CausalTransportEvidence39(undefined,observerBudget)','new CausalTransportEvidence39','OBSERVER','actual transfer send/receive consumer shares logical family; physical overhead unknown'],
++  [trace,'collectCurrentRuntime28','RuntimeEvidence40',1,'const runtime40=new RuntimeEvidence40(undefined,observerBudget)','new RuntimeEvidence40','OBSERVER','supplemental native/COW receipt projection shares trace family and retains outputs'],
+   [trace,'collectCurrentRuntime28','Set',2,'const nodeExecPending=new Set<number>()','new Set','CONTAINER','pending exec IDs; exit does not prove V8 backing release'],
+   [trace,'collectCurrentRuntime28','Set',3,'nodeTgids=new Set<number>()','new Set','CONTAINER','retained approved-node IDs; trust is not actor resource closure'],
+   [trace,'collectCurrentRuntime28','Set',4,'threadPairs=new Set<string>()','new Set','CONTAINER','string thread pairs remain until collector returns/GC'],
+@@ -76,35 +77,37 @@ const SPECS:readonly Spec[]=[
+   [trace,'collectCurrentRuntime28','JSON.parse',1,'const e=JSON.parse(line) as Event','JSON.parse','PARSE','event graph shared across observers and result arrays'],
+   [trace,'collectCurrentRuntime28','Map',5,'members:new Map()','new Map','CONTAINER','per freeze-scope member table, 24 rows per emitted batch not global proof'],
+   [trace,'collectCurrentRuntime28','Set',5,'unrelated:new Set()','new Set','CONTAINER','per freeze-scope unrelated set; topology invalidation is not physical release'],
+-  [mapping,'<module>','Map',1,'private pins=new Map<number,Event33>()','new Map','CONTAINER','MappingEvidence33.pins instance field; retains entire kernel-pin event'],
+-  [mapping,'<module>','Map',2,'private mappings=new Map<number,Mapping33>()','new Map','CONTAINER','MappingEvidence33.mappings retains entry/exit/VMA rows'],
+-  [mapping,'<module>','Set',1,'private unresolved=new Set<string>()','new Set','CONTAINER','MappingEvidence33.unresolved diagnostics copied by finish'],
+-  [mapping,'<module>','Map',3,'private active35=new Map<number,number>()','new Map','CONTAINER','MappingEvidence33.active35 tracks latest TID operation, no standalone cap'],
+-  [mapping,'<module>','Map',4,'private pending=new Map<number,Event33>()','new Map','CONTAINER','DescriptorEvidence35.pending retains in-flight entry event'],
+-  [mapping,'<module>','Map',5,'private tables=new Map<number,Map<number,','new Map','CONTAINER','DescriptorEvidence35.tables retains historical table copies after actor exit'],
+-  [mapping,'<module>','Map',6,'private generations=new Map<string,number>()','new Map','CONTAINER','DescriptorEvidence35.generations retains retired key history; 100000 unique keys, not bytes'],
+-  [mapping,'<module>','Map',7,'private actorTables=new Map<number,number>()','new Map','CONTAINER','DescriptorEvidence35.actorTables deletes on task-exit; no physical charge release'],
+-  [mapping,'<module>','Map',8,'private splitEffects=new Map<number,','new Map','CONTAINER','DescriptorEvidence35.splitEffects retains pending close-range fork effects'],
+-  [mapping,'<module>','Set',2,'private unresolved=new Set<string>([','new Set','CONTAINER','DescriptorEvidence35.unresolved retains initial inherited-FD/OFD unknowns'],
++  [mapping,'constructor','Map',1,'this.pins=new Map()','new Map','CONTAINER','constructed after authentic family admission; retains entire kernel-pin event'],
++  [mapping,'constructor','Map',2,'this.mappings=new Map()','new Map','CONTAINER','entry/exit/VMA history constructed after family admission'],
++  [mapping,'constructor','Set',1,'this.unresolved=new Set();','new Set','CONTAINER','mapping diagnostics charged before snapshot; partial mutations poison family'],
++  [mapping,'constructor','Map',3,'this.active35=new Map()','new Map','CONTAINER','pending mapping operations retained through failure/owner death'],
++  [mapping,'constructor','Map',4,'this.pending=new Map()','new Map','CONTAINER','descriptor in-flight operations retained across actor/exec uncertainty'],
++  [mapping,'constructor','Map',5,'this.tables=new Map()','new Map','CONTAINER','historical table copies remain after actor exit'],
++  [mapping,'constructor','Map',6,'this.generations=new Map()','new Map','CONTAINER','retired key history retained; logical cap is not physical bytes'],
++  [mapping,'constructor','Map',7,'this.actorTables=new Map()','new Map','CONTAINER','actor/table holder transitions include exec and exit; no physical release claim'],
++  [mapping,'constructor','Map',8,'this.splitEffects=new Map()','new Map','CONTAINER','pending close-range fork effects remain obligations'],
++  [mapping,'constructor','Map',9,'this.actorMM=new Map()','new Map','CONTAINER','actual mm lineage and actor holders; last observed exit cannot release COW backing'],
++  [mapping,'#finishSnapshot','Map',1,'const aliases=new Map<','new Map','CONTAINER','alias projection after aggregate snapshot charge; uncertain donors never merged as proven OFDs'],
++  [mapping,'constructor','Set',2,"this.unresolved=new Set(['INITIAL_INHERITED",'new Set','CONTAINER','initial inherited-FD/OFD uncertainty retained'],
+   [mapping,'table','Map',1,'t=new Map();this.tables.set(id,t)','new Map','CONTAINER','per descriptor table; table rows and history remain after close/reap'],
+   [mapping,'#observeOwned','Map',1,'const copy=new Map([...this.table(parent)]','new Map','CONTAINER','fork copy overlaps parent, temporary entry array, mapped bindings and history'],
+-  [mapping,'#observeOwned','Map',2,'next=new Map<number,{generation:number;origin:string;cloexec:boolean|null}>()','new Map','CONTAINER','exec copy charged into generation history before new table; old table/snapshots retained'],
+-  [transport,'<module>','Map',1,'private transfers=new Map<number,Transfer>()','new Map','CONTAINER','CausalTransportEvidence39.transfers retains at most100000 records per observer, payload unknown'],
++  [mapping,'#observeOwned','Map',2,'next=new Map<number,DescriptorBinding35>()','new Map','CONTAINER','exec copy preserves uncertain bindings and old histories'],
++  [transport,'constructor','Map',1,'this.transfers=new Map()','new Map','CONTAINER','transfer container constructed after family admission; payload physical cost unknown'],
+   [transport,'#observeOwned','Map',1,'send:new Map()','new Map','CONTAINER','per controlled transfer send rights; <=3 logical rights, object/Map overhead unknown'],
+   [transport,'#observeOwned','Map',2,'receive:new Map()','new Map','CONTAINER','per controlled transfer receive rights; overlaps send map and parsed events'],
+-  [native,'<module>','Map',1,'private roots=new Map<number,Row40[]>()','new Map','CONTAINER','RuntimeEvidence40.roots <=256 tasks times5 rows, native fields variable, backing unknown'],
+-  [native,'<module>','Map',2,'private cloneEntries=new Map<string,Row40>()','new Map','CONTAINER','RuntimeEvidence40.cloneEntries <=100000 entries; output arrays retain successful results'],
++  [native,'constructor','Map',1,'this.roots=new Map()','new Map','CONTAINER','native/COW roots allocated after family admission; backing remains unknown'],
++  [native,'constructor','Map',2,'this.cloneEntries=new Map()','new Map','CONTAINER','clone history and successful outputs remain charged after local close'],
+   [supervisor,'digest','createReadStream',1,'createReadStream(path, { highWaterMark: chunkSize })','createReadStream','STREAM','async iterator owns stream FD/chunks; highWaterMark is not whole-stream/global bound'],
+   [supervisor,'probeV2HeapFixture','JSON.parse',1,'const receipt = JSON.parse(stdout) as ProbeReceipt','JSON.parse','PARSE','receipt coexists with child stdout/stderr buffers; payload checked only after parse'],
+   [supervisor,'runFixture','openSync',1,"closeSync(openSync('catalog.sqlite', 'wx', 0o600))",'openSync','FD','exclusive create with immediate close; file remains owned by fixture Scratch cleanup'],
+   [supervisor,'runFixture','Database',1,"const db = new Database('catalog.sqlite',",'new Database','SQLITE','fixture connection/parser/pager and native allocator; finally close not physical allocator proof'],
+   [supervisor,'runFixture','JSON.stringify',1,'update(JSON.stringify(options))','JSON.stringify','SERIALIZE','compile-option rows, sorted array, JSON string and hash input coexist'],
+   [supervisor,'<module>','JSON.stringify',1,'process.stdout.write(JSON.stringify(runFixture(','JSON.stringify','SERIALIZE','fixture CLI result serialization and stdout buffering; no inspection authority'],
+-  [mapping,'<module>','RuntimeObserverBudget',1,'this.#budget=new RuntimeObserverBudget(limits);','new RuntimeObserverBudget','OBSERVER','Mapping observer budget and immutable cached revision; old escaped snapshots remain unknown'],
+-  [mapping,'<module>','RuntimeObserverBudget',2,'this.#budget=new RuntimeObserverBudget(limits);','new RuntimeObserverBudget','OBSERVER','Descriptor observer budget; local close is NOT physical release'],
+-  [transport,'<module>','RuntimeObserverBudget',1,'this.#budget=new RuntimeObserverBudget(limits);','new RuntimeObserverBudget','OBSERVER','Transport observer budget and retained transfer snapshot'],
+-  [native,'<module>','RuntimeObserverBudget',1,'this.#budget=new RuntimeObserverBudget(limits);','new RuntimeObserverBudget','OBSERVER','Supplemental observer budget and retained native snapshot'],
+-  [budget,'capture','JSON.parse',1,'const owned=freezeData(JSON.parse(','JSON.parse','PARSE','privately owned event graph <=65535 encoded bytes, immutable and retained by selected observers'],
++  [mapping,'constructor','RuntimeObserverBudget',1,'this.#budget=RuntimeObserverBudget.scope(parent,limits);','RuntimeObserverBudget.scope','OBSERVER','branded parent scope before mapping Map/array effects; physical maximum unknown'],
++  [mapping,'constructor','RuntimeObserverBudget',2,'this.#budget=RuntimeObserverBudget.scope(parent,limits);','RuntimeObserverBudget.scope','OBSERVER','branded parent scope before descriptor effects; local close is not physical release'],
++  [transport,'constructor','RuntimeObserverBudget',1,'this.#budget=RuntimeObserverBudget.scope(parent,limits);','RuntimeObserverBudget.scope','OBSERVER','controlled transfer consumer and independent cached projection share family'],
++  [native,'constructor','RuntimeObserverBudget',1,'this.#budget=RuntimeObserverBudget.scope(parent,limits);','RuntimeObserverBudget.scope','OBSERVER','supplemental observer shares aggregate family before allocating its graph'],
++  [budget,'capture','JSON.parse',1,'try{return freezeData(JSON.parse(','JSON.parse','PARSE','owned clone charged before parse/freeze; failure poisons family without refund'],
+   [budget,'capture','TextDecoder',1,"new TextDecoder('utf-8',{fatal:true})",'new TextDecoder','DECODER','bounded evidence arena, decoder and private input clone coexist before mutation'],
+   [io,'readRuntimeReceipt','openSync',1,'const fd=openSync(path,constants.O_RDONLY','openSync','FD','explicit approved policy before open; close exact descriptor in finally'],
+   [io,'readRuntimeReceipt','Buffer.alloc',1,'const bytes=Buffer.alloc(Number(before.size))','Buffer.alloc','POLICY_BUFFER','fstat size checked against explicit policy before alloc; input and parser graphs overlap'],
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts
+index 7f7bec6..e61431d 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts
+@@ -4,6 +4,7 @@ import { insist } from './model.ts';
+ import { MappingEvidence33,DescriptorEvidence35 } from './mappingEvidenceA33.node.ts';
+ import { CausalTransportEvidence39 } from './causalTransportA39.node.ts';
+ import { RuntimeEvidence40 } from './runtimeEvidenceA40.node.ts';
++import { RuntimeObserverBudget } from './runtimeObserverBudget.node.ts';
+ export const APPROVED_RUNTIME28=Object.freeze({
+   node:'0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b',
+   support:'39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621',
+@@ -12,12 +13,13 @@ export const APPROVED_RUNTIME28=Object.freeze({
+ type Event=Record<string,unknown>;
+ /** Current execution ONLY. Never folds historical mmap rows into this run. */
+ export function collectCurrentRuntime28(path:string){
++  const observerBudget=new RuntimeObserverBudget();
+   const buffer=Buffer.allocUnsafeSlow(65536),hash=createHash('sha256');
+   const pins=new Map<number,Event>(),mapped=new Set<number>(),loads:Event[]=[],unresolved:string[]=[];
+-  const mappingEvidence=new MappingEvidence33();
+-  const descriptorEvidence=new DescriptorEvidence35();
+-  const causalTransport=new CausalTransportEvidence39();
+-  const runtime40=new RuntimeEvidence40();
++  const mappingEvidence=new MappingEvidence33(undefined,observerBudget);
++  const descriptorEvidence=new DescriptorEvidence35(undefined,observerBudget);
++  const causalTransport=new CausalTransportEvidence39(undefined,observerBudget);
++  const runtime40=new RuntimeEvidence40(undefined,observerBudget);
+   const nodeExecPending=new Set<number>(),nodeTgids=new Set<number>(),threadPairs=new Set<string>();
+   type Lineage={mm:number;table:number};
+   type Scope={caller:number;mm:number;table:number;members:Map<number,Event>;unrelated:Set<number>;unknown:boolean};
+@@ -178,5 +180,6 @@ export function collectCurrentRuntime28(path:string){
+     runtimeClosureComplete:false as const,accountingComplete:false as const,R4:'REFUSED' as const});
+   }finally{
+     mappingEvidence.close();descriptorEvidence.close();causalTransport.close();runtime40.close();
++    observerBudget.close();
+   }
+ }
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeEvidenceA40.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/runtimeEvidenceA40.node.ts
+index f61a17c..fd40219 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeEvidenceA40.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeEvidenceA40.node.ts
+@@ -7,18 +7,20 @@ const positive=(n:unknown)=>Number.isSafeInteger(n)&&Number(n)>0;
+ const decimal=(s:unknown)=>typeof s==='string'&&/^[0-9]+$/.test(s);
+ export class RuntimeEvidence40{
+   #budget:RuntimeObserverBudget;
+-  constructor(limits?:ConstructorParameters<typeof RuntimeObserverBudget>[0]){
+-    this.#budget=new RuntimeObserverBudget(limits);
++  constructor(limits?:ConstructorParameters<typeof RuntimeObserverBudget>[0],parent?:RuntimeObserverBudget){
++    this.#budget=RuntimeObserverBudget.scope(parent,limits);
++    this.roots=new Map();this.cloneEntries=new Map();this.cloneOutputs=[];
++    this.interpreterFiles=[];this.transferPins=[];this.refusals402=[];this.kernelMappings402=[];
+   }
+-  private roots=new Map<number,Row40[]>();
+-  private cloneEntries=new Map<string,Row40>();
+-  private cloneOutputs:Row40[]=[];
+-  private interpreterFiles:Row40[]=[];
+-  private transferPins:Row40[]=[];
+-  private refusals402:Row40[]=[];
+-  private kernelMappings402:Row40[]=[];
++  private roots:Map<number,Row40[]>;
++  private cloneEntries:Map<string,Row40>;
++  private cloneOutputs:Row40[];
++  private interpreterFiles:Row40[];
++  private transferPins:Row40[];
++  private refusals402:Row40[];
++  private kernelMappings402:Row40[];
+   observe(e:Row40):void{
+-    this.#observeOwned(this.#budget.capture(e));
++    this.#budget.apply(e,owned=>this.#observeOwned(owned));
+   }
+   close(){this.#budget.close();}
+   #observeOwned(e:Row40):void{
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeObserverBudget.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/runtimeObserverBudget.node.ts
+index 872f05f..ac8d2b6 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeObserverBudget.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeObserverBudget.node.ts
+@@ -14,6 +14,11 @@ export class RuntimeObserverBudget {
+   #cached:unknown;
+   #closed=false;
+   #building=false;
++  #applying=false;
++  #poisoned=false;
++  #attempts=0;
++  #children=0;
++  #parent:RuntimeObserverBudget|undefined;
+   #limits:Readonly<{events:number;bytes:number;eventBytes:number}>;
+   constructor(limits:Readonly<{events:number;bytes:number;eventBytes:number}>=TRACE_OBSERVER_LIMITS){
+     if(!limits||types.isProxy(limits)||![Object.prototype,null].includes(Object.getPrototypeOf(limits)))
+@@ -30,12 +35,49 @@ export class RuntimeObserverBudget {
+     this.#limits=Object.freeze({events:Number(descriptors.events!.value),
+       bytes:Number(descriptors.bytes!.value),eventBytes:Number(descriptors.eventBytes!.value)});
+   }
++  /** Share logical ceilings across the actual projections of ONE trace.
++   * Child caches remain independent. This is not another physical issuer. */
++  static scope(parent:RuntimeObserverBudget|undefined,
++    limits?:ConstructorParameters<typeof RuntimeObserverBudget>[0]):RuntimeObserverBudget{
++    if(parent===undefined)return new RuntimeObserverBudget(limits);
++    if(!parent||typeof parent!=='object'||types.isProxy(parent)||!(#parent in parent))
++      throw Error('RUNTIME_OBSERVER_PARENT');
++    return parent.#fork(limits);
++  }
++  fork(limits=this.#limits):RuntimeObserverBudget{
++    return this.#fork(limits);
++  }
++  #fork(limits=this.#limits):RuntimeObserverBudget{
++    this.#available();
++    if(this.#parent||this.#children>=this.#limits.events)throw Error('RUNTIME_OBSERVER_CHILD_LIMIT');
++    this.#children++; // failed construction is not physical reclamation
++    const child=new RuntimeObserverBudget(limits);child.#parent=this;return child;
++  }
++  #available(){
++    const root=this.#parent??this;
++    if(this.#closed||root.#closed)throw Error('RUNTIME_OBSERVER_CLOSED');
++    if(this.#poisoned||root.#poisoned)throw Error('RUNTIME_OBSERVER_PARTIAL_TRANSITION');
++    if(this.#building||root.#building||root.#applying)throw Error('RUNTIME_OBSERVER_REENTRANCY');
++  }
++  /** Charge before the real consumer grows its Maps/arrays/alias history.
++   * A partial mutation cannot subsequently publish a trustworthy snapshot. */
++  apply(event:Record<string,unknown>,consume:(owned:Record<string,unknown>)=>void):void{
++    const owned=this.capture(event),root=this.#parent??this;
++    root.#applying=true;
++    try{consume(owned);}
++    catch(error){this.#poisoned=true;root.#poisoned=true;throw error;}
++    finally{root.#applying=false;}
++  }
+   capture(event:Record<string,unknown>):Record<string,unknown>{
+-    if(this.#building)throw Error('RUNTIME_OBSERVER_REENTRANCY');
+-    if(this.#closed||this.#events>=this.#limits.events)throw Error('RUNTIME_OBSERVER_EVENT_LIMIT');
++    this.#available();
++    const root=this.#parent??this;
++    if(this.#attempts>=this.#limits.events||root.#attempts>=root.#limits.events)
++      throw Error('RUNTIME_OBSERVER_EVENT_LIMIT');
++    this.#attempts++;if(root!==this)root.#attempts++;
+     // Reuse the existing callback-free bounded encoder BEFORE retaining any
+     // supplied object. Its 64KiB arena/parser/GC overhead is still UNKNOWN.
+-    const remaining=Math.min(this.#limits.eventBytes,this.#limits.bytes-this.#bytes);
++    const remaining=Math.min(this.#limits.eventBytes,this.#limits.bytes-this.#bytes,
++      root.#limits.eventBytes,root.#limits.bytes-root.#bytes);
+     if(remaining<=0)throw Error('RUNTIME_OBSERVER_BYTE_LIMIT');
+     let encoded:Buffer;
+     try{encoded=boundedReadinessEvidence24(event,remaining);}
+@@ -49,33 +91,42 @@ export class RuntimeObserverBudget {
+     }
+     if(encoded.length>this.#limits.eventBytes||encoded.length>this.#limits.bytes-this.#bytes)
+       throw Error('RUNTIME_OBSERVER_BYTE_LIMIT');
+-    const owned=freezeData(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(encoded)));
+     this.#events++;this.#bytes+=encoded.length;this.#revision++;
++    if(root!==this){root.#events++;root.#bytes+=encoded.length;root.#revision++;}
+     this.#cached=undefined;this.#cachedRevision=-1;
+-    return owned;
++    root.#cached=undefined;root.#cachedRevision=-1;
++    try{return freezeData(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(encoded)));}
++    catch(error){this.#poisoned=true;root.#poisoned=true;throw error;}
+   }
+   snapshot<T>(build:()=>T):T{
+-    if(this.#building)throw Error('RUNTIME_OBSERVER_REENTRANCY');
+-    if(this.#closed)throw Error('RUNTIME_OBSERVER_CLOSED');
++    this.#available();
++    const root=this.#parent??this;
+     if(this.#cachedRevision===this.#revision)return this.#cached as T;
+-    if(this.#snapshots>=this.#limits.events)throw Error('RUNTIME_OBSERVER_SNAPSHOT_LIMIT');
++    if(this.#snapshots>=this.#limits.events||root.#snapshots>=root.#limits.events)
++      throw Error('RUNTIME_OBSERVER_SNAPSHOT_LIMIT');
+     // Count BEFORE arrays/objects are built; repeated finish at one revision
+     // reuses one immutable graph. Old escaped revisions remain charged/unknown.
+     this.#snapshots++;
++    if(root!==this)root.#snapshots++;
+     this.#building=true;
++    root.#building=true;
+     try{
+       const result=freezeData(build());
+-      if(this.#closed)throw Error('RUNTIME_OBSERVER_CLOSED_DURING_SNAPSHOT');
++      if(this.#closed||root.#closed)throw Error('RUNTIME_OBSERVER_CLOSED_DURING_SNAPSHOT');
+       this.#cached=result;this.#cachedRevision=this.#revision;
+       return result;
+-    }finally{this.#building=false;}
++    }catch(error){this.#poisoned=true;root.#poisoned=true;throw error;}
++    finally{this.#building=false;root.#building=false;}
+   }
+   close():void{
+     // End this observer's authority to grow, not a GC/physical-release claim.
+     this.#closed=true;
+   }
+   accounting(){
+-    return Object.freeze({events:this.#events,encodedBytes:this.#bytes,snapshots:this.#snapshots,
+-      closed:this.#closed,globalInstances:null,maximumPhysicalBytes:null,physicalReleaseProved:false});
++    const root=this.#parent??this;
++    return Object.freeze({events:this.#events,attempts:this.#attempts,encodedBytes:this.#bytes,snapshots:this.#snapshots,
++      closed:this.#closed||root.#closed,partialTransition:this.#poisoned||root.#poisoned,
++      aggregateEvents:root.#events,aggregateEncodedBytes:root.#bytes,aggregateSnapshots:root.#snapshots,
++      childScopes:root.#children,globalInstances:null,maximumPhysicalBytes:null,physicalReleaseProved:false});
+   }
+ }

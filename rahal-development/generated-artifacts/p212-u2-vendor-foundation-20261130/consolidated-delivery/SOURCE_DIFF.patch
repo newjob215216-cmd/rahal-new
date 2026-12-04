@@ -1,0 +1,2126 @@
+diff --git a/.github/workflows/rahal-p212-validation.yml b/.github/workflows/rahal-p212-validation.yml
+index 07f4d0b803a2a3c1ce5d4afad1103831893e5ad4..ca1bebfdec29496e5167004bc13eca04a6ae69a6 100644
+--- a/.github/workflows/rahal-p212-validation.yml
++++ b/.github/workflows/rahal-p212-validation.yml
+@@ -81,3 +81,4 @@ jobs:
+           path: generated-artifacts/p212-hosted-evidence/aggregate.json
+           if-no-files-found: error
+           retention-days: 7
++          include-hidden-files: false
+diff --git a/artifacts/api-server/src/lib/objectStorage.ts b/artifacts/api-server/src/lib/objectStorage.ts
+index 2f6659ba6b9757706f597770e6b6aac11b2d7dcd..8be8487b9b264aade4ed496027382c45715314ed 100644
+--- a/artifacts/api-server/src/lib/objectStorage.ts
++++ b/artifacts/api-server/src/lib/objectStorage.ts
+@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
+ import { ReplitObjectStorageAdapter } from "./storage/replitAdapter";
+ import { R2ObjectStorageAdapter } from "./storage/r2Adapter";
+ import type { ObjectStorageAdapter, StoredObject } from "./storage/types";
++import { currentObjectPort, type ObjectStoragePort } from "./infrastructure/objectPort";
+ /**
+  * Application object references are deliberately narrower than the provider's
+  * object-name grammar.  Keeping this check at the storage boundary prevents
+@@ -30,9 +31,13 @@ function configuredAdapter(): ObjectStorageAdapter {
+ 
+ export class ObjectStorageService {
+   private readonly adapter: ObjectStorageAdapter;
++  /** Capability-explicit view over the SAME configured adapter; no new registry,
++   * provider selection, credentials, domain IDs or cleanup semantics. */
++  readonly portable: ObjectStoragePort;
+ 
+   constructor(adapter: ObjectStorageAdapter = configuredAdapter()) {
+     this.adapter = adapter;
++    this.portable = currentObjectPort(adapter);
+   }
+ 
+   uploadUrl() {
+diff --git a/artifacts/api-server/src/lib/storage/replitAdapter.ts b/artifacts/api-server/src/lib/storage/replitAdapter.ts
+index c73028503f03dd25080daa4498a62a882815b2a5..7266e2b615de13abf56b85cf946fb45797aabbee 100644
+--- a/artifacts/api-server/src/lib/storage/replitAdapter.ts
++++ b/artifacts/api-server/src/lib/storage/replitAdapter.ts
+@@ -122,4 +122,14 @@ export class ReplitObjectStorageAdapter implements ObjectStorageAdapter {
+     if (!metadata.generation) throw new Error("Object generation missing");
+     await file.delete({ ignoreNotFound: true, ifGenerationMatch: metadata.generation });
+   }
++
++  async deleteVersioned(objectPath: string, generation: string): Promise<void> {
++    if (!/^[1-9][0-9]*$/.test(generation)) throw new Error("Invalid object version");
++    const { bucket, name } = this.providerPath(objectPath);
++    try {
++      await this.client.bucket(bucket).file(name).delete({
++        ifGenerationMatch: generation, ignoreNotFound: true,
++      });
++    } catch { throw new Error("Conditional object deletion unconfirmed"); }
++  }
+ }
+\ No newline at end of file
+diff --git a/artifacts/api-server/src/lib/storage/types.ts b/artifacts/api-server/src/lib/storage/types.ts
+index 44a584ed2a0b39705767b9de27adb971a1f477fc..b67723c345ee527420be97a5f1338792dda46b1e 100644
+--- a/artifacts/api-server/src/lib/storage/types.ts
++++ b/artifacts/api-server/src/lib/storage/types.ts
+@@ -15,6 +15,9 @@ export interface StoredObject {
+ }
+ 
+ export interface ObjectStorageAdapter {
++  /** Exact observed generation precondition; never implemented as an
++   * unconditional delete after a separate metadata check. */
++  deleteVersioned?(objectPath: string, generation: string): Promise<void>;
+   /** Only providers explicitly lacking usable generation identity opt out. */
+   scannerGenerationRequired?: boolean;
+   prepareScannerWrite?(signal: AbortSignal): Promise<NonNullable<ObjectStorageAdapter["writeScannerObject"]>>;
+diff --git a/docs/authority/RAHAL_P2_12_OWNER_AUTHORITY_SUCCESSOR_v1.0.md b/docs/authority/RAHAL_P2_12_OWNER_AUTHORITY_SUCCESSOR_v1.0.md
+index 652d06be52af0afa1b03510cb406752a678df6bc..2ccd1c5841b626a68ca0abb482537d29bb36f688 100644
+--- a/docs/authority/RAHAL_P2_12_OWNER_AUTHORITY_SUCCESSOR_v1.0.md
++++ b/docs/authority/RAHAL_P2_12_OWNER_AUTHORITY_SUCCESSOR_v1.0.md
+@@ -9,6 +9,11 @@ Historical documents, source bytes, hashes and receipts remain unchanged.
+ 
+ ## Current authority and permitted operations
+ 
++Later explicit design approval: [Root Settlement design addendum](ROOT_SETTLEMENT_DESIGN_ADDENDUM_v1.md)
++records the Owner's approval of local version-one settlement construction and
++vendor-independent ports. It grants no production activation, operational Guard
++approval or physical/provider authority and does not alter historical decisions.
++
+ Current Owner authorization:
+ `attached_assets/Pasted-PROJECT-OWNER-AUTHORIZATION-The-Owner-has-explicitly-ap_1795872776175.txt`.
+ Its sections 4–6 authorize this successor, the consolidated Guard review
+diff --git a/lib/db/src/index.ts b/lib/db/src/index.ts
+index f3128ab7d42f30282d026789f2580d1a678f9c8d..543ef6b5fa77db360768a3de2e6b2b8f232fba34 100644
+--- a/lib/db/src/index.ts
++++ b/lib/db/src/index.ts
+@@ -5,6 +5,7 @@ import * as schema from "./schema";
+ import { createD1TransactionExecutor } from "./transactionDisposition";
+ import { createHealthTransactionExecutor } from "./healthTransactionDisposition";
+ import { resolveDatabaseConfig } from "./databaseConfig";
++import { createPostgresPort } from "./relationalPort";
+ 
+ const { Pool } = pg;
+ 
+@@ -45,6 +46,20 @@ function onSharedPoolIdleError(): void {
+ // Persistent through release/end; native client and pool listeners are intact.
+ pool.on("error", onSharedPoolIdleError);
+ 
++// Reuse the existing pool and transport. No new role/configuration or Health
++// executor changes. UNKNOWN deliberately refuses session/prepared/migration
++// requirements until an adapter's actual connection mode is documented.
++export const applicationDatabasePort = createPostgresPort({
++  async connect() {
++    const client = await pool.connect();
++    return {
++      query: (sql, values) => client.query(sql, values ? [...values] : undefined),
++      release: discard => client.release(discard),
++    };
++  },
++}, "UNKNOWN");
++export { createPostgresPort, postgresCapabilities } from "./relationalPort";
++
+ export const poolIdleErrorDiagnostics = Object.freeze({
+   get observedPoolErrors() { return observedPoolErrors; },
+   get diagnosticWriteFailures() { return diagnosticWriteFailures; },
+diff --git a/scripts/ci/validate.mjs b/scripts/ci/validate.mjs
+index 996fdeea823d78ce035e2eb41e52a2037c668eb3..ab25b595246e2bf7ff181f144a098623caf24a90 100644
+--- a/scripts/ci/validate.mjs
++++ b/scripts/ci/validate.mjs
+@@ -2,6 +2,7 @@
+ import fs from "node:fs";
+ import path from "node:path";
+ import { createRequire } from "node:module";
++import { validateP212Workflow } from "./p212_workflow.mjs";
+ const require = createRequire(import.meta.url);
+ const yamlDir = fs.readdirSync("node_modules/.pnpm").find(p => /^yaml@2\./.test(p));
+ if (!yamlDir) throw Error("Dependency Failure: existing YAML 2 parser unavailable");
+@@ -40,12 +41,16 @@ const files = fs.readdirSync(".github/workflows").filter(n => n.startsWith("raha
+ const reusable = ["fast", "component", "integration"];
+ const orchestrator = "rahal-post-push.yml";
+ const expectedWorkflows = [...reusable.map(name => `rahal-${name}.yml`),
+-  orchestrator, "rahal-regression.yml", "rahal-u2-qualification.yml"].sort();
++  orchestrator, "rahal-regression.yml", "rahal-u2-qualification.yml", "rahal-p212-validation.yml"].sort();
+ assert(JSON.stringify(files.sort()) === JSON.stringify(expectedWorkflows), "Unexpected RAHAL workflow inventory");
+ let pushCount = 0;
+ for (const name of files) {
+   const file = `.github/workflows/${name}`;
+   const doc = readYaml(file);
++  if (name === "rahal-p212-validation.yml") {
++    validateP212Workflow(doc);
++    continue; // Separate dedicated validation branch, not a second Development trigger.
++  }
+   assert(doc.permissions?.contents === "read" && Object.keys(doc.permissions).length === 1, `${file}: permissions`);
+   const called = reusable.some(phase => name === `rahal-${phase}.yml`);
+   assert(doc.on && Object.keys(doc.on).every(e => ["push", "workflow_dispatch", "schedule", "workflow_call"].includes(e)), `${file}: event`);
+diff --git a/scripts/p212/verification/run.py b/scripts/p212/verification/run.py
+index 62016075f079a64db3b201b9bb870dfab9d955b5..3e413ecfcbc1cff48e0bc3943e32295b273182aa 100644
+--- a/scripts/p212/verification/run.py
++++ b/scripts/p212/verification/run.py
+@@ -18,7 +18,8 @@ NATIVE={
+  "provider":[("provider-file-journal.test.c",True),("cold-provider-integration.test.c",True)],
+ }
+ NODE={
+- "node":["observer-pre-effect-budget.test.mjs","producer-resource-scopes.test.mjs","receipt-custody.test.mjs"],
++ "node":["observer-pre-effect-budget.test.mjs","producer-resource-scopes.test.mjs","receipt-custody.test.mjs",
++         "root-settlement.test.ts"],
+  "mapping":["mapping-ownership-joins.test.mjs","native-loader-failure.test.mjs"],
+ }
+ 
+@@ -51,13 +52,32 @@ def execute(group,out,node,sdk,napi,cache=None):
+         dynamic=[p for p in P.iterdir() if p.suffix in {".ts",".c",".h"}]
+         e.run("node-tests",[node,"--experimental-strip-types","--test",*files],
+               [*common,*dependencies(files),*dynamic],timeout=240,
+-              reuse=group not in ("sqlite","r5","storage"))
++              reuse=group not in ("sqlite","r5","storage","node"))
+     if group=="source":
+         e.run("diff-integrity",["git","--no-optional-locks","-c","core.fsmonitor=false",
+               "-c","core.untrackedCache=false","diff","--check",
+               *(["HEAD^","HEAD"] if os.environ.get("GITHUB_ACTIONS")=="true" else [])],common)
+         e.run("verification-engine-regressions",[sys.executable,"-B","-m","unittest",
+               "scripts.p212.verification.test_engine"],[*common,*Path(__file__).parent.glob("*.py")],timeout=180)
++        e.run("workflow-and-lock-policy-regressions",[node,"--test",ROOT/"scripts/ci/p212-workflow.test.mjs",
++              ROOT/"scripts/security/lock-integrity.test.mjs"],
++              [*common,*ROOT.glob("scripts/ci/*.mjs"),*ROOT.glob("scripts/security/*.mjs"),
++               *ROOT.glob(".github/workflows/*.yml")],reuse=False)
++        e.run("current-ci-static-validation",[node,ROOT/"scripts/ci/validate.mjs"],
++              [*common,*ROOT.glob("scripts/ci/*.mjs"),*ROOT.glob(".github/workflows/*.yml")],reuse=False)
++        e.run("lockfile-metadata-integrity",[node,ROOT/"scripts/security/lock-integrity.mjs"],
++              [*common,*ROOT.glob("artifacts/*/package.json"),*ROOT.glob("lib/*/package.json"),
++               ROOT/"package.json",ROOT/"scripts/package.json",ROOT/"scripts/security/lock-integrity.mjs"],reuse=False)
++        e.run("dependency-audit",["pnpm","audit","--json"],common,timeout=180,reuse=False)
++        snapshot=Path(__file__).with_name("source_snapshot.py")
++        e.run("credential-excluding-source-snapshot",[sys.executable,"-B",snapshot,e.out/"security-source"],
++              [*common,snapshot,ROOT/"scripts/rahal_source_manifest.py"],timeout=180,reuse=False)
++        if (e.out/"security-source/source").is_dir():
++            security=[*ROOT.glob("scripts/security/*")]
++            e.run("source-secret-scan",[node,ROOT/"scripts/security/secret-preflight.mjs",
++                  "--artifact",e.out/"security-source/source","--report",e.out/"secret-scan.json"],
++                  [*common,*security,*ROOT.glob("artifacts/*/package.json"),e.out/"security-source/inventory.json"],
++                  timeout=240,reuse=False)
+     elif group in ("guardian","reader"):
+         e.compile(group,P/("inspectionGuardianA27.node.c" if group=="guardian" else "catalogCombinedA28.node.c"),
+                   sdk,napi,binding,shared=group=="reader")
+@@ -81,6 +101,14 @@ def execute(group,out,node,sdk,napi,cache=None):
+         if scan["disposition"]=="PASSED":
+             actual=json.loads((e.out/"typescript-dependencies.json").read_text())["files"]
+             e.run("strict-typescript",[node,script],[*common,*map(Path,actual),script],timeout=180)
++        app=[*common,*ROOT.glob("artifacts/api-server/src/**/*.ts"),*ROOT.glob("lib/db/src/**/*.ts"),
++             ROOT/"artifacts/api-server/scripts/typecheck.mjs",ROOT/"artifacts/api-server/tsconfig.json",
++             ROOT/"lib/db/tsconfig.json",ROOT/"tsconfig.base.json"]
++        e.run("application-port-types",["pnpm","--filter","@workspace/api-server","run","typecheck:application"],
++              app,timeout=180,reuse=False)
++        e.run("application-port-conformance",["pnpm","--filter","@workspace/api-server","exec","vitest","run",
++              "--no-cache","src/lib/infrastructure/ports.test.ts","src/lib/storage/replitVersionedDelete.test.ts"],
++              app,timeout=180,reuse=False)
+     elif group in NODE:node_tests(NODE[group])
+     elif group in ("sqlite","r5"):
+         extension=e.compile("supported-sqlite",S/"supported-sqlite-lifecycle.fixture.c",
+diff --git a/scripts/p212/verification/typecheck.mjs b/scripts/p212/verification/typecheck.mjs
+index 75c2c7d7555c19af05dbc218cd715c87dd12a245..13e1ec7cb4cc4cfad04baf4d83409557e8a3c2b7 100644
+--- a/scripts/p212/verification/typecheck.mjs
++++ b/scripts/p212/verification/typecheck.mjs
+@@ -4,7 +4,9 @@ import fs from 'node:fs';
+ import path from 'node:path';
+ import crypto from 'node:crypto';
+ const p='artifacts/rahal/lib/rawEvidence/persistence/';
+-const roots=['runtimeReceiptA29.node.ts','runtimeAllocationProof.node.ts','resourceProofA34.node.ts','privateConnectionA29.node.ts'].map(x=>p+x);
++const roots=['runtimeReceiptA29.node.ts','runtimeAllocationProof.node.ts','resourceProofA34.node.ts',
++ 'privateConnectionA29.node.ts','rootSettlementRecovery.node.ts'].map(x=>p+x);
++roots.push('scripts/p212/root-settlement.test.ts');
+ const options={target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,
+  lib:['lib.es2022.d.ts'],strict:true,noEmit:true,skipLibCheck:true,esModuleInterop:true,allowImportingTsExtensions:true,
+  types:['node'],typeRoots:[path.resolve('artifacts/rahal/node_modules/@types')]};
+diff --git a/scripts/security/metadata.tmpl b/scripts/security/metadata.tmpl
+index f55c422f5e180ad2f53a2f798c7829a44b00b56b..448b9bfeb734d0bc2fa7798c849ea27a30263a38 100644
+--- a/scripts/security/metadata.tmpl
++++ b/scripts/security/metadata.tmpl
+@@ -1 +1 @@
+-[{{range $i, $f := .}}{{if $i}},{{end}}{"rule":{{printf "%q" $f.RuleID}},"file":{{printf "%q" $f.File}},"line":{{$f.StartLine}},"fingerprint":{{printf "%q" $f.Fingerprint}},"commit":{{printf "%q" $f.Commit}}}{{end}}]
++[{{range $i, $f := .}}{{if $i}},{{end}}{"rule":{{printf "%q" $f.RuleID}},"file":{{printf "%q" $f.File}},"line":{{$f.StartLine}},"endLine":{{$f.EndLine}},"startColumn":{{$f.StartColumn}},"endColumn":{{$f.EndColumn}},"fingerprint":{{printf "%q" $f.Fingerprint}},"commit":{{printf "%q" $f.Commit}}}{{end}}]
+diff --git a/scripts/security/policy.mjs b/scripts/security/policy.mjs
+index afd319af145db0695380b25518f7e053d434f3c1..bcf837bb14d0a5ccf268ec34bc06e9798a5b63c9 100644
+--- a/scripts/security/policy.mjs
++++ b/scripts/security/policy.mjs
+@@ -3,7 +3,7 @@ export const digest=text=>createHash("sha256").update(text).digest("hex");
+ // Do not allow all hex API keys. Only filename-keyed SHA-256 manifest entries
+ // and explicitly named integrity digest fields are non-credentials.
+ export function normalizeIntegrityMetadata(line){
+- return line.replace(/"[^"\r\n]+\.(?:tsx?|[mc]?js|sql|json|ya?ml|md|toml|lock|sh|map|txt|html|pem|key)"\s*:\s*"[a-f0-9]{64}"/g,'"file": "0"')
++ return line.replace(/"[^"\r\n]+\.(?:[cm]?tsx?|[mc]?js|sql|json|ya?ml|md|toml|lock|sh|map|txt|html|pem|key)"\s*:\s*"[a-f0-9]{64}"/g,'"file": "0"')
+   .replace(/"(?:sha256|sha256Before|sha256After|fileSha256|sourceSha256|beforeSha256|afterSha256|checksum|inputFingerprint|input_fingerprint|requestHash|request_hash|operationHash|sourceHash|bundleSha256)"\s*:\s*"[a-f0-9]{64}"/g,'"hash": "0"');
+ }
+ export function forbiddenCredentialPath(file){
+diff --git a/scripts/security/secret-preflight.mjs b/scripts/security/secret-preflight.mjs
+index b0d80e97c245b2691e35450403f74ec9d0310f52..cee1a8814c978f1a234560bcffba61aa58c27664 100644
+--- a/scripts/security/secret-preflight.mjs
++++ b/scripts/security/secret-preflight.mjs
+@@ -38,15 +38,24 @@ export function reviewFindings(bin,findings,work,entries=[],base=root){
+   const approved=entries.find(e=>e.file===f.file&&e.rule===f.rule&&e.lineSha256===digest(line)&&e.reason);
+   if(approved){classified.push({...f,classification:"FALSE_POSITIVE",reason:approved.reason});continue;}
+   if(f.rule!=="generic-api-key"){pending.push({...f,classification:"UNREVIEWED"});continue;}
+-  const normalized=normalizeIntegrityMetadata(line);
+-  if(normalized===line){pending.push({...f,classification:"UNREVIEWED"});continue;}
++  // The generic rule can span multiple source lines. StartLine alone can point
++  // at "key" prose while the actual candidate digest is on the next line.
++  // Preserve range metadata; do not guess a match from unrelated neighboring
++  // lines or discard an actual adjacent token while normalizing known hashes.
++  const end=f.endLine??f.line;
++  if(!Number.isSafeInteger(end)||end<f.line||end-f.line>128){
++   pending.push({...f,classification:"UNREVIEWED_RANGE"});continue;
++  }
++  const span=cache.get(id).slice(f.line-1,end).join("\n");
++  const normalized=normalizeIntegrityMetadata(span);
++  if(normalized===span){pending.push({...f,classification:"UNREVIEWED"});continue;}
+   // Never treat long/minified source or stdin chunk offsets as proof of safety.
+   // One bounded residual line per native call, no coordinate translation.
+   if(normalized.length>8192){pending.push({...f,classification:"UNREVIEWED"});continue;}
+   const k=digest(normalized);
+   if(!residuals.has(k))residuals.set(k,scan(bin,"stdin",null,work,{input:normalized+"\n"}).rows.length>0);
+   if(residuals.get(k))pending.push({...f,classification:"UNREVIEWED"});
+-  else classified.push({...f,classification:"FALSE_POSITIVE",reason:"filename-keyed SHA-256 / named integrity metadata; bounded residual line rescanned"});
++  else classified.push({...f,classification:"FALSE_POSITIVE",reason:"filename-keyed SHA-256 / named integrity metadata; bounded complete matched-line range rescanned"});
+  }
+  return{classified,pending};
+ }
+diff --git a/scripts/security/security.test.mjs b/scripts/security/security.test.mjs
+index dd1f69f999554441bb4de33f5f2d010634fc8484..bc43f2c905f35d877bc09756cbbdfd73a3ccf204 100644
+--- a/scripts/security/security.test.mjs
++++ b/scripts/security/security.test.mjs
+@@ -34,6 +34,26 @@ test("native scanner stdin line contract is pinned",()=>fixture(dir=>{
+  const rows=scan(bin,"stdin",null,dir,{input:'"file":"0"\n"file":"0"\n'+`api_key="${fake}"\n`}).rows;
+  assert.ok(rows.length);assert.equal(rows[0].line,2);
+ }));
++test("native scanner retains match ranges without exposing detected values",()=>fixture(dir=>{
++ writeFileSync(join(dir,"fixture.txt"),`api_key="${fake}"\n`);
++ const rows=scan(bin,"dir",dir,dir).rows;
++ assert.ok(rows.length);
++ for(const r of rows){
++  assert.ok(Number.isInteger(r.line)&&Number.isInteger(r.endLine)&&r.endLine>=r.line);
++  assert.ok(Number.isInteger(r.startColumn)&&Number.isInteger(r.endColumn));
++  assert.equal(JSON.stringify(r).includes(fake),false);
++ }
++}));
++test("multi-line generic match normalizes only known integrity metadata and rescans adjacent candidates",()=>fixture(dir=>{
++ const line='"key": "case-fixture",\n"sourceHash": "'+"a".repeat(64)+'"\n';
++ writeFileSync(join(dir,"fixture.json"),line);
++ const rows=scan(bin,"dir",dir,dir).rows;
++ const reviewed=reviewFindings(bin,rows,dir,[],dir);
++ assert.equal(reviewed.pending.length,0);
++ writeFileSync(join(dir,"fixture.json"),line+`api_key="${fake}"\n`);
++ const unsafe=reviewFindings(bin,scan(bin,"dir",dir,dir).rows,dir,[],dir);
++ assert.ok(unsafe.pending.length>0);
++}));
+ test("integrity manifests can be adjudicated without suppressing adjacent leaks",()=>fixture(dir=>{
+  const line=`"artifacts/api-server/key.ts":"${"a".repeat(64)}"`;
+  writeFileSync(join(dir,"fixture.json"),line+"\n");
+diff --git a/artifacts/api-server/src/lib/infrastructure/blockVolumePort.ts b/artifacts/api-server/src/lib/infrastructure/blockVolumePort.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..341abdb0fd77d67c4c7ce2579b1cc99dc68a011d
+--- /dev/null
++++ b/artifacts/api-server/src/lib/infrastructure/blockVolumePort.ts
+@@ -0,0 +1,37 @@
++import type { PortResult } from './capabilities';
++
++/** B03 is NOT PostgreSQL, object storage or ephemeral container disk.
++ * No implementation, credential lookup, provision or release is installed. */
++export interface VolumeReference {
++  rahalRootId: string; reservationId: string; operationId: string;
++}
++export interface VolumeEvidence {
++  operationId: string; evidenceId: string; evidenceSHA256: string;
++  authenticationReference: string; resourceIdentitySHA256: string;
++  outcome: 'RESERVED' | 'ATTACHED' | 'DETACHED' | 'SNAPSHOT_READY' | 'RELEASED' | 'UNKNOWN';
++}
++export interface BlockVolumeCapabilities {
++  stableBackingIdentity: boolean; idempotentReserve: boolean;
++  authenticatedLookup: boolean; leaseFencing: boolean;
++  independentAudit: boolean; verifiedRelease: boolean;
++  snapshot: boolean; kernelHolderWitness: boolean;
++}
++export interface BlockVolumeLeasePort {
++  readonly capabilities: Readonly<BlockVolumeCapabilities>;
++  reserve(input: VolumeReference & { requestedBytes: string }): Promise<PortResult<VolumeEvidence>>;
++  describe(ref: VolumeReference): Promise<PortResult<VolumeEvidence>>;
++  verify(ref: VolumeReference, evidence: VolumeEvidence): Promise<PortResult<VolumeEvidence>>;
++  attach(ref: VolumeReference, actorId: string): Promise<PortResult<VolumeEvidence>>;
++  detach(ref: VolumeReference, actorId: string): Promise<PortResult<VolumeEvidence>>;
++  snapshot(ref: VolumeReference): Promise<PortResult<VolumeEvidence>>;
++  lease(ref: VolumeReference, expectedFence: string): Promise<PortResult<VolumeEvidence>>;
++  release(ref: VolumeReference, localWitnessHash: string): Promise<PortResult<VolumeEvidence>>;
++  lookup(operationId: string): Promise<PortResult<VolumeEvidence>>;
++  audit(evidenceId: string): Promise<PortResult<Uint8Array>>;
++}
++export function requireB03Capabilities(c: Readonly<BlockVolumeCapabilities>): void {
++  for (const key of ['stableBackingIdentity', 'idempotentReserve', 'authenticatedLookup',
++    'leaseFencing', 'independentAudit', 'verifiedRelease', 'kernelHolderWitness'] as const) {
++    if (c[key] !== true) throw new Error('B03_UNPROVEN_CAPABILITY:' + key);
++  }
++}
+diff --git a/artifacts/api-server/src/lib/infrastructure/capabilities.ts b/artifacts/api-server/src/lib/infrastructure/capabilities.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..725942e1fa606521a4ff7f745961acd24e2eef86
+--- /dev/null
++++ b/artifacts/api-server/src/lib/infrastructure/capabilities.ts
+@@ -0,0 +1,34 @@
++/** Narrow operation results: unsupported is not success, absence or emulation. */
++export type Unsupported = Readonly<{
++  status: 'UNSUPPORTED_CAPABILITY'; capability: string;
++}>;
++export type PortResult<T> = Readonly<{ status: 'OK'; value: T }> | Unsupported |
++  Readonly<{ status: 'CONFLICT' | 'NOT_FOUND' | 'OUTCOME_UNKNOWN' | 'INTEGRITY_FAILURE' }>;
++export function unsupported(capability: string): Unsupported {
++  return Object.freeze({ status: 'UNSUPPORTED_CAPABILITY', capability });
++}
++export interface ObjectCapabilities {
++  conditionalCreate: boolean;
++  conditionalDelete: boolean;
++  logicalVersionIdentity: boolean;
++  immutableRetention: boolean;
++  objectLock: boolean;
++  metadataMutation: boolean;
++  multipart: boolean;
++  copy: boolean;
++  checksums: readonly ('SHA256' | 'CRC32C' | 'MD5')[];
++  encryption: 'PROVIDER_MANAGED' | 'CUSTOMER_MANAGED' | 'UNKNOWN';
++  lifecyclePolicies: boolean;
++  signedRead: boolean;
++  signedWrite: boolean;
++}
++export const UNKNOWN_OBJECT_CAPABILITIES: Readonly<ObjectCapabilities> = Object.freeze({
++  conditionalCreate: false, conditionalDelete: false, logicalVersionIdentity: false,
++  immutableRetention: false, objectLock: false, metadataMutation: false,
++  multipart: false, copy: false, checksums: Object.freeze([]),
++  encryption: 'UNKNOWN', lifecyclePolicies: false, signedRead: false, signedWrite: false,
++});
++export function requireObjectCapability<T>(capabilities: Readonly<ObjectCapabilities>,
++  key: keyof ObjectCapabilities, operation: () => Promise<PortResult<T>>): Promise<PortResult<T>> {
++  return capabilities[key] === true ? operation() : Promise.resolve(unsupported(key));
++}
+diff --git a/artifacts/api-server/src/lib/infrastructure/migration.ts b/artifacts/api-server/src/lib/infrastructure/migration.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..109854a02533357db5f25864de176da2fd132aeb
+--- /dev/null
++++ b/artifacts/api-server/src/lib/infrastructure/migration.ts
+@@ -0,0 +1,140 @@
++/** Non-destructive migration orchestration over injected adapters. It performs
++ * no data migration, cutover, provider retirement or live database access by
++ * itself. A transition requires independently verified exact-manifest evidence. */
++import { createHash } from 'node:crypto';
++export const MIGRATION_PHASES = ['EXPORT', 'VALIDATE', 'IMPORT', 'VERIFY', 'SHADOW_READ',
++  'COMPARE', 'CONTROLLED_CUTOVER', 'OLD_PROVIDER_READ_ONLY', 'RESTORE_DRILL', 'VERIFIED_RETIREMENT'] as const;
++export type MigrationPhase = typeof MIGRATION_PHASES[number];
++export interface MigrationItem {
++  logicalObjectId: string; aggregateId: string; logicalPath: string;
++  sourceProvider: string; destinationProvider: string;
++  byteSize: string; contentType: string; sha256: string;
++  encryption: { mode: 'PROVIDER_MANAGED' | 'CUSTOMER_MANAGED'; metadataReference: string };
++  retention: { basisReference: string | null; expiresAt: string | null; legalHold: boolean };
++  versionIdentity: string;
++  ownershipPrivacy: { ownerId: string; classification: 'PRIVATE' | 'PUBLIC' | 'RESTRICTED' };
++  exportSequence: string; migrationId: string;
++  verificationStatus: 'EXPORTED' | 'VERIFIED';
++  consistency: 'OBJECT' | 'POSTGRESQL_EXPORT' | 'SQLITE_NATIVE_BACKUP';
++}
++export interface MigrationManifest {
++  format: 'RAHAL_PORTABLE_MIGRATION_V1'; migrationId: string;
++  rollbackWindowEndsAt: string; items: readonly MigrationItem[];
++}
++export interface MigrationEvidence {
++  migrationId: string; phase: MigrationPhase; manifestSHA256: string;
++  previousEvidenceSHA256: string | null; evidenceSHA256: string;
++  parityVerified: boolean; restoreVerified: boolean;
++  oldProviderAvailable: boolean; oldProviderReadOnly: boolean;
++}
++const ID = /^[A-Za-z0-9._:-]{1,128}$/;
++const HASH = /^[a-f0-9]{64}$/;
++const date = (v: string) => /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(v) &&
++  Number.isFinite(Date.parse(v)) && new Date(v).toISOString() === v;
++function requireMigration(ok: unknown): asserts ok {
++  if (!ok) throw Error('MIGRATION_INVALID_OR_UNVERIFIED');
++}
++function canonical(value: unknown): string {
++  if (value === null || typeof value === 'string' || typeof value === 'boolean') return JSON.stringify(value);
++  if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
++  requireMigration(typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype);
++  const obj = value as Record<string, unknown>;
++  return '{' + Object.keys(obj).sort().map(k => JSON.stringify(k) + ':' + canonical(obj[k])).join(',') + '}';
++}
++function exact(v: object, keys: string) {
++  requireMigration(Object.getPrototypeOf(v) === Object.prototype &&
++    Object.keys(v).sort().join(',') === keys.split(' ').sort().join(',') &&
++    Object.getOwnPropertySymbols(v).length === 0 &&
++    Object.values(Object.getOwnPropertyDescriptors(v)).every(d => 'value' in d && d.enumerable));
++}
++export function migrationManifestHash(m: MigrationManifest): string {
++  exact(m, 'format migrationId rollbackWindowEndsAt items');
++  requireMigration(m.format === 'RAHAL_PORTABLE_MIGRATION_V1' && ID.test(m.migrationId) &&
++    date(m.rollbackWindowEndsAt) && Array.isArray(m.items) && m.items.length > 0 && m.items.length <= 10_000);
++  const ids = new Set<string>();
++  for (const i of m.items) {
++    exact(i, 'logicalObjectId aggregateId logicalPath sourceProvider destinationProvider byteSize contentType sha256 encryption retention versionIdentity ownershipPrivacy exportSequence migrationId verificationStatus consistency');
++    requireMigration([i.logicalObjectId, i.aggregateId, i.sourceProvider, i.destinationProvider, i.versionIdentity]
++      .every(v => typeof v === 'string' && ID.test(v)) && !ids.has(i.logicalObjectId) &&
++      i.sourceProvider !== i.destinationProvider && i.migrationId === m.migrationId);
++    ids.add(i.logicalObjectId);
++    requireMigration(/^(0|[1-9][0-9]{0,19})$/.test(i.byteSize) && BigInt(i.byteSize) < (1n << 64n) &&
++      /^[1-9][0-9]{0,19}$/.test(i.exportSequence) && BigInt(i.exportSequence) < (1n << 64n) &&
++      HASH.test(i.sha256) && i.contentType.length <= 128 && /^[\w.+-]+\/[\w.+-]+$/.test(i.contentType));
++    requireMigration(i.logicalPath.length <= 1_024 && /^\/[A-Za-z0-9._/-]+$/.test(i.logicalPath) &&
++      !i.logicalPath.split('/').some((p: string) => p === '..' || p === '.') &&
++      ['OBJECT', 'POSTGRESQL_EXPORT', 'SQLITE_NATIVE_BACKUP'].includes(i.consistency) &&
++      ['EXPORTED', 'VERIFIED'].includes(i.verificationStatus));
++    // Active SQLite files must be exported by the native consistent backup
++    // contract, not copied as arbitrary independently versioned objects.
++    requireMigration(!/(?:(?:\.sqlite(?:3)?|\.db)(?:-wal|-shm)?|\/(?:MAIN|WAL|SHM)|-(?:wal|shm))$/i.test(i.logicalPath) ||
++      i.consistency === 'SQLITE_NATIVE_BACKUP');
++    exact(i.encryption, 'mode metadataReference'); exact(i.retention, 'basisReference expiresAt legalHold');
++    exact(i.ownershipPrivacy, 'ownerId classification');
++    requireMigration(['PROVIDER_MANAGED', 'CUSTOMER_MANAGED'].includes(i.encryption.mode) &&
++      ID.test(i.encryption.metadataReference) && ID.test(i.ownershipPrivacy.ownerId) &&
++      ['PRIVATE', 'PUBLIC', 'RESTRICTED'].includes(i.ownershipPrivacy.classification) &&
++      typeof i.retention.legalHold === 'boolean' &&
++      (i.retention.basisReference === null || ID.test(i.retention.basisReference)) &&
++      (i.retention.expiresAt === null || date(i.retention.expiresAt)));
++  }
++  return createHash('sha256').update(canonical(m)).digest('hex');
++}
++export interface MigrationJournal {
++  /** Implementations need durable, authenticated CAS in production. The local
++   * test adapter below this boundary is never promoted to migration authority. */
++  read(migrationId: string): Promise<readonly MigrationEvidence[]>;
++  append(expectedHash: string | null, evidence: MigrationEvidence): Promise<void>;
++}
++export interface MigrationVerifier {
++  verify(evidence: MigrationEvidence): Promise<boolean>;
++}
++export class PortableMigration {
++  private readonly manifestHash: string;
++  private readonly migrationId: string;
++  private readonly rollbackWindowEndsAt: string;
++  constructor(manifest: MigrationManifest, private journal: MigrationJournal,
++    private verifier: MigrationVerifier, private mode: 'SYNTHETIC_ONLY' | 'PRODUCTION_INTERFACE') {
++    this.manifestHash = migrationManifestHash(manifest); this.migrationId = manifest.migrationId;
++    this.rollbackWindowEndsAt = manifest.rollbackWindowEndsAt;
++  }
++  private async verify(r: MigrationEvidence, phase: number, previous: string | null) {
++    exact(r, 'migrationId phase manifestSHA256 previousEvidenceSHA256 evidenceSHA256 parityVerified restoreVerified oldProviderAvailable oldProviderReadOnly');
++    requireMigration(r.migrationId === this.migrationId && r.phase === MIGRATION_PHASES[phase] &&
++      r.manifestSHA256 === this.manifestHash && r.previousEvidenceSHA256 === previous && HASH.test(r.evidenceSHA256) &&
++      [r.parityVerified, r.restoreVerified, r.oldProviderAvailable, r.oldProviderReadOnly].every(v => typeof v === 'boolean') &&
++      await this.verifier.verify(r));
++    requireMigration(r.oldProviderAvailable &&
++      (phase < 5 || r.parityVerified) &&
++      (phase < 7 || r.oldProviderReadOnly) && (phase < 8 || r.restoreVerified));
++  }
++  async record(evidence: MigrationEvidence) {
++    // Snapshot before any callback: caller/adapter mutation cannot change what
++    // is checked, persisted or compared after asynchronous verification.
++    const r = Object.freeze({ ...evidence });
++    const history = (await this.journal.read(this.migrationId)).map(x => Object.freeze({ ...x }));
++    requireMigration(history.length <= MIGRATION_PHASES.length);
++    let previous: string | null = null;
++    for (let i = 0; i < history.length; i++) { await this.verify(history[i], i, previous); previous = history[i].evidenceSHA256; }
++    const existing = history.find(x => x.phase === r.phase);
++    if (existing) {
++      requireMigration(canonical(existing) === canonical(r)); return 'ALREADY_RECORDED' as const;
++    }
++    await this.verify(r, history.length, previous);
++    if (history.length >= 6 && this.mode !== 'SYNTHETIC_ONLY')
++      throw Error('MIGRATION_PRODUCTION_CUTOVER_NOT_AUTHORIZED');
++    if (r.phase === 'VERIFIED_RETIREMENT') {
++      // Recording readiness is not deleting the old provider. The actual
++      // restore proof, rollback window and lawful-retention review stay separate.
++      requireMigration(!Number.isNaN(Date.parse(this.rollbackWindowEndsAt)));
++    }
++    try { await this.journal.append(previous, r); }
++    catch {
++      const original = (await this.journal.read(this.migrationId)).find(x => x.phase === r.phase);
++      requireMigration(original && canonical(original) === canonical(r));
++    }
++    const original = (await this.journal.read(this.migrationId)).find(x => x.phase === r.phase);
++    requireMigration(original && canonical(original) === canonical(r));
++    return 'RECORDED_NONDESTRUCTIVE_EVIDENCE' as const;
++  }
++}
+diff --git a/artifacts/api-server/src/lib/infrastructure/objectPort.ts b/artifacts/api-server/src/lib/infrastructure/objectPort.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..e3cf94df92aa4d4c2fcb664aa9c3fd4f4ec1dfec
+--- /dev/null
++++ b/artifacts/api-server/src/lib/infrastructure/objectPort.ts
+@@ -0,0 +1,109 @@
++import type { Readable } from 'node:stream';
++import { createHash } from 'node:crypto';
++import type { ObjectStorageAdapter } from '../storage/types';
++import { UNKNOWN_OBJECT_CAPABILITIES, unsupported, type ObjectCapabilities, type PortResult } from './capabilities';
++
++/** RAHAL-owned references stay separate from infrastructure mapping metadata. */
++export interface LogicalObject { objectId: string; aggregateId: string; logicalPath: string }
++export interface ObjectIdentity {
++  bytes: string; contentType: string; sha256: string | null;
++  logicalVersion: string | null; metadata: Readonly<Record<string, string>>;
++}
++export interface ObjectStoragePort {
++  readonly capabilities: Readonly<ObjectCapabilities>;
++  put(ref: LogicalObject, bytes: Uint8Array, contentType: string, absent: boolean,
++    signal: AbortSignal): Promise<PortResult<{ logicalVersion: string | null }>>;
++  get(ref: LogicalObject): Promise<PortResult<{ identity: ObjectIdentity; stream: Readable }>>;
++  head(ref: LogicalObject): Promise<PortResult<ObjectIdentity>>;
++  list(prefix: string, cursor?: string): Promise<PortResult<{ objects: LogicalObject[]; cursor: string | null }>>;
++  delete(ref: LogicalObject, expectedVersion: string): Promise<PortResult<null>>;
++  copy(source: LogicalObject, destination: LogicalObject): Promise<PortResult<ObjectIdentity>>;
++  multipart(ref: LogicalObject): Promise<PortResult<{ uploadId: string }>>;
++  signedRead(ref: LogicalObject): Promise<PortResult<{ url: string }>>;
++}
++function valid(ref: LogicalObject) {
++  if (!/^[A-Za-z0-9-]{1,128}$/.test(ref.objectId) ||
++      !/^[A-Za-z0-9._:-]{1,128}$/.test(ref.aggregateId) ||
++      ref.logicalPath !== '/objects/uploads/' + ref.objectId)
++    throw Error('OBJECT_LOGICAL_IDENTITY');
++}
++/** Adapter for the ACTUAL current application object handles. Do not advertise
++ * capabilities not expressed by those handles or infer cloud feature parity.
++ * Existing unconditional cleanup API remains separate and unchanged. */
++export function currentObjectPort(adapter: ObjectStorageAdapter): ObjectStoragePort {
++  const capabilities = Object.freeze({ ...UNKNOWN_OBJECT_CAPABILITIES,
++    conditionalCreate: typeof adapter.writeScannerObject === 'function',
++    conditionalDelete: typeof adapter.deleteVersioned === 'function',
++    logicalVersionIdentity: typeof adapter.deleteVersioned === 'function',
++  });
++  function token(path: string, generation: string) {
++    return createHash('sha256').update(path).update('\0').update(generation).digest('hex');
++  }
++  function identity(path: string, metadata: { size?: string | number | null;
++    contentType?: string | null; generation?: string | number | null }): ObjectIdentity | null {
++    const bytes = String(metadata.size ?? '');
++    if (!/^(0|[1-9][0-9]*)$/.test(bytes) || !metadata.contentType) return null;
++    return { bytes, contentType: metadata.contentType, sha256: null,
++      logicalVersion: metadata.generation == null ? null : token(path, String(metadata.generation)), metadata: {} };
++  }
++  async function head(ref: LogicalObject): Promise<PortResult<ObjectIdentity>> {
++    valid(ref);
++    try {
++      const file = await adapter.file(ref.logicalPath), [metadata] = await file.getMetadata();
++      const value = identity(ref.logicalPath, metadata);
++      return value ? { status: 'OK', value } : { status: 'INTEGRITY_FAILURE' };
++    } catch { return { status: 'OUTCOME_UNKNOWN' }; }
++  }
++  return Object.freeze({
++    capabilities, head,
++    async get(ref: LogicalObject) {
++      valid(ref);
++      try {
++        const file = await adapter.file(ref.logicalPath), [metadata] = await file.getMetadata();
++        const value = identity(ref.logicalPath, metadata);
++        if (!value) return { status: 'INTEGRITY_FAILURE' as const };
++        // Replit file() returns a generation-pinned handle. An unversioned
++        // backend requires metadata verification on the actual GET too.
++        if (!metadata.generation && !file.createVerifiedReadStream) return unsupported('verifiedGet');
++        const size = Number(value.bytes);
++        if (!Number.isSafeInteger(size)) return unsupported('streamLengthRepresentation');
++        return { status: 'OK' as const, value: { identity: value,
++          stream: file.createVerifiedReadStream
++            ? file.createVerifiedReadStream({ contentType: value.contentType, size }) : file.createReadStream() } };
++      } catch { return { status: 'OUTCOME_UNKNOWN' as const }; }
++    },
++    async put(ref: LogicalObject, bytes: Uint8Array, type: string, absent: boolean, signal: AbortSignal) {
++      valid(ref);
++      if (!absent || !adapter.writeScannerObject) return unsupported(absent ? 'conditionalCreate' : 'unconditionalPut');
++      // Preserve the current supported scanner operation's actual MIME/size
++      // contract instead of broadening its authority to arbitrary object types.
++      if (!['image/jpeg', 'image/png', 'image/webp'].includes(type) ||
++          bytes.byteLength < 1 || bytes.byteLength > 5 * 1024 * 1024) return unsupported('writeContentProfile');
++      try {
++        signal.throwIfAborted();
++        const result = await adapter.writeScannerObject(ref.logicalPath, Buffer.from(bytes), type, signal);
++        return { status: 'OK' as const, value: {
++          logicalVersion: result.generation ? token(ref.logicalPath, result.generation) : null,
++        } };
++      } catch { return { status: 'OUTCOME_UNKNOWN' as const }; }
++    },
++    async list(_prefix: string, _cursor?: string) { return unsupported('list'); },
++    async delete(ref: LogicalObject, expectedVersion: string) {
++      valid(ref);
++      if (!adapter.deleteVersioned) return unsupported('conditionalDelete');
++      try {
++        const file = await adapter.file(ref.logicalPath), [metadata] = await file.getMetadata();
++        const generation = String(metadata.generation ?? '');
++        if (!generation || token(ref.logicalPath, generation) !== expectedVersion)
++          return { status: 'CONFLICT' as const };
++        await adapter.deleteVersioned(ref.logicalPath, generation);
++        return { status: 'OK' as const, value: null };
++      } catch { return { status: 'OUTCOME_UNKNOWN' as const }; }
++    },
++    async copy(source: LogicalObject, destination: LogicalObject) {
++      valid(source); valid(destination); return unsupported('copy');
++    },
++    async multipart(ref: LogicalObject) { valid(ref); return unsupported('multipart'); },
++    async signedRead(ref: LogicalObject) { valid(ref); return unsupported('signedRead'); },
++  });
++}
+diff --git a/artifacts/api-server/src/lib/infrastructure/ports.test.ts b/artifacts/api-server/src/lib/infrastructure/ports.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..78f7d3c52bcfa1b4c986eb400569cac60f10c76b
+--- /dev/null
++++ b/artifacts/api-server/src/lib/infrastructure/ports.test.ts
+@@ -0,0 +1,219 @@
++import { describe, it, expect } from 'vitest';
++import { Readable } from 'node:stream';
++import { createHash } from 'node:crypto';
++import { createPostgresPort, postgresCapabilities, PortableDatabaseError } from '../../../../../lib/db/src/relationalPort';
++import { currentObjectPort } from './objectPort';
++import { requireB03Capabilities } from './blockVolumePort';
++import type { ObjectStorageAdapter } from '../storage/types';
++import { MIGRATION_PHASES, PortableMigration, migrationManifestHash,
++  type MigrationManifest, type MigrationEvidence } from './migration';
++
++describe('portable PostgreSQL protocol over injected existing connection', () => {
++  it('refuses session/prepared/migration requirements before first connection effect', async () => {
++    let effects = 0;
++    const port = createPostgresPort({ async connect() { effects++; throw Error('must not acquire'); } }, 'TRANSACTION_POOLER');
++    for (const requirements of [{ preparedStatements: true }, { sessionState: true }, { migrations: true }])
++      await expect(port.transaction(async () => 1, requirements)).rejects.toThrow('UNSUPPORTED_CAPABILITY');
++    expect(effects).toBe(0);
++    expect(postgresCapabilities('DIRECT').preparedStatements).toBe(true);
++    expect(postgresCapabilities('SESSION_POOLER').sessionState).toBe(true);
++    expect(postgresCapabilities('UNKNOWN').sessionState).toBe(false);
++    expect(port.capabilities.transportProvidesPooling).toBe(false);
++  });
++  it('uses a single connection, commits once and refuses captured facade after release', async () => {
++    const calls: string[] = [], releases: boolean[] = [];
++    let captured: { query(sql: string): Promise<unknown> } | undefined;
++    const port = createPostgresPort({ async connect() {
++      return { async query(sql: string) { calls.push(sql); return { rows: [], rowCount: 0, command: sql.split(' ')[0] }; },
++        release(discard?: boolean) { releases.push(!!discard); } };
++    } }, 'DIRECT');
++    expect(await port.transaction(async c => { captured = c; await c.query('SELECT $1', ['safe']); return 4; })).toBe(4);
++    expect(calls).toEqual(['BEGIN', 'SELECT $1', 'COMMIT']); expect(releases).toEqual([false]);
++    await expect(captured!.query('SELECT 1')).rejects.toThrow('SCOPE');
++  });
++  it('rolls back failure without retry or duplicate callback; ambiguous COMMIT discards connection', async () => {
++    for (const failure of ['QUERY', 'COMMIT', 'ROLLBACK']) {
++      const calls: string[] = [], releases: boolean[] = [];
++      let callbacks = 0;
++      const port = createPostgresPort({ async connect() {
++        return { async query(sql: string) {
++          calls.push(sql);
++          if (sql === failure || failure === 'QUERY' && sql.startsWith('SELECT')) throw { code: '40001' };
++          return { rows: [], rowCount: 0 };
++        }, release(discard?: boolean) { releases.push(!!discard); } };
++      } }, 'DIRECT');
++      let error: unknown;
++      try { await port.transaction(async c => {
++        callbacks++; if (failure === 'ROLLBACK') throw Error('failure');
++        await c.query('SELECT $1', [1]);
++      }); } catch (e) { error = e; }
++      expect(error).toBeInstanceOf(PortableDatabaseError); expect(callbacks).toBe(1);
++      expect(releases).toEqual([failure !== 'QUERY']);
++      expect((error as PortableDatabaseError).outcome).toBe(failure === 'QUERY' ? 'NOT_COMMITTED' : 'UNKNOWN');
++      expect(calls.filter(s => s === 'COMMIT')).toHaveLength(failure === 'COMMIT' ? 1 : 0);
++    }
++  });
++  it('cannot publish success when a callback catches SQL failure or COMMIT reports ROLLBACK', async () => {
++    for (const mode of ['CAUGHT_SQL_FAILURE', 'COMMIT_RETURNS_ROLLBACK']) {
++      const calls: string[] = [];
++      const port = createPostgresPort({ async connect() {
++        return {
++          async query(sql: string) {
++            calls.push(sql);
++            if (mode === 'CAUGHT_SQL_FAILURE' && sql.startsWith('SELECT')) throw { code: '23505' };
++            return { rows: [], rowCount: 0, command: sql === 'COMMIT' ? 'ROLLBACK' : sql };
++          }, release() {},
++        };
++      } }, 'DIRECT');
++      await expect(port.transaction(async c => {
++        try { await c.query('SELECT $1', [1]); } catch { /* simulate owned caller error handling */ }
++        return 'must-not-be-published';
++      })).rejects.toBeInstanceOf(PortableDatabaseError);
++      expect(calls).toEqual(mode === 'CAUGHT_SQL_FAILURE'
++        ? ['BEGIN', 'SELECT $1', 'ROLLBACK'] : ['BEGIN', 'SELECT $1', 'COMMIT']);
++    }
++  });
++  it('preserves UNKNOWN when both COMMIT acknowledgement and release fail, without retry', async () => {
++    const calls: string[] = []; let callbacks = 0;
++    const port = createPostgresPort({ async connect() { return {
++      async query(sql: string) {
++        calls.push(sql);
++        if (sql === 'COMMIT') throw { code: 'ECONNRESET' };
++        return { rows: [], rowCount: 0, command: sql };
++      },
++      release(discard?: boolean) { expect(discard).toBe(true); throw Error('cleanup failed'); },
++    }; } }, 'DIRECT');
++    try {
++      await port.transaction(async c => { callbacks++; await c.query('SELECT $1', [1]); });
++      throw Error('must reject');
++    } catch (error) {
++      expect(error).toBeInstanceOf(PortableDatabaseError);
++      expect((error as PortableDatabaseError).outcome).toBe('UNKNOWN');
++    }
++    expect(callbacks).toBe(1); expect(calls).toEqual(['BEGIN', 'SELECT $1', 'COMMIT']);
++  });
++  it('frames owned UPDATE/upsert and quoted values without permitting another transaction statement', async () => {
++    const queries: string[] = [];
++    const port = createPostgresPort({ async connect() { return {
++      async query(sql: string) {
++        queries.push(sql); return { rows: [], rowCount: 0, command: sql.split(' ')[0] };
++      }, release() {},
++    }; } }, 'DIRECT');
++    const allowed = [
++      'UPDATE owned_fixture SET value = $1 WHERE id = $2',
++      'INSERT INTO owned_fixture VALUES ($1) ON CONFLICT (id) DO UPDATE SET value = $1',
++      "SELECT 'SET; COMMIT', \"ROLLBACK\", $$BEGIN;$$, $tag$SET;$tag$",
++      "/* prefix /* nested */ comment */ SELECT E'quoted\\\\value'; -- trailing comment",
++    ];
++    const refused = ['SET role = other', 'COMMIT', 'SELECT 1; COMMIT',
++      "SELECT 'unterminated", 'SELECT 1 /* incomplete', "SELECT 'ambiguous\\quote'; COMMIT"];
++    await port.transaction(async c => {
++      for (const sql of allowed) await c.query(sql, [1, 2]);
++      for (const sql of refused) await expect(c.query(sql)).rejects.toThrow('OUTSIDE_PORT_CONTRACT');
++    });
++    expect(queries).toEqual(['BEGIN', ...allowed, 'COMMIT']);
++  });
++});
++const ref = { objectId: 'synthetic-object', aggregateId: 'rahal-bike-1', logicalPath: '/objects/uploads/synthetic-object' };
++function objectAdapter(): ObjectStorageAdapter & { deletes: string[]; puts: string[] } {
++  const deletes: string[] = [], puts: string[] = [];
++  return { deletes, puts, scannerGenerationRequired: true,
++    async uploadUrl() { throw Error('not part of portable fixture'); },
++    async writeScannerObject(path, _bytes, _mime) { puts.push(path); return { generation: '1' }; },
++    async deleteVersioned(_path, generation) { deletes.push(generation); },
++    async delete() { throw Error('unconditional delete forbidden'); },
++    async file() { return { async getMetadata() { return [{ size: 3, contentType: 'image/png', generation: '1' }]; },
++      createReadStream() { return Readable.from([Buffer.from('abc')]); } }; },
++  };
++}
++describe('actual current object-handle portable adapter', () => {
++  it('connects create-only write, generation-pinned read and exact conditional deletion', async () => {
++    const adapter = objectAdapter(), port = currentObjectPort(adapter);
++    const written = await port.put(ref, Buffer.from('abc'), 'image/png', true, new AbortController().signal);
++    expect(written.status).toBe('OK'); expect(adapter.puts).toEqual([ref.logicalPath]);
++    const read = await port.get(ref);
++    expect(read.status).toBe('OK');
++    if (read.status !== 'OK' || written.status !== 'OK') throw Error('missing fixture result');
++    expect(read.value.identity.logicalVersion).toBe(written.value.logicalVersion);
++    expect(read.value.identity.logicalVersion).not.toBe('1');
++    const chunks: Buffer[] = [];
++    for await (const bytes of read.value.stream) chunks.push(bytes);
++    expect(Buffer.concat(chunks).toString()).toBe('abc');
++    expect(await port.delete(ref, 'wrong-version')).toEqual({ status: 'CONFLICT' });
++    expect(adapter.deletes).toEqual([]);
++    expect((await port.delete(ref, read.value.identity.logicalVersion!)).status).toBe('OK');
++    expect(adapter.deletes).toEqual(['1']);
++  });
++  it('unsupported operations and invalid logical identity never produce effects', async () => {
++    const adapter = objectAdapter(), port = currentObjectPort(adapter);
++    for (const result of [await port.list('/'), await port.copy(ref, ref), await port.multipart(ref),
++      await port.signedRead(ref), await port.put(ref, Buffer.from('abc'), 'text/plain', true, new AbortController().signal)])
++      expect(result.status).toBe('UNSUPPORTED_CAPABILITY');
++    await expect(port.head({ ...ref, logicalPath: '/objects/uploads/../outside' })).rejects.toThrow('LOGICAL_IDENTITY');
++    expect(adapter.puts).toEqual([]); expect(adapter.deletes).toEqual([]);
++    const noConditional = objectAdapter(); delete noConditional.deleteVersioned;
++    expect((await currentObjectPort(noConditional).delete(ref, 'x')).status).toBe('UNSUPPORTED_CAPABILITY');
++    expect(port.capabilities.objectLock).toBe(false); expect(port.capabilities.immutableRetention).toBe(false);
++  });
++  it('B03 refuses absent kernel identity, lookup or verified release capability', () => {
++    const caps = { stableBackingIdentity: true, idempotentReserve: true, authenticatedLookup: true,
++      leaseFencing: true, independentAudit: true, verifiedRelease: true, snapshot: false, kernelHolderWitness: true };
++    expect(() => requireB03Capabilities(caps)).not.toThrow();
++    for (const key of ['stableBackingIdentity', 'authenticatedLookup', 'verifiedRelease', 'kernelHolderWitness'])
++      expect(() => requireB03Capabilities({ ...caps, [key]: false })).toThrow('UNPROVEN_CAPABILITY');
++  });
++});
++function manifest(): MigrationManifest {
++  return { format: 'RAHAL_PORTABLE_MIGRATION_V1', migrationId: 'fixture-migration',
++    rollbackWindowEndsAt: '2099-01-01T00:00:00.000Z', items: [{
++      logicalObjectId: 'rahal-owned-object', aggregateId: 'rahal-owned-bike',
++      logicalPath: '/evidence/synthetic', sourceProvider: 'source-fixture', destinationProvider: 'destination-fixture',
++      byteSize: '3', contentType: 'text/plain', sha256: createHash('sha256').update('abc').digest('hex'),
++      encryption: { mode: 'PROVIDER_MANAGED', metadataReference: 'synthetic-encryption' },
++      retention: { basisReference: null, expiresAt: null, legalHold: false },
++      versionIdentity: 'logical-version-1', ownershipPrivacy: { ownerId: 'rahal-owner', classification: 'PRIVATE' },
++      exportSequence: '1', migrationId: 'fixture-migration', verificationStatus: 'EXPORTED', consistency: 'OBJECT',
++    }] };
++}
++describe('synthetic migration protocol, no real cutover or retirement', () => {
++  it('exports/imports synthetic bytes with all ordered proof stages, lost ACK and idempotency', async () => {
++    const m = manifest(), history: MigrationEvidence[] = [], hash = migrationManifestHash(m);
++    const source = Buffer.from('abc'); let destination: Buffer | null = null;
++    const controller = new PortableMigration(m, {
++      async read() { return [...history]; },
++      async append(expected, r) {
++        expect(expected).toBe(history.at(-1)?.evidenceSHA256 ?? null);
++        history.push(r); throw Error('lost synthetic acknowledgment');
++      },
++    }, { async verify(r) { return r.manifestSHA256 === hash; } }, 'SYNTHETIC_ONLY');
++    for (let i = 0; i < MIGRATION_PHASES.length; i++) {
++      if (MIGRATION_PHASES[i] === 'IMPORT') destination = Buffer.from(source);
++      if (i >= 3) expect(destination).toEqual(source);
++      const r: MigrationEvidence = { migrationId: m.migrationId, phase: MIGRATION_PHASES[i],
++        manifestSHA256: hash, previousEvidenceSHA256: history.at(-1)?.evidenceSHA256 ?? null,
++        evidenceSHA256: createHash('sha256').update('fixture-' + i).digest('hex'),
++        parityVerified: i >= 3, restoreVerified: i >= 8, oldProviderAvailable: true, oldProviderReadOnly: i >= 7 };
++      expect(await controller.record(r)).toBe('RECORDED_NONDESTRUCTIVE_EVIDENCE');
++      expect(await controller.record(r)).toBe('ALREADY_RECORDED');
++    }
++    expect(source.toString()).toBe('abc'); expect(history).toHaveLength(10);
++  });
++  it('rejects skip, corruption, changed manifest, duplicate conflict and live SQLite object copying', async () => {
++    const m = manifest(), records: MigrationEvidence[] = [], hash = migrationManifestHash(m);
++    const c = new PortableMigration(m, { async read() { return records; },
++      async append(_, r) { records.push(r); } }, { async verify() { return true; } }, 'SYNTHETIC_ONLY');
++    const r: MigrationEvidence = { migrationId: m.migrationId, phase: 'EXPORT', manifestSHA256: hash,
++      previousEvidenceSHA256: null, evidenceSHA256: 'a'.repeat(64), parityVerified: false,
++      restoreVerified: false, oldProviderAvailable: true, oldProviderReadOnly: false };
++    await expect(c.record({ ...r, phase: 'VERIFY' })).rejects.toThrow('INVALID_OR_UNVERIFIED');
++    await expect(c.record({ ...r, manifestSHA256: 'b'.repeat(64) })).rejects.toThrow('INVALID_OR_UNVERIFIED');
++    await c.record(r);
++    await expect(c.record({ ...r, evidenceSHA256: 'b'.repeat(64) })).rejects.toThrow('INVALID_OR_UNVERIFIED');
++    const sqlite = manifest(); sqlite.items[0].logicalPath = '/active/main.sqlite-wal';
++    expect(() => migrationManifestHash(sqlite)).toThrow('INVALID_OR_UNVERIFIED');
++    sqlite.items[0].consistency = 'SQLITE_NATIVE_BACKUP';
++    expect(() => migrationManifestHash(sqlite)).not.toThrow();
++    records[0] = { ...r, oldProviderAvailable: false };
++    await expect(c.record(r)).rejects.toThrow('INVALID_OR_UNVERIFIED');
++  });
++});
+diff --git a/artifacts/api-server/src/lib/infrastructure/providerContracts.ts b/artifacts/api-server/src/lib/infrastructure/providerContracts.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..a3fb64e5c8431b63ebde62dcf842789d5d81f9e1
+--- /dev/null
++++ b/artifacts/api-server/src/lib/infrastructure/providerContracts.ts
+@@ -0,0 +1,45 @@
++/** Reuse existing product ports rather than duplicate authentication, maps or
++ * AI policy. SDK clients and external subject IDs stay in infrastructure. */
++export type { MapProvider as MapsPort } from '../mapProviders';
++export type { AIProvider as GroundedExtractionPort } from '../aiGrounding';
++
++export interface IdentitySessionPort {
++  /** An already resolved RAHAL owner ID, never an external subject ID. Existing
++   * Clerk authentication and identity/history remain authoritative and intact. */
++  resolveOwner(sessionProof: string): Promise<{ ownerId: string } | null>;
++  revokeSessions(ownerId: string, operationId: string): Promise<'CONFIRMED' | 'UNKNOWN'>;
++}
++export interface NotificationPort {
++  send(input: { operationId: string; recipientOwnerId: string; templateId: string;
++    parameters: Readonly<Record<string, string>> }): Promise<{
++      status: 'ACCEPTED' | 'CONFIRMED' | 'UNKNOWN'; evidenceId: string | null;
++    }>;
++  lookup(operationId: string): Promise<{ status: 'CONFIRMED' | 'UNKNOWN'; evidenceId: string | null }>;
++}
++export interface ConsistentBackupPort {
++  readonly engine: 'POSTGRESQL' | 'SQLITE_SAME_ENGINE';
++  export(operationId: string): Promise<{
++    manifestSHA256: string; logicalBackupId: string; consistencyEvidenceId: string;
++  }>;
++  restoreDrill(logicalBackupId: string, isolatedTargetId: string): Promise<{
++    status: 'VERIFIED' | 'UNKNOWN'; parityEvidenceId: string | null;
++  }>;
++}
++/** Declarative preparation, NOT cloud conformance results or enabled adapters. */
++export const PROVIDER_EVALUATION = Object.freeze({
++  relational: {
++    cloudSql: 'POSTGRESQL_TRANSPORT_SEPARATE_FROM_POOL',
++    supabaseDirect: 'DIRECT', supabaseSession: 'SESSION_POOLER',
++    supabaseTransaction: 'TRANSACTION_POOLER_NO_SESSION_OR_PREPARED_REQUIREMENTS',
++    awsRds: 'POSTGRESQL_WITH_EXPLICIT_PROXY_MODE',
++  },
++  objects: {
++    r2: 'EXISTING_ADAPTER_ONLY_NO_S3_OBJECT_LOCK_ASSUMPTION',
++    s3: 'INTERFACE_READY_CONFORMANCE_REQUIRED',
++    gcs: 'EXISTING_REPLIT_GCS_HANDLE_NOT_CLOUD_DEPLOYMENT_APPROVAL',
++    supabase: 'INTERFACE_READY_CONFORMANCE_REQUIRED',
++  },
++  block: { gcpPersistentDisk: 'EXTERNAL_AUTHORITY_REQUIRED', awsEbs: 'EXTERNAL_AUTHORITY_REQUIRED' },
++  evidence: { gcs: 'RETENTION_AND_CAS_CONFORMANCE_REQUIRED', s3: 'RETENTION_AND_CAS_CONFORMANCE_REQUIRED',
++    r2: 'NATIVE_RETENTION_API_EVALUATION_REQUIRED' },
++});
+diff --git a/artifacts/api-server/src/lib/storage/replitVersionedDelete.test.ts b/artifacts/api-server/src/lib/storage/replitVersionedDelete.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b77101a9fa09c15a66742d8797fad59e8f2cbb3f
+--- /dev/null
++++ b/artifacts/api-server/src/lib/storage/replitVersionedDelete.test.ts
+@@ -0,0 +1,36 @@
++import { beforeEach, afterEach, expect, it, vi } from 'vitest';
++const calls = vi.hoisted(() => ({ file: vi.fn(), bucket: vi.fn(), delete: vi.fn() }));
++vi.mock('@google-cloud/storage', () => ({
++  Storage: class {
++    bucket = calls.bucket;
++  },
++}));
++import { ReplitObjectStorageAdapter } from './replitAdapter';
++beforeEach(() => {
++  vi.resetAllMocks();
++  vi.stubEnv('PRIVATE_OBJECT_DIR', '/fixture-bucket/private');
++  vi.stubEnv('REPLIT_OBJECT_STORAGE_SIDECAR_URL', 'http://127.0.0.1:1106');
++  calls.bucket.mockReturnValue({ file: calls.file });
++  calls.file.mockReturnValue({ delete: calls.delete });
++  calls.delete.mockResolvedValue(undefined);
++});
++afterEach(() => vi.unstubAllEnvs());
++it('actual GCS adapter sends the caller-observed generation precondition with no unconditional fallback', async () => {
++  const adapter = new ReplitObjectStorageAdapter();
++  await adapter.deleteVersioned('/objects/uploads/fixture-object', '17');
++  expect(calls.bucket).toHaveBeenCalledExactlyOnceWith('fixture-bucket');
++  expect(calls.file).toHaveBeenCalledExactlyOnceWith('private/uploads/fixture-object');
++  expect(calls.delete).toHaveBeenCalledExactlyOnceWith({ ifGenerationMatch: '17', ignoreNotFound: true });
++  calls.delete.mockRejectedValueOnce(Error('provider detail must not escape'));
++  await expect(adapter.deleteVersioned('/objects/uploads/fixture-object', '17'))
++    .rejects.toThrow('Conditional object deletion unconfirmed');
++  expect(calls.delete).toHaveBeenCalledTimes(2);
++});
++it('invalid paths or generation identities are refused before SDK effects', async () => {
++  const adapter = new ReplitObjectStorageAdapter();
++  for (const version of ['', '0', '01', '-1', '17.2', 'provider-secret']) {
++    await expect(adapter.deleteVersioned('/objects/uploads/fixture-object', version)).rejects.toThrow();
++  }
++  await expect(adapter.deleteVersioned('/outside/fixture-object', '1')).rejects.toThrow('Invalid object path');
++  expect(calls.delete).not.toHaveBeenCalled();
++});
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/rootSettlementCodec.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/rootSettlementCodec.node.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..11d17c46606a9e66a8900c51ec05ac176149af65
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/rootSettlementCodec.node.ts
+@@ -0,0 +1,142 @@
++/** Approved independent envelope, NOT a frozen-journal record or R39 grant.
++ * Bounded logical encoding does not establish physical V8/allocator maxima. */
++import { createHash } from 'node:crypto';
++
++export type EvidenceObject = { readonly [key: string]: EvidenceValue };
++export type EvidenceValue = string | boolean | EvidenceObject;
++export const SETTLEMENT_LIMIT = 65_536;
++export const SETTLEMENT_PHASES = ['INTENT', 'LOCAL_RETIRED', 'PROVIDER_RELEASED', 'SETTLED'] as const;
++export type SettlementPhase = typeof SETTLEMENT_PHASES[number];
++export type SettlementRecord = EvidenceObject & {
++  format: 'RAHAL_R39_ROOT_SETTLEMENT_EVIDENCE'; version: '1';
++  phase: SettlementPhase; operationId: string; sequence: string;
++  previousEvidenceHash: string; scope: EvidenceObject; checkpoint: EvidenceObject;
++  head: EvidenceObject; carrier: EvidenceObject; holders: EvidenceObject;
++  provider: EvidenceObject; authentication: EvidenceObject;
++};
++const HASH = /^[a-f0-9]{64}$/;
++const ID = /^[A-Za-z0-9._:/-]{1,128}$/;
++const UINT = /^(0|[1-9][0-9]*)$/;
++const MAX = 18_446_744_073_709_551_615n;
++export function requireSettlement(ok: unknown, reason: string): asserts ok {
++  if (!ok) throw new Error('ROOT_SETTLEMENT_' + reason);
++}
++function object(v: unknown): asserts v is Record<string, unknown> {
++  requireSettlement(v !== null && typeof v === 'object' &&
++    !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype, 'OBJECT');
++  for (const descriptor of Object.values(Object.getOwnPropertyDescriptors(v))) {
++    requireSettlement('value' in descriptor && descriptor.enumerable, 'DATA_PROPERTIES');
++  }
++  requireSettlement(Object.getOwnPropertySymbols(v).length === 0, 'SYMBOL');
++}
++function closed(v: unknown, fields: string): asserts v is Record<string, unknown> {
++  object(v);
++  requireSettlement(Object.keys(v).sort().join(',') === fields.split(' ').sort().join(','), 'FIELDS');
++}
++function text(v: unknown, re: RegExp) {
++  requireSettlement(typeof v === 'string' && re.test(v), 'STRING');
++}
++function uint(v: unknown, nonzero = false) {
++  text(v, UINT);
++  requireSettlement((v as string).length <= 20, 'UINT64');
++  const n = BigInt(v as string);
++  requireSettlement(n <= MAX && (!nonzero || n > 0n), 'UINT64');
++}
++function members(v: Record<string, unknown>, fields: string, kind: 'hash' | 'id' | 'uint') {
++  for (const key of fields.split(' ')) {
++    if (kind === 'uint') uint(v[key], true);
++    else text(v[key], kind === 'hash' ? HASH : ID);
++  }
++}
++export function validateSettlementScope(scope: unknown): asserts scope is EvidenceObject {
++  closed(scope, 'systemId environmentId namespaceId generation epoch rootReservationId rootObjectId rootDevice rootInode rootMountId parentDevice parentInode parentMountId sourcePlanHash sourceManifestHash runtimeHash engineHash');
++  members(scope, 'systemId environmentId namespaceId', 'id');
++  members(scope, 'generation epoch rootReservationId', 'uint');
++  for (const key of 'rootObjectId rootDevice rootInode rootMountId parentDevice parentInode parentMountId'.split(' '))
++    uint(scope[key]);
++  members(scope, 'sourcePlanHash sourceManifestHash runtimeHash engineHash', 'hash');
++}
++export function validateSettlement(v: unknown): asserts v is SettlementRecord {
++  closed(v, 'format version phase operationId sequence previousEvidenceHash scope checkpoint head carrier holders provider authentication');
++  requireSettlement(v.format === 'RAHAL_R39_ROOT_SETTLEMENT_EVIDENCE' && v.version === '1', 'VERSION');
++  requireSettlement(SETTLEMENT_PHASES.includes(v.phase as SettlementPhase), 'PHASE');
++  text(v.operationId, ID); uint(v.sequence, true);
++  requireSettlement(v.previousEvidenceHash === 'GENESIS' && v.phase === 'INTENT' ||
++    typeof v.previousEvidenceHash === 'string' && HASH.test(v.previousEvidenceHash), 'PREDECESSOR_HASH');
++  validateSettlementScope(v.scope);
++  object(v.checkpoint);
++  if (v.checkpoint.kind === 'ACCEPTED') {
++    closed(v.checkpoint, 'kind baseSequence baseHash referenceSequence referenceHash resourceSequence');
++    members(v.checkpoint, 'baseSequence referenceSequence resourceSequence', 'uint');
++    members(v.checkpoint, 'baseHash referenceHash', 'hash');
++  } else {
++    closed(v.checkpoint, 'kind nonInitializationEvidenceId nonInitializationEvidenceHash');
++    requireSettlement(v.checkpoint.kind === 'NEVER_BOOTSTRAPPED', 'CHECKPOINT');
++    text(v.checkpoint.nonInitializationEvidenceId, ID); text(v.checkpoint.nonInitializationEvidenceHash, HASH);
++  }
++  closed(v.head, 'authorityId previousHeadHash expectedHeadHash fenceId fenceEpoch');
++  members(v.head, 'authorityId fenceId', 'id');
++  members(v.head, 'previousHeadHash expectedHeadHash', 'hash'); uint(v.head.fenceEpoch, true);
++  closed(v.carrier, 'authorityId objectId reservationId reservationEvidenceHash');
++  text(v.carrier.authorityId, ID); members(v.carrier, 'objectId reservationId', 'uint');
++  text(v.carrier.reservationEvidenceHash, HASH);
++  if (v.phase === 'INTENT') {
++    closed(v.holders, 'kind'); requireSettlement(v.holders.kind === 'PENDING', 'HOLDERS');
++  } else {
++    closed(v.holders, 'kind witnessId witnessHash verifierId verifierSourceHash queryHash admissionFenceId admissionFenceEpoch');
++    requireSettlement(v.holders.kind === 'VERIFIED', 'HOLDERS');
++    members(v.holders, 'witnessId verifierId admissionFenceId', 'id');
++    members(v.holders, 'witnessHash verifierSourceHash queryHash', 'hash');
++    uint(v.holders.admissionFenceEpoch, true);
++    requireSettlement(v.holders.admissionFenceId === v.head.fenceId &&
++      v.holders.admissionFenceEpoch === v.head.fenceEpoch, 'HOLDER_FENCE');
++  }
++  const released = v.phase === 'PROVIDER_RELEASED' || v.phase === 'SETTLED';
++  closed(v.provider, 'kind providerId volumeId reservationId releaseOperationId reservationEvidenceHash' +
++    (released ? ' releaseEvidenceId releaseEvidenceHash verificationEvidenceId verificationEvidenceHash' : ''));
++  requireSettlement(v.provider.kind === (released ? 'VERIFIED_RELEASE' : 'PENDING'), 'PROVIDER');
++  members(v.provider, 'providerId volumeId releaseOperationId', 'id');
++  uint(v.provider.reservationId, true); text(v.provider.reservationEvidenceHash, HASH);
++  if (released) {
++    members(v.provider, 'releaseEvidenceId verificationEvidenceId', 'id');
++    members(v.provider, 'releaseEvidenceHash verificationEvidenceHash', 'hash');
++  }
++  closed(v.authentication, 'issuerId keyId algorithmId signatureEvidenceId');
++  members(v.authentication, 'issuerId keyId algorithmId signatureEvidenceId', 'id');
++}
++/** ASCII-only closed schema means UTF-16 and RFC8785 property order agree.
++ * JSON.stringify is used only on validated strings, never arbitrary toJSON. */
++export function canonicalEvidence(v: EvidenceValue): string {
++  if (typeof v === 'string' || typeof v === 'boolean') return JSON.stringify(v);
++  return '{' + Object.keys(v).sort().map(k =>
++    JSON.stringify(k) + ':' + canonicalEvidence(v[k])).join(',') + '}';
++}
++export function encodeSettlement(v: SettlementRecord): Uint8Array {
++  validateSettlement(v);
++  const text = canonicalEvidence(v);
++  requireSettlement(text.length <= SETTLEMENT_LIMIT && /^[\x00-\x7f]*$/.test(text), 'ENCODING_LIMIT');
++  return Buffer.from(text, 'utf8');
++}
++function freeze(v: EvidenceValue): void {
++  if (typeof v === 'object') { Object.values(v).forEach(freeze); Object.freeze(v); }
++}
++export function decodeSettlement(bytes: Uint8Array): SettlementRecord {
++  requireSettlement(bytes.byteLength > 0 && bytes.byteLength <= SETTLEMENT_LIMIT, 'ENCODING_LIMIT');
++  requireSettlement(bytes.every(n => n < 128), 'ASCII');
++  const text = Buffer.from(bytes).toString('utf8');
++  const v: unknown = JSON.parse(text);
++  validateSettlement(v);
++  // This also rejects duplicate keys, escapes, whitespace and numeric spellings
++  // that JSON.parse itself would otherwise silently normalize.
++  requireSettlement(canonicalEvidence(v) === text, 'NONCANONICAL');
++  freeze(v);
++  return v;
++}
++export function settlementHash(bytes: Uint8Array): string {
++  return createHash('sha256').update(bytes).digest('hex');
++}
++export function signaturePayload(record: SettlementRecord): Uint8Array {
++  validateSettlement(record);
++  const { signatureEvidenceId: _, ...authentication } = record.authentication;
++  return Buffer.from(canonicalEvidence({ ...record, authentication }), 'utf8');
++}
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/rootSettlementRecovery.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/rootSettlementRecovery.node.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c6a78d6cbdd385b78144f31fb7394056458a2b71
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/rootSettlementRecovery.node.ts
+@@ -0,0 +1,187 @@
++/** Non-destructive preparation/reconciliation. No Root destructor, provider
++ * release method, terminal capability or second ledger is exposed here. */
++import {
++  canonicalEvidence, decodeSettlement, encodeSettlement, requireSettlement,
++  settlementHash, signaturePayload, SETTLEMENT_PHASES, validateSettlementScope,
++  type EvidenceObject, type SettlementPhase, type SettlementRecord,
++} from './rootSettlementCodec.node.ts';
++
++export interface SettlementHead {
++  readonly hash: string; readonly sequence: string;
++  readonly fenceId: string; readonly fenceEpoch: string;
++  readonly authorityId: string;
++}
++export interface SettlementCarrier {
++  readonly mode: 'PRODUCTION_INTERFACE' | 'DEVELOPMENT_ONLY';
++  readHead(): Promise<SettlementHead>;
++  original(hash: string): Promise<Uint8Array | null>;
++  lookup(operationId: string, phase: SettlementPhase): Promise<Uint8Array | null>;
++  /** Atomic expected-head comparison and append; ambiguous outcome must throw.
++   * An implementation may never turn an uncertain append into "not found". */
++  append(expected: SettlementHead, original: Uint8Array): Promise<void>;
++}
++export interface SettlementTrust {
++  verifyHead(head: SettlementHead, scope: EvidenceObject): Promise<boolean>;
++  verifySignature(record: SettlementRecord, payload: Uint8Array): Promise<boolean>;
++  /** Includes independent carrier location/custody, R39 reservation, freshness,
++   * checkpoint/noninitialization, all-holder witness and original provider bytes.
++   * Strings/hashes in the record do not authenticate any of those facts. */
++  verifyPrerequisites(record: SettlementRecord): Promise<boolean>;
++}
++export interface SettlementWorkspace {
++  /** Must join the existing R39 authority before buffer/codec/transport effects.
++   * Failure or uncertainty retains the original hold; never refund here. */
++  use<T>(purpose: 'SETTLEMENT_PREPARE' | 'SETTLEMENT_RECOVER',
++    operation: () => Promise<T>): Promise<T>;
++}
++function same(a: unknown, b: unknown) { return JSON.stringify(a) === JSON.stringify(b); }
++function headMatches(r: SettlementRecord, h: SettlementHead) {
++  return r.head.authorityId === h.authorityId && r.head.expectedHeadHash === h.hash &&
++    r.head.previousHeadHash === h.hash && r.head.fenceId === h.fenceId &&
++    r.head.fenceEpoch === h.fenceEpoch && BigInt(r.sequence) === BigInt(h.sequence) + 1n;
++}
++function validHead(h: SettlementHead) {
++  requireSettlement(Object.keys(h).sort().join(',') === 'authorityId,fenceEpoch,fenceId,hash,sequence' &&
++    Object.values(h).every(v => typeof v === 'string') &&
++    /^[a-f0-9]{64}$/.test(h.hash) &&
++    /^(0|[1-9][0-9]{0,19})$/.test(h.sequence) &&
++    BigInt(h.sequence) < (1n << 64n) &&
++    /^[1-9][0-9]{0,19}$/.test(h.fenceEpoch) &&
++    BigInt(h.fenceEpoch) < (1n << 64n) &&
++    /^[A-Za-z0-9._:/-]{1,128}$/.test(h.fenceId) &&
++    /^[A-Za-z0-9._:/-]{1,128}$/.test(h.authorityId), 'HEAD');
++}
++export class RootSettlementRecovery {
++  private readonly carrier: SettlementCarrier;
++  private readonly trust: SettlementTrust;
++  private readonly workspace: SettlementWorkspace;
++  constructor(carrier: SettlementCarrier, trust: SettlementTrust, workspace: SettlementWorkspace) {
++    this.carrier = carrier; this.trust = trust; this.workspace = workspace;
++  }
++  /** Production interface intentionally cannot write evidence or enable release.
++   * The isolated adapter exercises the SAME validation/state/replay path. */
++  prepare(original: Uint8Array, minimumHead: SettlementHead) {
++    return this.workspace.use('SETTLEMENT_PREPARE', async () => {
++      const floor = Object.freeze({ ...minimumHead });
++      const bytes = Uint8Array.from(original), r = decodeSettlement(bytes), expectedHash = settlementHash(bytes);
++      await this.authenticate(r);
++      const h = await this.current(r.scope, floor);
++      const existing = await this.carrier.lookup(r.operationId, r.phase);
++      if (existing) {
++        requireSettlement(settlementHash(existing) === settlementHash(bytes), 'DUPLICATE_CONFLICT_QUARANTINE');
++        const verifiedHead = await this.replayThrough(r, bytes, h);
++        return { disposition: 'ALREADY_RECORDED' as const, hash: settlementHash(bytes), head: verifiedHead };
++      }
++      requireSettlement(headMatches(r, h), 'STALE_HEAD_OR_FENCE');
++      if (r.phase === 'INTENT') {
++        // This is the Root-scoped carrier head, not an invitation to issue a
++        // second release operation after an ambiguous first operation.
++        requireSettlement(await this.carrier.original(h.hash) === null, 'EXISTING_INTENT_RECONCILE_ORIGINAL_OPERATION');
++      }
++      await this.predecessor(r);
++      requireSettlement(this.carrier.mode === 'DEVELOPMENT_ONLY', 'PRODUCTION_ACTIVATION_NOT_AUTHORIZED');
++      try { await this.carrier.append(h, bytes); }
++      catch {
++        // Never create another operation or infer a release from transport ACK.
++        const found = await this.carrier.lookup(r.operationId, r.phase);
++        requireSettlement(found && settlementHash(found) === settlementHash(bytes), 'APPEND_OUTCOME_UNKNOWN');
++      }
++      requireSettlement(settlementHash(bytes) === expectedHash, 'CARRIER_MUTATED_ORIGINAL');
++      const found = await this.carrier.lookup(r.operationId, r.phase);
++      requireSettlement(found && settlementHash(found) === settlementHash(bytes), 'ORIGINAL_BYTES_UNCONFIRMED');
++      const after = await this.current(r.scope, h);
++      const verifiedHead = await this.replayThrough(r, bytes, after);
++      return { disposition: 'RECORDED_DEVELOPMENT_ONLY' as const, hash: settlementHash(bytes), head: verifiedHead };
++    });
++  }
++  reconcile(operationId: string, phase: SettlementPhase, scope: EvidenceObject, minimumHead: SettlementHead) {
++    return this.workspace.use('SETTLEMENT_RECOVER', async () => {
++      const floor = Object.freeze({ ...minimumHead }), expectedScope = Object.freeze({ ...scope });
++      validateSettlementScope(expectedScope);
++      requireSettlement(/^[A-Za-z0-9._:/-]{1,128}$/.test(operationId) &&
++        SETTLEMENT_PHASES.includes(phase), 'OPERATION_ID_OR_PHASE');
++      const head = await this.current(expectedScope, floor);
++      const bytes = await this.carrier.lookup(operationId, phase);
++      if (!bytes) return { disposition: 'UNKNOWN_RETAIN_ALL' as const, head };
++      const record = decodeSettlement(bytes);
++      requireSettlement(record.operationId === operationId && record.phase === phase &&
++        canonicalEvidence(record.scope) === canonicalEvidence(expectedScope), 'CROSS_SCOPE_REPLAY');
++      const verifiedHead = await this.replayThrough(record, bytes, head);
++      return { disposition: 'VERIFIED_NONDESTRUCTIVE_REPLAY' as const,
++        record, hash: settlementHash(bytes), head: verifiedHead, terminalAuthorization: false as const };
++    });
++  }
++  private async authenticate(r: SettlementRecord) {
++    requireSettlement(await this.trust.verifySignature(r, signaturePayload(r)), 'SIGNATURE');
++    requireSettlement(await this.trust.verifyPrerequisites(r), 'PREREQUISITES');
++  }
++  private async current(scope: EvidenceObject, minimum: SettlementHead) {
++    validHead(minimum);
++    const h = Object.freeze({ ...await this.carrier.readHead() });
++    validHead(h);
++    requireSettlement(await this.trust.verifyHead(h, scope), 'HEAD_AUTHENTICATION');
++    requireSettlement(h.authorityId === minimum.authorityId &&
++      BigInt(h.sequence) >= BigInt(minimum.sequence) &&
++      BigInt(h.fenceEpoch) >= BigInt(minimum.fenceEpoch), 'ROLLBACK');
++    if (h.sequence === minimum.sequence)
++      requireSettlement(h.hash === minimum.hash, 'HEAD_EQUIVOCATION');
++    if (h.fenceEpoch === minimum.fenceEpoch)
++      requireSettlement(h.fenceId === minimum.fenceId, 'FENCE_EQUIVOCATION');
++    return h;
++  }
++  private async predecessor(r: SettlementRecord) {
++    const index = SETTLEMENT_PHASES.indexOf(r.phase);
++    if (index === 0) {
++      requireSettlement(r.previousEvidenceHash === 'GENESIS', 'INTENT_PREDECESSOR');
++      return;
++    }
++    const bytes = await this.carrier.lookup(r.operationId, SETTLEMENT_PHASES[index - 1]);
++    requireSettlement(bytes, 'PREDECESSOR_MISSING');
++    const previous = decodeSettlement(bytes);
++    await this.authenticate(previous);
++    requireSettlement(previous.phase === SETTLEMENT_PHASES[index - 1] &&
++      previous.operationId === r.operationId && settlementHash(bytes) === r.previousEvidenceHash &&
++      r.head.previousHeadHash === r.previousEvidenceHash &&
++      BigInt(previous.sequence) + 1n === BigInt(r.sequence), 'PREDECESSOR_SEQUENCE');
++    requireSettlement(canonicalEvidence(previous.scope) === canonicalEvidence(r.scope) &&
++      canonicalEvidence(previous.checkpoint) === canonicalEvidence(r.checkpoint) &&
++      canonicalEvidence(previous.carrier) === canonicalEvidence(r.carrier), 'CROSS_SCOPE_TRANSITION');
++    for (const key of ['providerId', 'volumeId', 'reservationId', 'releaseOperationId', 'reservationEvidenceHash'])
++      requireSettlement(same(previous.provider[key], r.provider[key]), 'PROVIDER_IDENTITY_CHANGED');
++    if (previous.phase === 'PROVIDER_RELEASED')
++      requireSettlement(canonicalEvidence(previous.provider) === canonicalEvidence(r.provider), 'RELEASE_CHANGED');
++    requireSettlement(previous.head.fenceId === r.head.fenceId &&
++      previous.head.fenceEpoch === r.head.fenceEpoch, 'FENCE_CHANGED');
++  }
++  private async replayThrough(r: SettlementRecord, bytes: Uint8Array, floor: SettlementHead): Promise<SettlementHead> {
++    await this.authenticate(r);
++    await this.predecessor(r);
++    const index = SETTLEMENT_PHASES.indexOf(r.phase);
++    // Bounded four-record proof, not unbounded journal materialization.
++    let minimum = floor;
++    if (index > 0) {
++      const prior = await this.carrier.lookup(r.operationId, SETTLEMENT_PHASES[index - 1]);
++      requireSettlement(prior, 'PREDECESSOR_MISSING');
++      minimum = await this.replayThrough(decodeSettlement(prior), prior, minimum);
++    }
++    const h = await this.current(r.scope, minimum);
++    requireSettlement(h.authorityId === r.head.authorityId &&
++      h.fenceId === r.head.fenceId && h.fenceEpoch === r.head.fenceEpoch, 'STALE_FENCE');
++    const original = await this.carrier.original(settlementHash(bytes));
++    requireSettlement(original && settlementHash(original) === settlementHash(bytes), 'ORIGINAL_BYTES_UNCONFIRMED');
++    requireSettlement(BigInt(h.sequence) >= BigInt(r.sequence), 'UNCOMMITTED_RECORD');
++    // Walk at most this operation's remaining phases to authenticate membership,
++    // not merely a numerically higher unrelated/rolled-back head.
++    let hash = settlementHash(bytes), sequence = BigInt(r.sequence);
++    for (let i = index + 1; hash !== h.hash && i < SETTLEMENT_PHASES.length; i++) {
++      const next = await this.carrier.lookup(r.operationId, SETTLEMENT_PHASES[i]);
++      requireSettlement(next, 'HEAD_MEMBERSHIP_UNKNOWN');
++      const record = decodeSettlement(next);
++      await this.authenticate(record); await this.predecessor(record);
++      requireSettlement(record.previousEvidenceHash === hash, 'HEAD_MEMBERSHIP_UNKNOWN');
++      hash = settlementHash(next); sequence = BigInt(record.sequence);
++    }
++    requireSettlement(hash === h.hash && sequence === BigInt(h.sequence), 'HEAD_MEMBERSHIP_UNKNOWN');
++    return h;
++  }
++}
+diff --git a/docs/authority/ROOT_SETTLEMENT_DESIGN_ADDENDUM_v1.md b/docs/authority/ROOT_SETTLEMENT_DESIGN_ADDENDUM_v1.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..57fd504966144a3a2b357dafd7ba9d6a3c3f7aaf
+--- /dev/null
++++ b/docs/authority/ROOT_SETTLEMENT_DESIGN_ADDENDUM_v1.md
+@@ -0,0 +1,34 @@
++# Root Settlement design approval addendum
++
++Status: **OWNER APPROVED DESIGN BASELINE. LOCAL IMPLEMENTATION AUTHORIZED.
++PRODUCTION ACTIVATION NOT AUTHORIZED.**
++
++Authority: `Pasted-OWNER-MASTER-ENGINEERING-DIRECTIVE-PROJECT-RAHAL-PROGRA_1796063787791.txt`,
++§4, explicitly approves the existing
++`docs/engineering/OWNER_DECISION_REQUIRED_ROOT_SETTLEMENT.md` recommendation.
++That recommendation is preserved as the original proposal, not rewritten as an
++historical approval. This addendum supplements
++`RAHAL_P2_12_OWNER_AUTHORITY_SUCCESSOR_v1.0.md`; original PDFs remain unchanged.
++
++Approved: `RAHAL_R39_ROOT_SETTLEMENT_EVIDENCE`, version `"1"`; ASCII-subset RFC
++8785 canonical UTF-8 JSON; closed schema; uint64 decimal strings; 65,536-byte
++logical envelope; INTENT → LOCAL_RETIRED → PROVIDER_RELEASED → SETTLED;
++independent append-only carrier, authenticated Head, CAS, operation lookup,
++original bytes, monotonic sequence, fence, replay and lost-acknowledgment rules.
++
++The existing R39 authority remains the sole resource authority. Carrier capacity,
++metadata, transport, replicas, references and retention need its actual lifetime
++accounting. The logical envelope bound is not a physical allocation grant.
++
++No production destructor, positive native supplier, cloud provision, spend,
++provider release, credentials, new Registry/ledger/Arbiter, or A402/A403 v2/A418
++format change is authorized. Actual authenticated independent carrier, native
++all-holder witness, resource supplier and provider contract remain external
++inputs. File-backed development adapters are not production authority.
++
++Vendor independence is approved by the same directive §§12–13: narrow
++capability-explicit ports in the modular monolith; no production migration,
++provider replacement, schema or account-identity change.
++
++U1 remains CLOSED; U2 OPEN; U3/U4 inactive. Admission CLOSED, native
++materialization REFUSED, capacity NOT_RESERVED, physical accounting incomplete.
+diff --git a/lib/db/src/relationalPort.ts b/lib/db/src/relationalPort.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..bc643f35443fca5c79e97c946017ab8c37ce2760
+--- /dev/null
++++ b/lib/db/src/relationalPort.ts
+@@ -0,0 +1,166 @@
++/** PostgreSQL protocol boundary. No provider SDK, credentials, auto-retry,
++ * connection creation, migration runner or Health transaction replacement. */
++export type SessionMode = 'DIRECT' | 'SESSION_POOLER' | 'TRANSACTION_POOLER' | 'UNKNOWN';
++export interface QueryResultPort { rows: Record<string, unknown>[]; rowCount: number | null; command?: string }
++export interface PgConnectionPort {
++  query(sql: string, values?: readonly unknown[]): Promise<QueryResultPort>;
++  release(discard?: boolean): void;
++}
++export interface PgPoolPort { connect(): Promise<PgConnectionPort> }
++export interface DatabaseRequirements {
++  preparedStatements?: boolean; sessionState?: boolean; migrations?: boolean;
++}
++export type DatabaseFailure = 'CONFLICT' | 'RETRYABLE_TRANSACTION' | 'CONNECTION_OR_OUTCOME_UNKNOWN' | 'QUERY_FAILED';
++export function classifyDatabaseFailure(error: unknown): DatabaseFailure {
++  const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
++  if (code === '23505') return 'CONFLICT';
++  if (code === '40001' || code === '40P01') return 'RETRYABLE_TRANSACTION';
++  if (typeof code === 'string' && (code.startsWith('08') || ['ECONNRESET', 'ETIMEDOUT', '57P01'].includes(code)))
++    return 'CONNECTION_OR_OUTCOME_UNKNOWN';
++  return 'QUERY_FAILED';
++}
++export class PortableDatabaseError extends Error {
++  readonly classification: DatabaseFailure;
++  readonly outcome: 'NOT_COMMITTED' | 'UNKNOWN';
++  constructor(classification: DatabaseFailure, outcome: 'NOT_COMMITTED' | 'UNKNOWN') {
++    super('Database operation failed'); this.classification = classification; this.outcome = outcome;
++  }
++}
++// A framing check for application-owned, parameterized SQL, NOT an SQL
++// authorization sandbox or a claim to inspect functions' side effects.
++// Inspect statement boundaries outside literals/comments instead of rejecting
++// words such as UPDATE ... SET or 'COMMIT' inside an ordinary value.
++function singleOwnedStatement(sql: string): boolean {
++  let i = 0, first = '', ended = false;
++  while (i < sql.length) {
++    const c = sql[i];
++    if (/\s/.test(c)) { i++; continue; }
++    if (sql.startsWith('--', i)) {
++      const end = sql.indexOf('\n', i + 2); i = end < 0 ? sql.length : end + 1; continue;
++    }
++    if (sql.startsWith('/*', i)) {
++      let depth = 1; i += 2;
++      while (i < sql.length && depth) {
++        if (sql.startsWith('/*', i)) { depth++; i += 2; }
++        else if (sql.startsWith('*/', i)) { depth--; i += 2; }
++        else i++;
++      }
++      if (depth) return false;
++      continue;
++    }
++    if (ended) return false;
++    if (c === ';') { ended = true; i++; continue; }
++    if (c === "'" || c === '"') {
++      const quote = c;
++      const escaped = c === "'" && i > 0 && /[eE]/.test(sql[i - 1]) &&
++        (i < 2 || !/[\w$]/.test(sql[i - 2]));
++      let closed = false; i++;
++      while (i < sql.length) {
++        if (sql[i] === '\\' && quote === "'") {
++          if (!escaped || i + 1 >= sql.length) return false;
++          i += 2; continue;
++        }
++        if (sql[i++] === quote) {
++          if (sql[i] === quote) { i++; continue; }
++          closed = true; break;
++        }
++      }
++      if (!closed) return false;
++      continue;
++    }
++    if (c === '$' && (i === 0 || !/[\w$]/.test(sql[i - 1]))) {
++      const tag = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i))?.[0];
++      if (tag) {
++        const end = sql.indexOf(tag, i + tag.length);
++        if (end < 0) return false;
++        i = end + tag.length; continue;
++      }
++    }
++    if (!first) {
++      const word = /^[A-Za-z]+/.exec(sql.slice(i))?.[0];
++      if (!word || !['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'WITH'].includes(word.toUpperCase())) return false;
++      first = word; i += word.length; continue;
++    }
++    i++;
++  }
++  return first !== '';
++}
++export function postgresCapabilities(mode: SessionMode) {
++  if (!['DIRECT', 'SESSION_POOLER', 'TRANSACTION_POOLER', 'UNKNOWN'].includes(mode))
++    throw new Error('DATABASE_UNKNOWN_CONNECTION_MODE');
++  const stableSession = mode === 'DIRECT' || mode === 'SESSION_POOLER';
++  return Object.freeze({
++    protocol: 'POSTGRESQL' as const, sessionMode: mode, transactions: true,
++    sessionState: stableSession, preparedStatements: stableSession,
++    // Schema operations require a separately authorized connection, never a
++    // claim that the runtime role can run a migration.
++    migrationExecution: false, transparentRetry: false, transportProvidesPooling: false,
++  });
++}
++export function createPostgresPort(pool: PgPoolPort, mode: SessionMode) {
++  const capabilities = postgresCapabilities(mode);
++  function requireCapabilities(requirements: DatabaseRequirements) {
++    if (requirements.preparedStatements && !capabilities.preparedStatements ||
++        requirements.sessionState && !capabilities.sessionState || requirements.migrations)
++      throw new Error('DATABASE_UNSUPPORTED_CAPABILITY');
++  }
++  return Object.freeze({
++    capabilities,
++    async transaction<T>(operation: (connection: Pick<PgConnectionPort, 'query'>) => Promise<T>,
++      requirements: DatabaseRequirements = {}): Promise<T> {
++      requireCapabilities(requirements); // BEFORE pool acquisition or BEGIN.
++      let connection: PgConnectionPort;
++      try { connection = await pool.connect(); }
++      catch (error) { throw new PortableDatabaseError(classifyDatabaseFailure(error), 'NOT_COMMITTED'); }
++      let begun = false, committing = false, committed = false, discard = false, inFlight = false, active = true;
++      let statementFailed = false, rollbackConfirmed = false;
++      const facade = Object.freeze({
++        async query(sql: string, values?: readonly unknown[]) {
++          if (!active || inFlight) throw new Error('DATABASE_CONNECTION_SCOPE');
++          // Callers own SQL, not transaction/session control or server-side
++          // prepared statements. In particular do not silently enable named
++          // driver statements on a transaction pooler.
++          if (!singleOwnedStatement(sql))
++            throw new Error('DATABASE_QUERY_OUTSIDE_PORT_CONTRACT');
++          inFlight = true;
++          try { return await connection.query(sql, values); }
++          catch (error) { statementFailed = true; throw error; }
++          finally { inFlight = false; }
++        },
++      });
++      try {
++        await connection.query('BEGIN'); begun = true;
++        const result = await operation(facade);
++        // Reject a callback returning while a query is still pending. Destroying
++        // the connection is safer than racing COMMIT/ROLLBACK with that query.
++        if (inFlight) { discard = true; throw new Error('DATABASE_PENDING_QUERY'); }
++        if (statementFailed) throw new Error('DATABASE_ABORTED_TRANSACTION');
++        active = false; committing = true;
++        const commit = await connection.query('COMMIT');
++        if (commit.command !== 'COMMIT') throw new Error('DATABASE_COMMIT_NOT_CONFIRMED');
++        committed = true;
++        return result;
++      } catch (error) {
++        active = false;
++        const classification = classifyDatabaseFailure(error);
++        if (committing || inFlight || classification === 'CONNECTION_OR_OUTCOME_UNKNOWN') discard = true;
++        let rolledBack = false;
++        if (begun && !committing && !inFlight) {
++          try { await connection.query('ROLLBACK'); rolledBack = rollbackConfirmed = true; }
++          catch { discard = true; }
++        }
++        throw new PortableDatabaseError(classification,
++          !committing && (!begun || rolledBack) ? 'NOT_COMMITTED' : 'UNKNOWN');
++      } finally {
++        active = false;
++        // A throwing release cannot turn a committed operation into a safe
++        // retry. Report UNKNOWN rather than echoing driver/configuration data.
++        try { connection.release(discard); }
++        catch {
++          throw new PortableDatabaseError('CONNECTION_OR_OUTCOME_UNKNOWN',
++            committed || committing || begun && !rollbackConfirmed ? 'UNKNOWN' : 'NOT_COMMITTED');
++        }
++      }
++    },
++  });
++}
+diff --git a/scripts/ci/p212-workflow.test.mjs b/scripts/ci/p212-workflow.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..14dfca9ad4d5173239c347f7dfc9d82f5fae3a0f
+--- /dev/null
++++ b/scripts/ci/p212-workflow.test.mjs
+@@ -0,0 +1,32 @@
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import path from 'node:path';
++import { createRequire } from 'node:module';
++import { validateP212Workflow } from './p212_workflow.mjs';
++const require = createRequire(import.meta.url);
++const yamlDir = fs.readdirSync('node_modules/.pnpm').find(n => /^yaml@2\./.test(n));
++const YAML = require(path.resolve('node_modules/.pnpm', yamlDir, 'node_modules/yaml'));
++const doc = YAML.parse(fs.readFileSync('.github/workflows/rahal-p212-validation.yml', 'utf8'));
++test('actual existing dedicated workflow passes without broadening Development trigger policy', () => {
++  assert.equal(validateP212Workflow(doc).groups, 16);
++});
++test('unsafe trigger, action, permissions, credential, runtime, omission and evidence mutations are refused', () => {
++  const changes = [
++    d => { d.on.push.branches = ['main']; },
++    d => { d.permissions.contents = 'write'; },
++    d => { d.jobs.validation.steps[0].with['persist-credentials'] = true; },
++    d => { d.jobs.validation.steps[0].uses = 'actions/checkout@main'; },
++    d => { d.jobs.validation.steps[2].with['node-version'] = '22'; },
++    d => { d.jobs.validation.strategy.matrix.group.pop(); },
++    d => { d.jobs.validation.steps.at(-1).with.path += '**/*.so\n'; },
++    d => { d.jobs.validation.env = { TOKEN: '${{ secrets.TEST }}' }; },
++    d => { d.jobs.aggregate.permissions.contents = 'write'; },
++    d => { d.jobs.aggregate.if = 'always()'; },
++    d => { d.jobs.validation.steps[3].run = 'pnpm install'; },
++  ];
++  for (const mutate of changes) {
++    const copy = structuredClone(doc); mutate(copy);
++    assert.throws(() => validateP212Workflow(copy), /P212_WORKFLOW/);
++  }
++});
+diff --git a/scripts/ci/p212_workflow.mjs b/scripts/ci/p212_workflow.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f23120017b45d56679ed496a40e3fa7e516a30f1
+--- /dev/null
++++ b/scripts/ci/p212_workflow.mjs
+@@ -0,0 +1,76 @@
++/** Static validation of the existing dedicated non-production workflow.
++ * No YAML execution, Actions trigger, credentials, Git writes or deployment. */
++export const P212_GROUPS = ['source', 'guardian', 'reader', 'host-abi', 'types', 'node', 'sqlite',
++  'r39', 'storage', 'ownership', 'mapping', 'provider', 'r5', 'sanitizers', 'threads', 'static'];
++const prefix = 'ci/p212-u2-validation-';
++const condition = "startsWith(github.ref, 'refs/heads/" + prefix + "')";
++const actions = {
++  'actions/checkout': '11d5960a326750d5838078e36cf38b85af677262',
++  'actions/setup-node': '49933ea5288caeca8642d1e84afbd3f7d6820020',
++  'pnpm/action-setup': 'b906affcce14559ad1aafd4ab0e942779e9f58b1',
++  'actions/upload-artifact': 'ea165f8d65b6e75b540449e92b4886f43607fa02',
++  'actions/download-artifact': 'd3f86a106a0bac45b974a628896c90dbdf5c8093',
++};
++function assert(ok, message) { if (!ok) throw Error('P212_WORKFLOW_' + message); }
++function equal(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
++function inspectSteps(job) {
++  assert(Array.isArray(job.steps) && job.steps.length > 0, 'STEPS');
++  for (const step of job.steps) {
++    assert(!step.env && !step.shell && !step['working-directory'], 'STEP_OVERRIDE');
++    assert(!(step.run && step.uses), 'RUN_USES_CONFLICT');
++    if (step.uses) {
++      const [name, sha, ...extra] = step.uses.split('@');
++      assert(!extra.length && actions[name] === sha, 'UNPINNED_ACTION');
++      if (name === 'actions/checkout') assert(step.with?.['persist-credentials'] === false, 'CHECKOUT_CREDENTIALS');
++      if (name === 'actions/setup-node') assert(String(step.with?.['node-version']) === '26.13.0', 'NODE_PIN');
++      if (name === 'pnpm/action-setup') assert(step.with?.version === '10.26.1' &&
++        step.with?.run_install === false, 'PNPM_PIN');
++      if (name === 'actions/upload-artifact') assert(step.if === 'always()' &&
++        step.with?.['retention-days'] === 7 && step.with?.['include-hidden-files'] === false &&
++        step.with?.['if-no-files-found'] === 'error', 'UPLOAD');
++    }
++    assert(!JSON.stringify(step).includes('secrets.'), 'SECRET_REFERENCE');
++  }
++}
++export function validateP212Workflow(doc) {
++  assert(equal(Object.keys(doc.on).sort(), ['push', 'workflow_dispatch']) &&
++    equal(doc.on.push, { branches: [prefix + '*'] }), 'NONPRODUCTION_TRIGGER');
++  assert(equal(doc.permissions, { contents: 'read' }), 'PERMISSIONS');
++  assert(equal(doc.concurrency, { group: 'p212-validation-${{ github.ref }}', 'cancel-in-progress': false }), 'CONCURRENCY');
++  assert(equal(Object.keys(doc.jobs).sort(), ['aggregate', 'validation']), 'JOB_INVENTORY');
++  const v = doc.jobs.validation, a = doc.jobs.aggregate;
++  assert(v.if === condition && a.if === 'always() && ' + condition, 'BRANCH_FENCE');
++  assert(v['runs-on'] === 'ubuntu-24.04' && v['timeout-minutes'] === 25 &&
++    a['runs-on'] === 'ubuntu-24.04' && a['timeout-minutes'] === 5, 'RUNNER');
++  assert(!v.permissions && !v.services && !v.env && !a.env && !a.services && !v.uses && !a.uses, 'CREDENTIAL_OR_SERVICE');
++  assert(v.strategy?.['fail-fast'] === false && equal(v.strategy.matrix, { group: P212_GROUPS }), 'GROUPS');
++  assert(a.needs === 'validation' && equal(a.permissions, { contents: 'read', actions: 'read' }), 'AGGREGATE');
++  inspectSteps(v); inspectSteps(a);
++  const runs = v.steps.filter(s => s.run).map(s => s.run.replace(/\s+/g, ' ').trim());
++  assert(equal(runs, [
++    'pnpm install --frozen-lockfile --ignore-scripts',
++    'python3 -B -m scripts.p212.verification.bootstrap --out generated-artifacts/p212-sdk',
++    "python3 -B -m scripts.p212.verification.run '${{ matrix.group }}' --out 'generated-artifacts/p212-validation/${{ matrix.group }}'",
++  ]), 'VALIDATION_COMMANDS');
++  assert(v.steps.length === 7 && v.steps[0].with?.['fetch-depth'] === 0, 'VALIDATION_STEPS');
++  const aruns = a.steps.filter(s => s.run).map(s => s.run.replace(/\s+/g, ' ').trim());
++  assert(equal(aruns, [
++    'python3 -B -m scripts.p212.verification.run aggregate --inputs generated-artifacts/p212-hosted-evidence --out generated-artifacts/p212-hosted-evidence/aggregate.json',
++  ]) && a.steps.length === 4, 'AGGREGATE_COMMAND');
++  assert(a.steps[1].uses === 'actions/download-artifact@' + actions['actions/download-artifact'] &&
++    equal(a.steps[1].with, {
++      pattern: 'p212-*-${{ github.run_id }}-${{ github.run_attempt }}',
++      path: 'generated-artifacts/p212-hosted-evidence',
++    }), 'SAME_RUN_EVIDENCE_DOWNLOAD');
++  const upload = v.steps.at(-1);
++  assert(upload.uses === 'actions/upload-artifact@' + actions['actions/upload-artifact'] &&
++    upload.with.path === [
++      'generated-artifacts/p212-validation/${{ matrix.group }}/**/*.json',
++      'generated-artifacts/p212-validation/${{ matrix.group }}/**/*.stdout',
++      'generated-artifacts/p212-validation/${{ matrix.group }}/**/*.stderr',
++      'generated-artifacts/p212-validation/${{ matrix.group }}/**/*.d',
++      'generated-artifacts/p212-validation/${{ matrix.group }}/**/*.su',
++      '',
++    ].join('\n'), 'RAW_EVIDENCE_ALLOWLIST');
++  return { groups: P212_GROUPS.length, source: 'CURRENT_YAML_NOT_HOSTED_EXECUTION' };
++}
+diff --git a/scripts/p212/fixtures/settlementCarrier.fixture.ts b/scripts/p212/fixtures/settlementCarrier.fixture.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..5ecf1144ed5b6eb2edd7f6bbf99531f6aa3227b7
+--- /dev/null
++++ b/scripts/p212/fixtures/settlementCarrier.fixture.ts
+@@ -0,0 +1,111 @@
++/** DEVELOPMENT ONLY. Never import from production source. This private local
++ * file is neither independent evidence authority nor a positive R39 supplier. */
++import {
++  constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync,
++  openSync, readFileSync, unlinkSync, writeSync,
++} from 'node:fs';
++import { join } from 'node:path';
++import { tmpdir } from 'node:os';
++import {
++  decodeSettlement, settlementHash, requireSettlement, type SettlementPhase,
++} from '../../../artifacts/rahal/lib/rawEvidence/persistence/rootSettlementCodec.node.ts';
++import type {
++  SettlementCarrier, SettlementHead,
++} from '../../../artifacts/rahal/lib/rawEvidence/persistence/rootSettlementRecovery.node.ts';
++
++export const FIXTURE_HEAD: SettlementHead = Object.freeze({
++  hash: '0'.repeat(64), sequence: '0', fenceId: 'fixture-fence',
++  fenceEpoch: '1', authorityId: 'fixture-authority',
++});
++export class FileSettlementFixture implements SettlementCarrier {
++  readonly mode = 'DEVELOPMENT_ONLY' as const;
++  readonly directory: string;
++  private readonly identity: { dev: number; ino: number };
++  loseNextAcknowledgment = false;
++  static create() {
++    return new FileSettlementFixture(mkdtempSync(join(tmpdir(), 'rahal-settlement-fixture-')));
++  }
++  /** Reopen only an originally owned fixture directory. Test harness retains
++   * its custody; a path alone never becomes a production carrier grant. */
++  constructor(directory: string) {
++    const st = lstatSync(directory);
++    requireSettlement(st.isDirectory() && !st.isSymbolicLink() &&
++      (st.mode & 0o077) === 0 && directory.includes('rahal-settlement-fixture-'), 'FIXTURE_DIRECTORY');
++    this.directory = directory; this.identity = { dev: st.dev, ino: st.ino };
++  }
++  private check() {
++    const st = lstatSync(this.directory);
++    requireSettlement(st.isDirectory() && !st.isSymbolicLink() &&
++      st.dev === this.identity.dev && st.ino === this.identity.ino, 'FIXTURE_REPLACED');
++  }
++  private records(): Uint8Array[] {
++    this.check();
++    const path = join(this.directory, 'records');
++    let fd: number;
++    try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW); }
++    catch (error) {
++      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
++      throw error;
++    }
++    try {
++      const st = fstatSync(fd);
++      requireSettlement(st.isFile() && st.nlink === 1 && st.size <= 4 * (65_536 + 1), 'FIXTURE_LOG_BOUND');
++      const bytes = readFileSync(fd);
++      requireSettlement(bytes.length === 0 || bytes[bytes.length - 1] === 10, 'TRUNCATED_QUARANTINE');
++      const lines = bytes.toString('ascii').split('\n').slice(0, -1);
++      requireSettlement(lines.length <= 4 && bytes.every(n => n < 128), 'FIXTURE_LOG_BOUND');
++      let head = FIXTURE_HEAD.hash;
++      const records = lines.map((line, i) => {
++        const original = Buffer.from(line, 'ascii'), r = decodeSettlement(original);
++        requireSettlement(r.sequence === String(i + 1) && r.head.expectedHeadHash === head &&
++          r.head.previousHeadHash === head, 'FIXTURE_SEQUENCE');
++        head = settlementHash(original); return original;
++      });
++      return records;
++    } finally { closeSync(fd); }
++  }
++  async readHead() {
++    const records = this.records();
++    return { ...FIXTURE_HEAD, hash: records.length ? settlementHash(records[records.length - 1]) : FIXTURE_HEAD.hash,
++      sequence: String(records.length) };
++  }
++  async original(hash: string) {
++    return this.records().find(bytes => settlementHash(bytes) === hash) ?? null;
++  }
++  async lookup(operationId: string, phase: SettlementPhase) {
++    return this.records().find(bytes => {
++      const r = decodeSettlement(bytes); return r.operationId === operationId && r.phase === phase;
++    }) ?? null;
++  }
++  async append(expected: SettlementHead, bytes: Uint8Array) {
++    this.check();
++    const lock = join(this.directory, 'append.lock');
++    const lockFd = openSync(lock, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
++    try {
++      const actual = await this.readHead();
++      requireSettlement(JSON.stringify(actual) === JSON.stringify(expected), 'FIXTURE_CAS_CONFLICT');
++      const record = decodeSettlement(bytes);
++      requireSettlement(actual.sequence !== '4' &&
++        record.sequence === String(BigInt(actual.sequence) + 1n) &&
++        record.head.expectedHeadHash === actual.hash, 'FIXTURE_APPEND');
++      const path = join(this.directory, 'records');
++      const fd = openSync(path, constants.O_WRONLY | constants.O_APPEND |
++        constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
++      try {
++        requireSettlement(fstatSync(fd).nlink === 1, 'FIXTURE_LOG_ALIAS');
++        const frame = Buffer.concat([bytes, Buffer.from('\n')]);
++        let offset = 0;
++        while (offset < frame.length) {
++          const written = writeSync(fd, frame, offset);
++          requireSettlement(written > 0, 'FIXTURE_SHORT_WRITE'); offset += written;
++        }
++        fsyncSync(fd);
++      } finally { closeSync(fd); }
++      const directory = openSync(this.directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
++      try { fsyncSync(directory); } finally { closeSync(directory); }
++      if (this.loseNextAcknowledgment) {
++        this.loseNextAcknowledgment = false; throw Error('FIXTURE_LOST_ACK_AFTER_FSYNC');
++      }
++    } finally { closeSync(lockFd); unlinkSync(lock); }
++  }
++}
+diff --git a/scripts/p212/root-settlement.test.ts b/scripts/p212/root-settlement.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..1553997d2e9b95fe97881f89327424cbf862b5dd
+--- /dev/null
++++ b/scripts/p212/root-settlement.test.ts
+@@ -0,0 +1,233 @@
++import { test, type TestContext } from 'node:test';
++import assert from 'node:assert/strict';
++import { generateKeyPairSync, sign, verify } from 'node:crypto';
++import { appendFileSync, readFileSync, rmSync } from 'node:fs';
++import { join } from 'node:path';
++import {
++  decodeSettlement, encodeSettlement, signaturePayload, settlementHash,
++  type SettlementRecord, SETTLEMENT_PHASES,
++} from '../../artifacts/rahal/lib/rawEvidence/persistence/rootSettlementCodec.node.ts';
++import {
++  RootSettlementRecovery, type SettlementHead, type SettlementCarrier,
++} from '../../artifacts/rahal/lib/rawEvidence/persistence/rootSettlementRecovery.node.ts';
++import { FileSettlementFixture, FIXTURE_HEAD } from './fixtures/settlementCarrier.fixture.ts';
++const H = 'a'.repeat(64);
++function record(head: SettlementHead, phase = 0): SettlementRecord {
++  return {
++    format: 'RAHAL_R39_ROOT_SETTLEMENT_EVIDENCE', version: '1',
++    phase: SETTLEMENT_PHASES[phase], operationId: 'fixture-operation',
++    sequence: String(BigInt(head.sequence) + 1n), previousEvidenceHash: phase ? head.hash : 'GENESIS',
++    scope: {
++      systemId: 'rahal', environmentId: 'disposable', namespaceId: 'root-test',
++      generation: '1', epoch: '1', rootReservationId: '11', rootObjectId: '12',
++      rootDevice: '13', rootInode: '14', rootMountId: '15',
++      parentDevice: '13', parentInode: '16', parentMountId: '15',
++      sourcePlanHash: H, sourceManifestHash: H, runtimeHash: H, engineHash: H,
++    },
++    checkpoint: { kind: 'ACCEPTED', baseSequence: '1', baseHash: H,
++      referenceSequence: '1', referenceHash: H, resourceSequence: '1' },
++    head: { authorityId: head.authorityId, previousHeadHash: head.hash, expectedHeadHash: head.hash,
++      fenceId: head.fenceId, fenceEpoch: head.fenceEpoch },
++    carrier: { authorityId: 'fixture-independent', objectId: '21', reservationId: '22', reservationEvidenceHash: H },
++    holders: phase ? { kind: 'VERIFIED', witnessId: 'fixture-witness', witnessHash: H,
++      verifierId: 'fixture-verifier', verifierSourceHash: H, queryHash: H,
++      admissionFenceId: head.fenceId, admissionFenceEpoch: head.fenceEpoch } : { kind: 'PENDING' },
++    provider: { kind: phase >= 2 ? 'VERIFIED_RELEASE' : 'PENDING', providerId: 'fixture-provider',
++      volumeId: 'fixture-volume', reservationId: '31', releaseOperationId: 'stable-release-op',
++      reservationEvidenceHash: H, ...(phase >= 2 ? { releaseEvidenceId: 'fixture-release',
++        releaseEvidenceHash: H, verificationEvidenceId: 'fixture-verification', verificationEvidenceHash: H } : {}) },
++    authentication: { issuerId: 'fixture-issuer', keyId: 'ephemeral-ed25519',
++      algorithmId: 'fixture-only-ed25519', signatureEvidenceId: 'fixture-signature' },
++  };
++}
++function setup(t: TestContext) {
++  const carrier = FileSettlementFixture.create();
++  t.after(() => rmSync(carrier.directory, { recursive: true, force: true }));
++  const keys = generateKeyPairSync('ed25519'), signatures = new Map<string, Buffer>();
++  let authentic = true, preconditions = true, held = 0;
++  const trust = {
++    verifyHead: async () => authentic,
++    verifySignature: async (r: SettlementRecord, payload: Uint8Array) => {
++      const signature = signatures.get(settlementHash(encodeSettlement(r)));
++      return !!signature && verify(null, payload, keys.publicKey, signature);
++    },
++    verifyPrerequisites: async () => preconditions,
++  };
++  const workspace = { async use<T>(_purpose: string, run: () => Promise<T>) {
++    held++; try { return await run(); } finally { held--; }
++  } };
++  const controller = (c: SettlementCarrier = carrier) => new RootSettlementRecovery(c, trust, workspace);
++  function signed(r: SettlementRecord) {
++    const bytes = encodeSettlement(r);
++    signatures.set(settlementHash(bytes), sign(null, signaturePayload(r), keys.privateKey));
++    return bytes;
++  }
++  return { carrier, signed, controller, trust,
++    unauthenticate() { authentic = false; }, refusePrerequisites() { preconditions = false; },
++    held: () => held };
++}
++test('canonical codec rejects duplicate keys, unknown fields, truncation, numeric tokens and noncanonical data', () => {
++  const r = record(FIXTURE_HEAD), bytes = encodeSettlement(r), text = Buffer.from(bytes).toString();
++  assert.deepEqual(decodeSettlement(bytes), r);
++  const corrupt = [
++    text.replace('"version":"1"', '"version":"1","version":"1"'),
++    text.replace('"version":"1"', '"version":1'),
++    text.replace('"version":"1"', '"version":"2"'),
++    text.replace('"epoch":"1"', '"epoch":"01"'),
++    text.replace('"epoch":"1"', '"epoch":"18446744073709551616"'),
++    text.replace('"runtimeHash":"' + H + '"', '"runtimeHash":"bad"'),
++    text.replace('"operationId":"fixture-operation"', '"operationId":"https://credential@bad"'),
++    text.replace('"operationId":"fixture-operation"', '"operationId":"\\u0066ixture-operation"'),
++    text.replace('{', '{"unknown":true,'), text + ' ', text.slice(0, -1),
++  ];
++  for (const item of corrupt) assert.throws(() => decodeSettlement(Buffer.from(item)));
++  assert.throws(() => decodeSettlement(new Uint8Array(65_537)));
++  assert.throws(() => decodeSettlement(Uint8Array.from([0xef, 0xbb, 0xbf, ...bytes])));
++});
++test('four file-backed phases survive reopen, lost ACK and idempotent replay without release or refund', async t => {
++  const s = setup(t);
++  const originals = [];
++  for (let phase = 0; phase < 4; phase++) {
++    const head = await s.carrier.readHead(), bytes = s.signed(record(head, phase)); originals.push(bytes);
++    s.carrier.loseNextAcknowledgment = true;
++    const result = await s.controller().prepare(bytes, head);
++    assert.equal(result.disposition, 'RECORDED_DEVELOPMENT_ONLY');
++    const reopened = new FileSettlementFixture(s.carrier.directory);
++    assert.deepEqual(await reopened.original(settlementHash(bytes)), bytes);
++    assert.equal((await s.controller(reopened).prepare(bytes, head)).disposition, 'ALREADY_RECORDED');
++  }
++  const final = await s.carrier.readHead();
++  const replay = await s.controller().reconcile('fixture-operation', 'SETTLED', record(FIXTURE_HEAD).scope, final);
++  assert.equal(replay.disposition, 'VERIFIED_NONDESTRUCTIVE_REPLAY');
++  assert.equal('terminalAuthorization' in replay && replay.terminalAuthorization, false);
++  assert.equal(s.held(), 0);
++  const path = join(s.carrier.directory, 'records'), before = readFileSync(path);
++  await s.controller().reconcile('fixture-operation', 'INTENT', record(FIXTURE_HEAD).scope, FIXTURE_HEAD);
++  assert.deepEqual(readFileSync(path), before);
++});
++test('signatures, actual prerequisite verification and authenticated Head fail closed before append', async t => {
++  const s = setup(t), r = record(FIXTURE_HEAD);
++  await assert.rejects(s.controller().prepare(encodeSettlement(r), FIXTURE_HEAD), /SIGNATURE/);
++  const bytes = s.signed(r);
++  s.refusePrerequisites();
++  await assert.rejects(s.controller().prepare(bytes, FIXTURE_HEAD), /PREREQUISITES/);
++  s.unauthenticate();
++  await assert.rejects(s.controller().reconcile(r.operationId, 'INTENT', r.scope, FIXTURE_HEAD), /HEAD_AUTHENTICATION/);
++  assert.equal((await s.carrier.readHead()).sequence, '0');
++});
++test('production interface cannot append even with synthetically accepted trust', async t => {
++  const s = setup(t); let attempted = false;
++  const c: SettlementCarrier = {
++    mode: 'PRODUCTION_INTERFACE',
++    readHead: () => s.carrier.readHead(), lookup: (...a) => s.carrier.lookup(...a),
++    original: h => s.carrier.original(h),
++    async append() { attempted = true; },
++  };
++  await assert.rejects(s.controller(c).prepare(s.signed(record(FIXTURE_HEAD)), FIXTURE_HEAD),
++    /PRODUCTION_ACTIVATION_NOT_AUTHORIZED/);
++  assert.equal(attempted, false);
++});
++test('phase skipping, duplicate conflict, wrong scope, stale head and provider operation mutation are quarantined', async t => {
++  const s = setup(t), first = record(FIXTURE_HEAD), bytes = s.signed(first);
++  await s.controller().prepare(bytes, FIXTURE_HEAD);
++  const head = await s.carrier.readHead();
++  const skipped = record(head, 2);
++  await assert.rejects(s.controller().prepare(s.signed(skipped), head), /PREDECESSOR_MISSING/);
++  const conflict = { ...first, checkpoint: { ...first.checkpoint, baseHash: 'b'.repeat(64) } };
++  await assert.rejects(s.controller().prepare(s.signed(conflict), FIXTURE_HEAD), /DUPLICATE_CONFLICT/);
++  const wrongScope = record(head, 1); wrongScope.scope = { ...wrongScope.scope, namespaceId: 'other' };
++  await assert.rejects(s.controller().prepare(s.signed(wrongScope), head), /CROSS_SCOPE/);
++  const wrongProvider = record(head, 1); wrongProvider.provider = { ...wrongProvider.provider, releaseOperationId: 'new-op' };
++  await assert.rejects(s.controller().prepare(s.signed(wrongProvider), head), /PROVIDER_IDENTITY/);
++  const stale = record(FIXTURE_HEAD, 1);
++  await assert.rejects(s.controller().prepare(s.signed(stale), FIXTURE_HEAD), /STALE_HEAD/);
++  await assert.rejects(s.controller().reconcile(first.operationId, 'INTENT', { ...first.scope, namespaceId: 'other' }, head), /CROSS_SCOPE/);
++  await assert.rejects(s.controller().reconcile(first.operationId, 'INTENT', first.scope,
++    { ...head, sequence: '2' }), /ROLLBACK/);
++});
++test('partial durable frame is retained and never interpreted as absent or rolled back', async t => {
++  const s = setup(t), bytes = s.signed(record(FIXTURE_HEAD));
++  await s.controller().prepare(bytes, FIXTURE_HEAD);
++  const path = join(s.carrier.directory, 'records');
++  appendFileSync(path, '{"incomplete":');
++  const corrupted = readFileSync(path);
++  await assert.rejects(s.controller().reconcile('fixture-operation', 'INTENT', record(FIXTURE_HEAD).scope, FIXTURE_HEAD),
++    /TRUNCATED_QUARANTINE/);
++  assert.deepEqual(readFileSync(path), corrupted);
++});
++test('fresh authenticated Head cannot roll back or replace a recorded fence', async t => {
++  const s = setup(t), r = record(FIXTURE_HEAD), bytes = s.signed(r);
++  await s.controller().prepare(bytes, FIXTURE_HEAD);
++  const realHead = await s.carrier.readHead();
++  const c: SettlementCarrier = {
++    mode: 'DEVELOPMENT_ONLY', readHead: async () => ({ ...realHead, fenceEpoch: '2', fenceId: 'replacement' }),
++    original: h => s.carrier.original(h), lookup: (...args) => s.carrier.lookup(...args),
++    append: (...args) => s.carrier.append(...args),
++  };
++  await assert.rejects(s.controller(c).reconcile(r.operationId, 'INTENT', r.scope, FIXTURE_HEAD), /STALE_FENCE/);
++});
++test('replay retains the verified rollback floor across every later authenticated Head read', async t => {
++  const s = setup(t); let intentHead: SettlementHead | undefined;
++  for (let phase = 0; phase < 4; phase++) {
++    const head = await s.carrier.readHead();
++    await s.controller().prepare(s.signed(record(head, phase)), head);
++    if (!phase) intentHead = await s.carrier.readHead();
++  }
++  const settled = await s.carrier.readHead(); let reads = 0;
++  const regressing: SettlementCarrier = {
++    mode: 'DEVELOPMENT_ONLY',
++    async readHead() { return reads++ === 0 ? settled : intentHead!; },
++    original: h => s.carrier.original(h), lookup: (...a) => s.carrier.lookup(...a),
++    append: (...a) => s.carrier.append(...a),
++  };
++  await assert.rejects(s.controller(regressing).reconcile('fixture-operation', 'INTENT',
++    record(FIXTURE_HEAD).scope, settled), /ROLLBACK/);
++  assert.equal(reads, 2);
++  reads = 0;
++  await assert.rejects(s.controller(regressing).prepare(s.signed(record(FIXTURE_HEAD)), settled), /ROLLBACK/);
++});
++test('parallel CAS cannot append two different INTENT records or change original bytes', async t => {
++  const s = setup(t), a = s.signed(record(FIXTURE_HEAD)), second = record(FIXTURE_HEAD);
++  second.operationId = 'competing-operation';
++  const b = s.signed(second);
++  const results = await Promise.allSettled([
++    s.controller().prepare(a, FIXTURE_HEAD), s.controller().prepare(b, FIXTURE_HEAD),
++  ]);
++  assert.equal(results.filter(x => x.status === 'fulfilled').length, 1);
++  assert.equal((await s.carrier.readHead()).sequence, '1');
++  const saved = readFileSync(join(s.carrier.directory, 'records'));
++  assert.ok(saved.equals(Buffer.concat([a, Buffer.from('\n')])) || saved.equals(Buffer.concat([b, Buffer.from('\n')])));
++});
++test('carrier mutation and pre-commit crash never confirm a different original', async t => {
++  const s = setup(t), bytes = s.signed(record(FIXTURE_HEAD));
++  const bad: SettlementCarrier = {
++    mode: 'DEVELOPMENT_ONLY', readHead: () => s.carrier.readHead(),
++    original: h => s.carrier.original(h), lookup: (...a) => s.carrier.lookup(...a),
++    async append(_head, submitted) { submitted[0] ^= 1; throw Error('pre-commit failure'); },
++  };
++  await assert.rejects(s.controller(bad).prepare(bytes, FIXTURE_HEAD), /APPEND_OUTCOME_UNKNOWN/);
++  assert.equal((await s.carrier.readHead()).sequence, '0');
++  assert.deepEqual(decodeSettlement(bytes), record(FIXTURE_HEAD));
++});
++test('a new operation ID cannot replace a durable Root intent after a lost response', async t => {
++  const s = setup(t);
++  await s.controller().prepare(s.signed(record(FIXTURE_HEAD)), FIXTURE_HEAD);
++  const head = await s.carrier.readHead(), replacement = record(head);
++  replacement.operationId = 'new-release-operation';
++  await assert.rejects(s.controller().prepare(s.signed(replacement), head), /RECONCILE_ORIGINAL_OPERATION/);
++  assert.deepEqual(await s.carrier.readHead(), head);
++});
++test('workspace refusal precedes codec, carrier access and transport effects', async t => {
++  const s = setup(t); let effects = 0;
++  const c: SettlementCarrier = {
++    mode: 'PRODUCTION_INTERFACE',
++    async readHead() { effects++; return FIXTURE_HEAD; },
++    async lookup() { effects++; return null; }, async original() { effects++; return null; },
++    async append() { effects++; },
++  };
++  const refused = new RootSettlementRecovery(c, s.trust, {
++    async use() { throw Error('EXISTING_R39_SCOPE_REFUSED'); },
++  });
++  await assert.rejects(refused.prepare(new Uint8Array(65_537), FIXTURE_HEAD), /R39_SCOPE_REFUSED/);
++  assert.equal(effects, 0);
++});
+diff --git a/scripts/p212/verification/source_snapshot.py b/scripts/p212/verification/source_snapshot.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..0663a24efbf3bca25fa9e5e8b94011c81ec77ab0
+--- /dev/null
++++ b/scripts/p212/verification/source_snapshot.py
+@@ -0,0 +1,34 @@
++"""Reuse canonical source policy for a credential-excluding scanner input.
++No historical source restoration, symlink following or Git writes."""
++from pathlib import Path
++import hashlib, json, runpy, sys
++
++root=Path.cwd()
++out=Path(sys.argv[1]).resolve()
++if not out.is_relative_to(root/"generated-artifacts"):
++    raise ValueError("SOURCE_SCAN_OUTPUT_BOUNDARY")
++out.mkdir(exist_ok=False)
++manifest=runpy.run_path(str(root/"scripts/rahal_source_manifest.py"))
++scopes=[("artifacts",), tuple(sorted(p.name for p in root.iterdir()
++    if p.name not in {"artifacts",".git","node_modules","generated-artifacts","attached_assets",
++                      ".local",".cache",".agents",".config"}))]
++scopes[1]=(*scopes[1],".agents/skills")
++files={}
++for i,scope in enumerate(scopes):
++    part=manifest["snapshot"](root,scope)
++    (out/f"manifest-{i}.json").write_text(json.dumps(part,indent=2))
++    files.update(part["files"])
++destination=out/"source"
++for name,entry in files.items():
++    if entry["kind"]!="file": continue
++    data=(root/name).read_bytes()
++    if hashlib.sha256(data).hexdigest()!=entry["sha256"]:
++        raise ValueError("SOURCE_CHANGED_DURING_SCAN_SNAPSHOT")
++    target=destination/name
++    target.parent.mkdir(parents=True,exist_ok=True)
++    with target.open("xb") as stream: stream.write(data)
++(out/"inventory.json").write_text(json.dumps({
++    "policy":"scripts/rahal_source_manifest.py v2; excluded credentials/data before read",
++    "files":files,"scope":"ELIGIBLE_FIRST_PARTY_SOURCE_NOT_PRIVATE_ENVIRONMENT_OR_HISTORY",
++},indent=2))
++print(json.dumps({"eligibleSourceFiles":len(files),"sourceDirectory":str(destination)}))
+diff --git a/scripts/security/lock-integrity.mjs b/scripts/security/lock-integrity.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..bfe11897f00dc7f965bd91113a8b76c1ac091521
+--- /dev/null
++++ b/scripts/security/lock-integrity.mjs
+@@ -0,0 +1,49 @@
++/** Read-only consistency/SRI-syntax review, NOT an installed-tarball signature
++ * claim. Frozen installation remains a separate package-manager operation. */
++import fs from 'node:fs';
++import path from 'node:path';
++import { createRequire } from 'node:module';
++const require = createRequire(import.meta.url);
++const yamlDir = fs.readdirSync('node_modules/.pnpm').find(p => /^yaml@2\./.test(p));
++const YAML = require(path.resolve('node_modules/.pnpm', yamlDir, 'node_modules/yaml'));
++function parse(file) {
++  const doc = YAML.parseDocument(fs.readFileSync(file, 'utf8'), { uniqueKeys: true });
++  if (doc.errors.length) throw Error('LOCKFILE_YAML_INVALID');
++  return doc.toJS();
++}
++export function verifyLock(lock, workspace, packageAt) {
++  if (!['9', '9.0'].includes(String(lock.lockfileVersion)) ||
++      Object.keys(lock.overrides).length !== Object.keys(workspace.overrides).length ||
++      Object.entries(lock.overrides).some(([k,v]) => workspace.overrides[k] !== v) ||
++      lock.settings.autoInstallPeers !== workspace.autoInstallPeers)
++    throw Error('LOCKFILE_POLICY_MISMATCH');
++  let dependencies = 0, integrityMetadata = 0;
++  for (const [dir, importer] of Object.entries(lock.importers)) {
++    const pkg = packageAt(dir);
++    for (const group of ['dependencies', 'devDependencies', 'optionalDependencies']) {
++      const declared = pkg[group] ?? {}, recorded = importer[group] ?? {};
++      if (JSON.stringify(Object.keys(declared).sort()) !== JSON.stringify(Object.keys(recorded).sort()))
++        throw Error('LOCKFILE_IMPORTER_DEPENDENCY_SET');
++      for (const [name, specifier] of Object.entries(declared)) {
++        const expected = workspace.overrides[name] ?? specifier;
++        if (recorded[name].specifier !== expected) throw Error('LOCKFILE_SPECIFIER_MISMATCH:' + dir + ':' + name);
++        if (specifier === 'catalog:' && lock.catalogs.default[name]?.specifier !== workspace.catalog[name])
++          throw Error('LOCKFILE_CATALOG_MISMATCH');
++        dependencies++;
++      }
++    }
++  }
++  for (const pkg of Object.values(lock.packages)) {
++    if (pkg.resolution?.integrity) {
++      if (!/^sha(?:512|256|1)-[A-Za-z0-9+/]+={0,2}$/.test(pkg.resolution.integrity))
++        throw Error('LOCKFILE_INVALID_SRI_METADATA');
++      integrityMetadata++;
++    }
++  }
++  return { importers: Object.keys(lock.importers).length, dependencies, integrityMetadata,
++    scope: 'MANIFEST_LOCK_CONSISTENCY_AND_SRI_SYNTAX_NOT_TARBALL_AUTHENTICATION' };
++}
++if (process.argv[1] && path.resolve(process.argv[1]) === new URL(import.meta.url).pathname) {
++  console.log(JSON.stringify(verifyLock(parse('pnpm-lock.yaml'), parse('pnpm-workspace.yaml'),
++    dir => JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')))));
++}
+diff --git a/scripts/security/lock-integrity.test.mjs b/scripts/security/lock-integrity.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..4ec08c4fed24fab5f2f378b2a4e7747dd43223fb
+--- /dev/null
++++ b/scripts/security/lock-integrity.test.mjs
+@@ -0,0 +1,25 @@
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import { verifyLock } from './lock-integrity.mjs';
++function fixture() {
++  const lock = { lockfileVersion: '9.0', overrides: { b: '2', a: '1' }, settings: { autoInstallPeers: false },
++    importers: { '.': { dependencies: { a: { specifier: '1', version: '1' } } } },
++    packages: { 'a@1': { resolution: { integrity: 'sha512-YWJjZA==' } } } };
++  const workspace = { overrides: { a: '1', b: '2' }, autoInstallPeers: false, catalog: {} };
++  const pkg = { dependencies: { a: '^0.9' } };
++  return { lock, workspace, pkg };
++}
++test('override order does not affect semantics; overridden specifiers are checked', () => {
++  const f = fixture(); assert.equal(verifyLock(f.lock, f.workspace, () => f.pkg).dependencies, 1);
++});
++test('stale manifests, override drift, catalog drift and malformed SRI metadata fail closed', () => {
++  for (const mutate of [
++    f => { f.pkg.dependencies.b = '2'; },
++    f => { f.lock.overrides.a = '2'; },
++    f => { f.lock.importers['.'].dependencies.a.specifier = '^0.9'; },
++    f => { f.lock.packages['a@1'].resolution.integrity = 'not-integrity'; },
++  ]) {
++    const f = fixture(); mutate(f);
++    assert.throws(() => verifyLock(f.lock, f.workspace, () => f.pkg), /LOCKFILE/);
++  }
++});

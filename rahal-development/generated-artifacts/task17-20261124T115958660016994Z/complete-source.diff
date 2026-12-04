@@ -1,0 +1,1575 @@
+diff --git a/.agents/skills/rahal-dev-loop/SKILL.md b/.agents/skills/rahal-dev-loop/SKILL.md
+index 75be155..80886b3 100644
+--- a/.agents/skills/rahal-dev-loop/SKILL.md
++++ b/.agents/skills/rahal-dev-loop/SKILL.md
+@@ -50,6 +50,9 @@ Load `p212-u2-sqlite-native` before touching its boundaries.
+    tip. Before then, explicitly report that the unified review is unavailable
+    and use only actual separate CI receipts. Do not dispatch reruns to fill
+    missing evidence, infer success from absence, or claim an automatic webhook.
++   Use `scripts/ci/dev_feedback.py` as documented in
++   `docs/engineering/POST_PUSH_REVIEW.md`. Read-only handoff cannot publish;
++   publication requires a clean reviewed candidate and one task-bound ledger.
+ 5. Triage the complete original evidence before considering a repair. Apply
+    only proven, locally testable, in-scope fixes, then push a new descriptive
+    repair commit and recheck the matching SHA. Maximum three automatic repair
+diff --git a/.github/actions/rahal-evidence/action.yml b/.github/actions/rahal-evidence/action.yml
+index cca5074..9b9aa89 100644
+--- a/.github/actions/rahal-evidence/action.yml
++++ b/.github/actions/rahal-evidence/action.yml
+@@ -11,7 +11,7 @@ runs:
+       if: always()
+       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+       with:
+-        name: rahal-${{ github.workflow }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
++        name: rahal-${{ github.workflow }}-${{ env.CI_EVIDENCE_JOB || github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+         path: ${{ env.CI_EVIDENCE_DIR }}/upload
+         if-no-files-found: error
+         retention-days: 7
+diff --git a/.github/skills/rahal-dev-loop/SKILL.md b/.github/skills/rahal-dev-loop/SKILL.md
+index 75be155..80886b3 100644
+--- a/.github/skills/rahal-dev-loop/SKILL.md
++++ b/.github/skills/rahal-dev-loop/SKILL.md
+@@ -50,6 +50,9 @@ Load `p212-u2-sqlite-native` before touching its boundaries.
+    tip. Before then, explicitly report that the unified review is unavailable
+    and use only actual separate CI receipts. Do not dispatch reruns to fill
+    missing evidence, infer success from absence, or claim an automatic webhook.
++   Use `scripts/ci/dev_feedback.py` as documented in
++   `docs/engineering/POST_PUSH_REVIEW.md`. Read-only handoff cannot publish;
++   publication requires a clean reviewed candidate and one task-bound ledger.
+ 5. Triage the complete original evidence before considering a repair. Apply
+    only proven, locally testable, in-scope fixes, then push a new descriptive
+    repair commit and recheck the matching SHA. Maximum three automatic repair
+diff --git a/.github/workflows/rahal-component.yml b/.github/workflows/rahal-component.yml
+index 0825b2f..c03fef3 100644
+--- a/.github/workflows/rahal-component.yml
++++ b/.github/workflows/rahal-component.yml
+@@ -1,13 +1,9 @@
+ name: RAHAL Component CI
+ on:
+-  push:
+-    branches: [chore/dev-workspace-auth-hardening]
++  workflow_call:
+   workflow_dispatch:
+ permissions:
+   contents: read
+-concurrency:
+-  group: rahal-component-${{ github.ref }}
+-  cancel-in-progress: true
+ env:
+   CI: "true"
+   NODE_ENV: test
+@@ -17,6 +13,7 @@ jobs:
+     runs-on: ubuntu-24.04
+     timeout-minutes: 20
+     env:
++      CI_EVIDENCE_JOB: component
+       CI_EVIDENCE_DIR: generated-artifacts/ci/${{ github.run_id }}-${{ github.run_attempt }}/component
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+diff --git a/.github/workflows/rahal-fast.yml b/.github/workflows/rahal-fast.yml
+index 343083e..b986364 100644
+--- a/.github/workflows/rahal-fast.yml
++++ b/.github/workflows/rahal-fast.yml
+@@ -1,13 +1,9 @@
+ name: RAHAL Fast CI
+ on:
+-  push:
+-    branches: [chore/dev-workspace-auth-hardening]
++  workflow_call:
+   workflow_dispatch:
+ permissions:
+   contents: read
+-concurrency:
+-  group: rahal-fast-${{ github.ref }}
+-  cancel-in-progress: true
+ env:
+   CI: "true"
+   NODE_ENV: test
+@@ -17,6 +13,7 @@ jobs:
+     runs-on: ubuntu-24.04
+     timeout-minutes: 20
+     env:
++      CI_EVIDENCE_JOB: fast
+       CI_EVIDENCE_DIR: generated-artifacts/ci/${{ github.run_id }}-${{ github.run_attempt }}/fast
+     steps:
+       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+diff --git a/.github/workflows/rahal-integration.yml b/.github/workflows/rahal-integration.yml
+index a79455d..c3dd573 100644
+--- a/.github/workflows/rahal-integration.yml
++++ b/.github/workflows/rahal-integration.yml
+@@ -1,13 +1,9 @@
+ name: RAHAL Integration CI
+ on:
+-  push:
+-    branches: [chore/dev-workspace-auth-hardening]
++  workflow_call:
+   workflow_dispatch:
+ permissions:
+   contents: read
+-concurrency:
+-  group: rahal-integration-${{ github.ref }}
+-  cancel-in-progress: true
+ env:
+   CI: "true"
+   NODE_ENV: test
+@@ -28,6 +24,7 @@ jobs:
+           --health-cmd "pg_isready -U postgres -d rahal_ci"
+           --health-interval 10s --health-timeout 5s --health-retries 10
+     env:
++      CI_EVIDENCE_JOB: integration
+       CI_EVIDENCE_DIR: generated-artifacts/ci/${{ github.run_id }}-${{ github.run_attempt }}/integration
+       CI_DATABASE_URL: postgresql://postgres:ci_fixture_only@127.0.0.1:5432/rahal_ci
+     steps:
+diff --git a/scripts/ci/evidence.py b/scripts/ci/evidence.py
+index 147b72b..464a398 100644
+--- a/scripts/ci/evidence.py
++++ b/scripts/ci/evidence.py
+@@ -45,6 +45,7 @@ def collect():
+             identity[name] = {"exit": r.returncode, "value": r.stdout.strip()}
+         identity["U2"] = "OPEN"
+         identity["UNIT_CLOSED"] = False
++        identity["dependency_sha256"] = hashlib.sha256((ROOT / "pnpm-lock.yaml").read_bytes()).hexdigest()
+         (out / "tooling-identity.json").write_text(json.dumps(identity, indent=2) + "\n")
+         if identity["node"]["value"] != "v" + CONFIG["tooling_node"] or identity["pnpm"]["value"] != CONFIG["pnpm"]:
+             raise RuntimeError("Runtime Failure: ordinary CI tooling version mismatch")
+@@ -78,6 +79,7 @@ def collect():
+         ("repository", "GITHUB_REPOSITORY"), ("branch", "GITHUB_REF_NAME"),
+         ("workflow", "GITHUB_WORKFLOW"), ("run_id", "GITHUB_RUN_ID"),
+         ("attempt", "GITHUB_RUN_ATTEMPT"), ("job", "GITHUB_JOB"))}
++    context["job"] = os.environ.get("CI_EVIDENCE_JOB", context["job"])
+     triage_ok = True
+     try:
+         write_packet(out, build_packet(out, context))
+diff --git a/scripts/ci/run.py b/scripts/ci/run.py
+index cdf30d5..05b1f77 100644
+--- a/scripts/ci/run.py
++++ b/scripts/ci/run.py
+@@ -61,7 +61,7 @@ def component_plan(paths):
+     for p in paths:
+         if p.startswith("artifacts/api-server/src/lib/storage/") or p.endswith("/objectStorage.ts"):
+             selected.add("storage")
+-        if p.startswith("artifacts/api-server/src/lib/mapProviders"):
++        if p.startswith("artifacts/api-server/src/lib/mapProviders") or p == "artifacts/api-server/src/routes/map.ts":
+             selected.add("maps")
+         if p.startswith("artifacts/rahal/lib/gps"):
+             selected.add("gps")
+@@ -79,6 +79,25 @@ def integration_needed(paths):
+                                 or p in ("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml") for p in paths)
+ 
+ 
++def required_commands(phase, paths):
++    """The same plan is used to execute commands and verify their receipts."""
++    groups, _ = component_plan(paths)
++    if phase == "install":
++        return [["pnpm", "install", "--frozen-lockfile", "--ignore-scripts"]]
++    if phase == "fast":
++        return list(CONFIG["fast"]) + [cmd for group in groups if group != "storage"
++                                       for cmd in CONFIG["components"][group]]
++    if phase == "component":
++        return [cmd for group in groups if group == "storage" for cmd in CONFIG["components"][group]]
++    if phase == "integration":
++        return list(CONFIG["integration"]) if integration_needed(paths) else []
++    if phase == "regression":
++        return list(CONFIG["integration"]) + list(CONFIG["regression"]) + CONFIG["components"]["storage"] + CONFIG["components"]["maps"]
++    if phase == "qualification":
++        return []
++    raise ValueError("Unknown CI phase")
++
++
+ def fixture_environment(env):
+     url = env.get("CI_DATABASE_URL", "")
+     parsed = urlsplit(url)
+@@ -176,28 +195,19 @@ def execute(phase):
+             env.pop(key)
+     paths = changed_paths()
+     groups, native = component_plan(paths)
+-    commands = []
++    commands = required_commands(phase, paths)
+     blocked = []
+-    if phase == "install":
+-        commands = [["pnpm", "install", "--frozen-lockfile", "--ignore-scripts"]]
+-    elif phase == "fast":
+-        commands = list(CONFIG["fast"])
+-        commands += [cmd for group in groups if group != "storage" for cmd in CONFIG["components"][group]]
++    if phase == "fast":
+         (out / "formatting-availability.json").write_text(json.dumps({
+             "status": "NOT_CONFIGURED", "reason": "No repository formatting-check script/config was discovered; none invented.",
+         }, indent=2) + "\n")
+     elif phase == "component":
+         # Mapped pure checks already ran in Fast CI; do not duplicate them.
+-        commands = [cmd for group in groups if group == "storage" for cmd in CONFIG["components"][group]]
+         if native:
+             blocked.append("SQLite/native component coverage requires the approved 26.13.0 image, native build inputs and complete current qualification wiring; never substituted by Node 22 tests.")
+     elif phase in ("integration", "regression"):
+         if phase == "regression" or integration_needed(paths):
+             env = fixture_environment(env)
+-            commands = list(CONFIG["integration"])
+-        if phase == "regression":
+-            commands += list(CONFIG["regression"])
+-            commands += CONFIG["components"]["storage"] + CONFIG["components"]["maps"]
+     elif phase == "qualification":
+         blocked = [
+             "U2 source remains OPEN/incomplete; mandatory final acceptance is not yet eligible.",
+diff --git a/scripts/ci/validate.mjs b/scripts/ci/validate.mjs
+index 073af05..996fdee 100644
+--- a/scripts/ci/validate.mjs
++++ b/scripts/ci/validate.mjs
+@@ -30,26 +30,59 @@ function validateSteps(steps, file) {
+       assert(actions.get(name) === sha, `${file}: unreviewed/unpinned action ${step.uses}`);
+     }
+     if (step.run) {
+-      assert(/^python3 -B scripts\/ci\/(?:run|evidence)\.py (?:install|fast|component|integration|regression|qualification|begin|finish)$/.test(step.run),
++      assert(/^python3 -B scripts\/ci\/(?:(?:run|evidence)\.py (?:install|fast|component|integration|regression|qualification|begin|finish)|post_push\.py workflow)$/.test(step.run),
+         `${file}: unexpected shell command`);
+     }
+     assert(!JSON.stringify(step).includes("secrets."), `${file}: secret reference forbidden`);
+   }
+ }
+ const files = fs.readdirSync(".github/workflows").filter(n => n.startsWith("rahal-") && n.endsWith(".yml"));
+-assert(files.length === 5, "Expected exactly five RAHAL workflows");
++const reusable = ["fast", "component", "integration"];
++const orchestrator = "rahal-post-push.yml";
++const expectedWorkflows = [...reusable.map(name => `rahal-${name}.yml`),
++  orchestrator, "rahal-regression.yml", "rahal-u2-qualification.yml"].sort();
++assert(JSON.stringify(files.sort()) === JSON.stringify(expectedWorkflows), "Unexpected RAHAL workflow inventory");
++let pushCount = 0;
+ for (const name of files) {
+   const file = `.github/workflows/${name}`;
+   const doc = readYaml(file);
+   assert(doc.permissions?.contents === "read" && Object.keys(doc.permissions).length === 1, `${file}: permissions`);
+-  assert(doc.concurrency && typeof doc.concurrency["cancel-in-progress"] === "boolean", `${file}: concurrency`);
+-  assert(doc.on && Object.keys(doc.on).every(e => ["push", "workflow_dispatch", "schedule"].includes(e)), `${file}: event`);
+-  assert(Object.hasOwn(doc.on, "workflow_dispatch"), `${file}: manual trigger missing`);
++  const called = reusable.some(phase => name === `rahal-${phase}.yml`);
++  assert(doc.on && Object.keys(doc.on).every(e => ["push", "workflow_dispatch", "schedule", "workflow_call"].includes(e)), `${file}: event`);
++  if (called) {
++    assert(JSON.stringify(Object.keys(doc.on).sort()) === JSON.stringify(["workflow_call", "workflow_dispatch"]),
++      `${file}: expected reusable and manual diagnostics only`);
++    assert(!doc.concurrency && Object.keys(doc.jobs).length === 1, `${file}: reusable job cancellation/duplication`);
++  } else {
++    assert(typeof doc.concurrency?.["cancel-in-progress"] === "boolean", `${file}: concurrency`);
++    assert(name === orchestrator ? Object.keys(doc.on).length === 1 && doc.on.push :
++      Object.hasOwn(doc.on, "workflow_dispatch") && !Object.hasOwn(doc.on, "workflow_call"), `${file}: invalid trigger`);
++  }
+   if (doc.on.push) {
++    pushCount++;
++    assert(name === orchestrator, `${file}: competing push trigger`);
+     assert(JSON.stringify(doc.on.push.branches) === JSON.stringify([config.branch]), `${file}: branch scope`);
+     assert(!doc.on.push.paths && !doc.on.push["paths-ignore"], `${file}: required-run path filtering`);
+   }
+-  for (const job of Object.values(doc.jobs)) {
++  for (const [jobId, job] of Object.entries(doc.jobs)) {
++    if (name === orchestrator && reusable.includes(jobId)) {
++      assert(Object.keys(job).length === 1 && job.uses === `./.github/workflows/rahal-${jobId}.yml`,
++        `${file}: unexpected delegation or inter-job dependency`);
++      continue;
++    }
++    if (name === orchestrator) {
++      assert(jobId === "post-push-review" && job.if === "always()" &&
++        JSON.stringify(job.needs) === JSON.stringify(reusable) &&
++        JSON.stringify(job.permissions) === JSON.stringify({ contents: "read", actions: "read" }),
++      `${file}: review must aggregate all three jobs without write permission`);
++      assert(job.steps.some(step => step.if === "always()" && step.run === "python3 -B scripts/ci/post_push.py workflow"),
++        `${file}: missing unconditional aggregation`);
++      const upload = job.steps.at(-1);
++      assert(upload.uses?.startsWith("actions/upload-artifact@") && upload.with?.["retention-days"] === 7 &&
++        upload.with?.["include-hidden-files"] === false, `${file}: unbounded or missing report upload`);
++    } else {
++      assert(!job.permissions && !job.uses, `${file}: unexpected elevated permissions or nested call`);
++    }
+     assert(job["runs-on"] === "ubuntu-24.04", `${file}: paid/custom runner forbidden`);
+     assert(job["timeout-minutes"] > 0 && job["timeout-minutes"] <= 60, `${file}: timeout`);
+     assert(job.steps.at(-1).if === "always()", `${file}: evidence must run on failure`);
+@@ -60,7 +93,9 @@ for (const name of files) {
+         `${file}: non-fixture DB`);
+     }
+   }
++  if (name === orchestrator) assert(Object.keys(doc.jobs).length === 4, `${file}: missing required jobs`);
+ }
++assert(pushCount === 1, "Exactly one development push trigger is required");
+ for (const dir of ["rahal-setup", "rahal-evidence"]) {
+   const file = `.github/actions/${dir}/action.yml`;
+   const doc = readYaml(file);
+diff --git a/.github/workflows/rahal-post-push.yml b/.github/workflows/rahal-post-push.yml
+new file mode 100644
+index 0000000..c17d6f2
+--- /dev/null
++++ b/.github/workflows/rahal-post-push.yml
+@@ -0,0 +1,48 @@
++name: RAHAL Development CI
++on:
++  push:
++    branches: [chore/dev-workspace-auth-hardening]
++permissions:
++  contents: read
++concurrency:
++  group: rahal-development-${{ github.ref }}
++  cancel-in-progress: true
++jobs:
++  fast:
++    uses: ./.github/workflows/rahal-fast.yml
++  component:
++    uses: ./.github/workflows/rahal-component.yml
++  integration:
++    uses: ./.github/workflows/rahal-integration.yml
++  post-push-review:
++    if: always()
++    needs: [fast, component, integration]
++    runs-on: ubuntu-24.04
++    timeout-minutes: 5
++    permissions:
++      contents: read
++      actions: read
++    env:
++      CI_EVIDENCE_DIR: generated-artifacts/ci/${{ github.run_id }}-${{ github.run_attempt }}/post-push
++    steps:
++      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
++        with:
++          persist-credentials: false
++          fetch-depth: 0
++      - name: Verify and summarize the current attempt
++        if: always()
++        run: python3 -B scripts/ci/post_push.py workflow
++        env:
++          GH_TOKEN: ${{ github.token }}
++          NEEDS_FAST: ${{ needs.fast.result }}
++          NEEDS_COMPONENT: ${{ needs.component.result }}
++          NEEDS_INTEGRATION: ${{ needs.integration.result }}
++      - name: Retain the unified review
++        if: always()
++        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
++        with:
++          name: rahal-post-push-review-${{ github.run_id }}-${{ github.run_attempt }}
++          path: ${{ env.CI_EVIDENCE_DIR }}/report
++          if-no-files-found: error
++          retention-days: 7
++          include-hidden-files: false
+diff --git a/docs/engineering/POST_PUSH_REVIEW.md b/docs/engineering/POST_PUSH_REVIEW.md
+new file mode 100644
+index 0000000..0060bfc
+--- /dev/null
++++ b/docs/engineering/POST_PUSH_REVIEW.md
+@@ -0,0 +1,118 @@
++# Development CI and Post-Push Review
++
++The Owner's Master Directive authorizes this workflow only on
++`newjob215216-cmd/rahal:chore/dev-workspace-auth-hardening`. Replit's Main
++Version workspace is not the GitHub `main` branch.
++
++## What runs
++
++One push workflow calls independent Fast, Component, and Integration jobs.
++The existing workflow definitions also retain `workflow_dispatch` for manual
++diagnostics. Scheduled regression and manual U2 readiness remain distinct and
++unchanged. GitHub's default-branch rules for scheduling and dispatch still
++apply; this work does not publish anything to GitHub `main`.
++
++After all workers reach a result, the final job always attempts aggregation
++and a seven-day report upload. The post job has `contents: read` and
++`actions: read`; the workers retain `contents: read`. Its GitHub-issued token
++is limited to the download step and does not grant a source write. The report
++appears in the job Summary and as `rahal-post-push-review-<run>-<attempt>`.
++Whole-run supersession, a runner failure, or a failed checkout/upload can
++still prevent delivery. Such absence is not success and does not authorize
++a retry.
++
++The report verifies the checkout SHA/tree, canonical per-job source inventory,
++lockfile hash, exact push selection, original receipt/log SHA-256, original
++GitHub job/run/attempt, and explicit test summary counts. Each raw artifact
++retains its existing receipts and triage packet. Any unresolved required
++failure, native blocker, skipped job, corrupt bundle or incomplete test count
++prevents PASS. An intact `NOT APPLICABLE` selection is different from a check
++that was needed but did not run. If someone manually reruns only failed jobs,
++earlier-attempt artifacts cannot substitute for current-attempt evidence.
++
++Native execution remains **Runtime Failure / BLOCKED / NOT RUN**. An ordinary
++CI PASS does not qualify U2, close any unit, or activate U3/U4. The old separate
++run receipts are still available but cannot establish a unified review.
++
++## Active Agent session
++
++Use the existing authenticated `gh` session. The following commands never
++require printing, copying, or adding a credential. Outputs live only under
++Git-ignored `generated-artifacts/ci`.
++
++1. **Read-only, no publication.** From the exact commit in the current
++   workspace (do not switch branches for an audit):
++
++   ```sh
++   python3 -B scripts/ci/dev_feedback.py handoff --sha <40-character-sha> \
++     --output generated-artifacts/ci/<fresh-handoff> --wait-seconds 0
++   ```
++
++   This checks current development and Main refs, polls only the selected
++   development SHA (up to a supplied bounded wait), downloads the original
++   artifacts, reconstructs the review independently, and verifies the refs
++   and run attempt again. It creates `handoff-receipt.json` and
++   `verified-report.json` only when their evidence is available. A handoff
++   with no session-recorded push base cannot authorize a repair.
++
++2. **Only for implementation whose publication is already authorized.**
++   Complete local changes, source/secret review, scoped checks, and the
++   candidate manifest. Commit through the permitted workspace Git mechanism;
++   never override a Git guard. Review the entire outgoing history and
++   diff, including intermediate commits, before taking the plan hash from:
++
++   ```sh
++   python3 -B scripts/ci/dev_feedback.py preview --sha <candidate-sha>
++   ```
++
++   The read-only preview binds exact development/Main refs, source tree,
++   every outgoing commit and touched path, and an outgoing diff digest. Use one
++   unique `<implementation-session>` directory for the task. The publication
++   command revalidates the preview, issues only the ordinary explicit
++   fast-forward development push, and then performs the bound readback:
++
++   ```sh
++   python3 -B scripts/ci/dev_feedback.py publish --sha <candidate-sha> \
++     --reviewed-plan-sha256 <reviewed-plan-digest> --round 0 \
++     --output generated-artifacts/ci/<implementation-session>
++   ```
++
++   A denied push, moved remote, changed report or expired/missing evidence
++   ends the attempt. No alternate index, force, dispatch, rerun or Main write
++   is used. Already-published commits use the read-only path.
++
++3. **Only after source-bound independent triage.** The active Agent may
++   implement a proven, Owner-authorized, in-scope repair and run focused local
++   checks. Use the same session directory, the next round number (1, 2, or 3)
++   and the new candidate's reviewed plan. Pass `--decision` with a JSON file
++   recording `approved_scope: true`, `locally_verified: true`,
++   `protected_or_owner_decision_required: false`, the full
++   `confirmed_fingerprints` list of independently confirmed findings, and
++   `reviewer_evidence` citing the raw evidence and tests. The machine
++   classifier cannot create approval. The runner stops before publication
++   on unknown/incomplete evidence, repeated fingerprints, or protected
++   Health, native, retention, migration and deployment paths. The Agent
++   also stops for any product, security or privacy decision irrespective of
++   file names. Never start a second ledger to evade the three-repair limit.
++
++This is an active-session loop. It does not install a webhook or claim that a
++finished GitHub run can summon an Agent. Replit's documented background Tasks
++are a separate optional workflow and would use isolated workspaces; that is
++not authorized for this linked RAHAL sequence.
++
++## Usage and boundaries
++
++The run-time ceiling of the development jobs is 20 + 20 + 45 + 5 = **90 runner
++minutes per push**, or **360 runner minutes** for an initial push and all three
++permitted repairs at timeout. Actual consumption is normally lower and depends
++on cancellation, per-job rounding, quotas and storage. Use the included
++allowance and a GitHub Actions budget with stop-usage if the account supports
++it. Keep the seven-day artifact retention and avoid follow-up pushes after an
++unchanged fingerprint. Review usage in the authorized GitHub Billing UI if the
++current API credential cannot inspect it.
++
++Use [Replit's documented usage limit and spend alerts](https://docs.replit.com/billing/managing-spend)
++and an owner-chosen cap; prefer no paid overage when practical. Budget alerts
++do not themselves stop usage. Account limits, paid services and purchases are
++not changed by these scripts. Ordinary hosted CI minutes and Replit Agent usage
++are separate. No optional cloud Agent path is enabled.
+diff --git a/scripts/ci/dev_feedback.py b/scripts/ci/dev_feedback.py
+new file mode 100644
+index 0000000..79614ce
+--- /dev/null
++++ b/scripts/ci/dev_feedback.py
+@@ -0,0 +1,275 @@
++"""Active-session development publication and read-only Actions handoff."""
++import argparse
++import json
++import os
++from pathlib import Path
++import re
++import subprocess
++import time
++from urllib.parse import urlencode, urlsplit
++import zipfile
++
++from github_ci import (SHA, DIGEST, REPOSITORY, WORKFLOW_PATH, REPORT_ENTRY, EvidenceError,
++                       api, artifact_index, collection, download, raw_name, ref, report_name, worker_jobs)
++from post_push import PHASES, checksums, digest, identity_from_checkout, review, render
++from run import ROOT, CONFIG, GIT
++from triage import redact
++
++BRANCH = CONFIG["branch"]
++BRANCH_REF = f"refs/heads/{BRANCH}"
++MAX_REPAIRS = 3
++PROTECTED = re.compile(
++    r"health|rawEvidence/persistence|scripts/p212/|migrations?/|schema/|"
++    r"accountDeletion|account-deletion|deploy|(?:^|/)\.env(?:\.|$)|retention|\.npmrc$",
++    re.I,
++)
++
++
++def git(*args):
++    return subprocess.check_output(GIT + list(args), cwd=ROOT, stderr=subprocess.PIPE)
++
++
++def write_new(path, value):
++    with path.open("x") as stream:
++        json.dump(value, stream, indent=2)
++        stream.write("\n")
++
++
++def safe_output(value):
++    relative = Path(value)
++    if relative.is_absolute() or ".." in relative.parts or relative.parts[:2] != ("generated-artifacts", "ci"):
++        raise EvidenceError("Use a fresh relative directory below generated-artifacts/ci")
++    path = ROOT / relative
++    if any(p.is_symlink() for p in (path, *path.parents)):
++        raise EvidenceError("Symlinked session output")
++    return path
++
++
++def names(data):
++    return [os.fsdecode(x) for x in data.split(b"\0") if x]
++
++
++def paths_between(base, sha):
++    if base is None:
++        return None
++    if not SHA.fullmatch(base):
++        raise EvidenceError("Push comparison base is invalid")
++    if base == "0" * 40:
++        return None
++    return git("diff", "--name-only", "--no-renames", base, sha).decode().splitlines()
++
++
++def wait_run(sha, seconds, main):
++    if not SHA.fullmatch(sha) or not 0 <= seconds <= 3600:
++        raise EvidenceError("An exact SHA and bounded wait (0–3600 seconds) are required")
++    deadline = time.monotonic() + seconds
++    while True:
++        if ref(BRANCH) != sha or ref("main") != main:
++            raise EvidenceError("Remote development or protected Main moved; review refused")
++        query = urlencode(dict(branch=BRANCH, head_sha=sha, event="push", per_page=100))
++        data = collection(f"actions/runs?{query}", "workflow_runs")
++        runs = [row for row in data if row.get("path") == WORKFLOW_PATH]
++        if len(runs) > 1:
++            raise EvidenceError("Multiple orchestrator run IDs for this push; automatic selection refused")
++        if runs:
++            run = runs[0]
++            if (run.get("head_sha") != sha or run.get("head_branch") != BRANCH or run.get("event") != "push"
++                    or type(run.get("id")) is not int or type(run.get("run_attempt")) is not int
++                    or run["id"] <= 0 or run["run_attempt"] <= 0):
++                raise EvidenceError("GitHub run identity differs from the requested push")
++            if run.get("status") == "completed":
++                return run
++        remaining = deadline - time.monotonic()
++        if remaining <= 0:
++            raise EvidenceError("No completed exact-SHA development review within the bounded wait")
++        time.sleep(min(15, remaining))
++
++
++def read_run(sha, out, seconds, main, push_base=None):
++    """Read-only Git/GitHub operation; files are written only under ignored evidence."""
++    run = wait_run(sha, seconds, main)
++    run_id, attempt = str(run["id"]), str(run["run_attempt"])
++    identity = identity_from_checkout(run_id, attempt, sha)
++    git_object = api(f"repos/{REPOSITORY}/git/commits/{sha}")
++    if git_object.get("sha") != sha or git_object.get("tree", {}).get("sha") != identity["tree"]:
++        raise EvidenceError("Remote commit tree differs from the local checkout")
++    out.mkdir()
++    evidence = {"identity": identity, "github_conclusion": run.get("conclusion"), "protected_main_sha": main,
++                "status": "EVIDENCE FAILURE", "remote_tip_verified": False, "complete": False}
++    try:
++        jobs = worker_jobs(run_id, attempt, sha, PHASES)
++        results = {phase: job["conclusion"] for phase, job in jobs.items()}
++        evidence["jobs"] = jobs
++        index = artifact_index(run_id)
++        dest = out / "published"
++        evidence["review_artifact_id"] = download(report_name(run_id, attempt), index, dest, REPORT_ENTRY)
++        checksums(dest)
++        published = json.loads((dest / "post-push-review.json").read_text())
++        if published.get("identity") != identity:
++            raise EvidenceError("Published review identifies a different commit/tree/run/attempt")
++        paths = paths_between(push_base, sha) if push_base is not None else published.get("git_diff_paths")
++        if paths is not None and (not isinstance(paths, list) or any(not isinstance(p, str) for p in paths)):
++            raise EvidenceError("Published push selection is invalid")
++        # A read-only handoff without the previously recorded push base never
++        # authorizes repair. It still cross-checks every file in each artifact.
++        bundles, issues = {}, {}
++        for phase in PHASES:
++            raw = out / phase
++            try:
++                bundles[phase] = (raw, download(raw_name(phase, run_id, attempt), index, raw))
++            except (EvidenceError, OSError, zipfile.BadZipFile, RuntimeError) as error:
++                issues[phase] = str(error) if isinstance(error, EvidenceError) else "Raw artifact could not be opened"
++        rebuilt = review(identity, paths, results, bundles, issues, jobs)
++        if published != rebuilt or (dest / "post-push-review.md").read_text() != render(rebuilt):
++            raise EvidenceError("Published review does not match independently rebuilt original evidence")
++        if (rebuilt["overall"] == "PASS") != (run.get("conclusion") == "success"):
++            raise EvidenceError("GitHub workflow conclusion contradicts the verified overall result")
++        current = api(f"repos/{REPOSITORY}/actions/runs/{run_id}")
++        if (ref(BRANCH) != sha or ref("main") != main or current.get("run_attempt") != int(attempt)
++                or current.get("head_sha") != sha or current.get("status") != "completed"):
++            raise EvidenceError("Run attempt or remote refs changed during retrieval")
++        write_new(out / "verified-report.json", rebuilt)
++        evidence.update(status=rebuilt["overall"], remote_tip_verified=True,
++                        complete=rebuilt["overall"] not in ("EVIDENCE FAILURE", "NOT RUN"),
++                        pushed_base_verified=push_base is not None,
++                        report_sha256=digest((out / "verified-report.json").read_bytes()))
++        return evidence["status"]
++    except (OSError, ValueError, TypeError, KeyError, AttributeError, zipfile.BadZipFile, EvidenceError) as error:
++        evidence["stop_reason"] = str(error) if isinstance(error, EvidenceError) else "Malformed or incomplete Actions evidence"
++        raise EvidenceError(evidence["stop_reason"]) from error
++    finally:
++        write_new(out / "handoff-receipt.json", evidence)
++
++
++def publication_plan(sha):
++    if not SHA.fullmatch(sha) or git("rev-parse", "HEAD").decode().strip() != sha:
++        raise EvidenceError("Exact candidate must be current HEAD")
++    if git("symbolic-ref", "HEAD").decode().strip() != BRANCH_REF or git("status", "--porcelain=v1", "-z"):
++        raise EvidenceError("Publication requires a clean committed candidate on the authorized branch")
++    urls = git("remote", "get-url", "--push", "--all", "origin").decode().splitlines()
++    if len(urls) != 1:
++        raise EvidenceError("Expected exactly one origin push URL")
++    url = urlsplit(urls[0])
++    if (url.scheme != "https" or url.netloc not in ("github.com", "github.replit.internal")
++            or url.path not in (f"/{REPOSITORY}", f"/{REPOSITORY}.git") or url.query or url.fragment):
++        raise EvidenceError("Origin push URL is not the reviewed repository")
++    base, main = ref(BRANCH), ref("main")
++    if base == sha:
++        raise EvidenceError("Candidate already published; use read-only handoff")
++    try:
++        git("merge-base", "--is-ancestor", base, sha)
++    except subprocess.CalledProcessError as error:
++        raise EvidenceError("Current development tip is not an ancestor; no push") from error
++    diff = git("diff", "--binary", "--no-ext-diff", base, sha)
++    commits = git("rev-list", "--reverse", base + ".." + sha)
++    if not diff or not commits:
++        raise EvidenceError("No reviewed source changes to publish")
++    changed = names(git("diff", "--no-renames", "--name-only", "-z", base, sha))
++    commit_list = commits.decode().splitlines()
++    all_paths = [path for commit in commit_list for path in
++                 names(git("diff-tree", "--no-commit-id", "-m", "-r", "--no-renames", "--name-only", "-z", commit))]
++    return dict(format="rahal-dev-publication-v1", repository=REPOSITORY, branch=BRANCH,
++                sha=sha, tree=git("rev-parse", "HEAD^{tree}").decode().strip(),
++                base=base, main=main, commits=commit_list,
++                diff_sha256=digest(diff), changed=changed, outgoing_touched_paths=sorted(set(all_paths)))
++
++
++def eligible_repair(session, round_number, plan, decision):
++    previous = session / f"round-{round_number-1}" / "handoff"
++    receipt = json.loads((previous / "handoff-receipt.json").read_text())
++    raw = (previous / "verified-report.json").read_bytes()
++    report = json.loads(raw)
++    if (receipt.get("complete") is not True or receipt.get("remote_tip_verified") is not True or
++            receipt.get("pushed_base_verified") is not True or receipt.get("report_sha256") != digest(raw)
++            or report.get("overall") != "FAIL" or report["identity"]["commit"] != plan["base"]):
++        raise EvidenceError("No complete same-tip failing review is available for an automatic repair")
++    jobs = report["jobs"].values()
++    findings = [f for job in jobs for f in job["findings"]]
++    if (report["issues"] or any(job["issues"] or job["status"] in ("BLOCKED", "NOT RUN", "EVIDENCE FAILURE")
++                                for job in jobs) or
++            any(f["disposition"] not in ("PROVISIONAL", "CONFIRMED", "UNKNOWN") or f["missing_evidence"]
++                or f["classification"] == "Evidence Failure"
++                for f in findings)):
++        raise EvidenceError("Insufficient evidence or a required check did not run; no repair")
++    current = set(report["failure_fingerprints"])
++    seen = set()
++    for index in range(round_number - 1):
++        path = session / f"round-{index}" / "handoff" / "verified-report.json"
++        seen.update(json.loads(path.read_text()).get("failure_fingerprints", []))
++    if not current or current & seen:
++        raise EvidenceError("Unchanged failure fingerprint or no fingerprint; no automatic repair")
++    if any(PROTECTED.search(path.strip()) for path in plan["outgoing_touched_paths"]):
++        raise EvidenceError("Protected policy, Health, migration, native or deployment path requires Owner decision")
++    if (decision.get("approved_scope") is not True or decision.get("locally_verified") is not True
++            or decision.get("protected_or_owner_decision_required") is not False
++            or set(decision.get("confirmed_fingerprints", [])) != current
++            or not isinstance(decision.get("reviewer_evidence"), str) or not decision["reviewer_evidence"].strip()):
++        raise EvidenceError("Independent confirmed cause, scope and local verification are required")
++
++
++def publish(session, reviewed_sha256, candidate, round_number, seconds, decision=None):
++    if type(round_number) is not int or not 0 <= round_number <= MAX_REPAIRS:
++        raise EvidenceError("Maximum of three repair rounds for the active implementation")
++    plan = publication_plan(candidate)
++    plan_data = json.dumps(plan, sort_keys=True).encode()
++    if digest(plan_data) != reviewed_sha256:
++        raise EvidenceError("Outgoing source/ref inventory differs from the reviewed plan")
++    if round_number:
++        eligible_repair(session, round_number, plan, decision or {})
++    else:
++        session.mkdir(parents=True)
++    out = session / f"round-{round_number}"
++    # Exclusive path creation consumes a round even if the push is refused.
++    # There is no fallback, alternate index or automatic rerun.
++    out.mkdir()
++    write_new(out / "reviewed-publication.json", plan)
++    command = GIT + ["-c", "push.followTags=false", "push", "--no-follow-tags",
++                     "--recurse-submodules=no", "origin", f"{candidate}:{BRANCH_REF}"]
++    result = subprocess.run(command, cwd=ROOT, capture_output=True, timeout=90, check=False)
++    (out / "push.log").write_text(redact(result.stdout.decode(errors="replace") +
++                                         result.stderr.decode(errors="replace")))
++    if result.returncode:
++        raise EvidenceError("Git push refused; no bypass or retry")
++    if ref(BRANCH) != candidate or ref("main") != plan["main"]:
++        raise EvidenceError("Publication readback differs; stopped before poll")
++    return read_run(candidate, out / "handoff", seconds, plan["main"], push_base=plan["base"])
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    subs = parser.add_subparsers(dest="mode", required=True)
++    for mode in ("preview", "handoff", "publish"):
++        sub = subs.add_parser(mode)
++        sub.add_argument("--sha", required=True)
++        if mode != "preview":
++            sub.add_argument("--output", required=True)
++            sub.add_argument("--wait-seconds", type=int, default=0 if mode == "handoff" else 3600)
++        if mode == "publish":
++            sub.add_argument("--reviewed-plan-sha256", required=True)
++            sub.add_argument("--round", type=int, required=True)
++            sub.add_argument("--decision", type=Path)
++    args = parser.parse_args()
++    try:
++        if args.mode == "preview":
++            plan = publication_plan(args.sha)
++            print(json.dumps({**plan, "reviewed_plan_sha256": digest(json.dumps(plan, sort_keys=True).encode())}, indent=2))
++            return 0
++        output = safe_output(args.output)
++        if not 0 <= args.wait_seconds <= 3600:
++            raise EvidenceError("Wait must be bounded to 0–3600 seconds")
++        if args.mode == "handoff":
++            result = read_run(args.sha, output, args.wait_seconds, ref("main"))
++        else:
++            if not DIGEST.fullmatch(args.reviewed_plan_sha256):
++                raise EvidenceError("Reviewed plan SHA-256 is required")
++            decision = json.loads(args.decision.read_text()) if args.decision else None
++            result = publish(output, args.reviewed_plan_sha256, args.sha, args.round, args.wait_seconds, decision)
++        print(f"Verified Actions handoff: {result}")
++        return 0 if result == "PASS" else 1
++    except (EvidenceError, OSError, TypeError, KeyError, ValueError, subprocess.SubprocessError) as error:
++        parser.exit(2, redact(str(error) if isinstance(error, EvidenceError) else
++                              "Git, evidence, or session prerequisite failed; no retry") + "\n")
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/scripts/ci/github_ci.py b/scripts/ci/github_ci.py
+new file mode 100644
+index 0000000..7d38d64
+--- /dev/null
++++ b/scripts/ci/github_ci.py
+@@ -0,0 +1,149 @@
++"""Read Actions data using the active gh session; never disclose its credentials."""
++import io
++import json
++import re
++import stat
++import subprocess
++from pathlib import Path
++import zipfile
++
++from triage import MAX_JSON, MAX_LOG, RECEIPT
++
++REPOSITORY = "newjob215216-cmd/rahal"
++WORKFLOW = "RAHAL Development CI"
++WORKFLOW_PATH = ".github/workflows/rahal-post-push.yml"
++SHA = re.compile(r"[0-9a-f]{40}")
++DIGEST = re.compile(r"[0-9a-f]{64}")
++MAX_ARCHIVE = 64 * 1024 * 1024
++MAX_EXPANDED = 320 * 1024 * 1024
++RAW_ENTRY = re.compile(
++    r"(?:(?:install|fast|component|integration)-\d+\.(?:json|log)|"
++    r"(?:install|fast|component|integration)-selection\.json|component-blocked-\d+\.json|"
++    r"source-manifest(?:-command|-verification)?\.(?:json|log)|"
++    r"tooling-identity\.json|failure-summary\.json|formatting-availability\.json|"
++    r"triage-packet\.json|triage-report\.md|triage-error\.json|SHA256SUMS)"
++)
++REPORT_ENTRY = re.compile(r"post-push-review\.(?:md|json)|SHA256SUMS")
++
++
++class EvidenceError(RuntimeError):
++    pass
++
++
++def api(path, *, binary=False, timeout=25):
++    if not path.startswith(f"repos/{REPOSITORY}/"):
++        raise EvidenceError("Only the approved repository API is permitted")
++    try:
++        result = subprocess.run(["gh", "api", "--method", "GET", path],
++                                capture_output=True, timeout=timeout, check=False)
++    except (OSError, subprocess.TimeoutExpired) as error:
++        raise EvidenceError("GitHub CLI unavailable or request timed out") from error
++    if result.returncode:
++        status = re.search(rb"HTTP (\d{3})", result.stderr)
++        code = status.group(1).decode("ascii") if status else "not returned"
++        needed = " (Actions: read for runs, jobs and artifacts)" if "/actions/" in path else ""
++        raise EvidenceError(f"GitHub read failed; HTTP {code}{needed}")
++    if len(result.stdout) > (MAX_ARCHIVE if binary else MAX_JSON):
++        raise EvidenceError("GitHub response exceeds the evidence limit")
++    if binary:
++        return result.stdout
++    try:
++        value = json.loads(result.stdout)
++    except (ValueError, UnicodeError) as error:
++        raise EvidenceError("GitHub response is not valid JSON") from error
++    if not isinstance(value, dict):
++        raise EvidenceError("Unexpected GitHub API response")
++    return value
++
++
++def ref(branch):
++    value = api(f"repos/{REPOSITORY}/git/ref/heads/{branch}").get("object", {})
++    if value.get("type") != "commit" or not SHA.fullmatch(str(value.get("sha"))):
++        raise EvidenceError("Remote branch has no verified commit identity")
++    return value["sha"]
++
++
++def collection(path, key, *, cap=100):
++    data = api(f"repos/{REPOSITORY}/{path}")
++    objects = data.get(key)
++    if not isinstance(objects, list) or len(objects) > cap or data.get("total_count") != len(objects):
++        raise EvidenceError(f"Incomplete GitHub {key} page")
++    if any(not isinstance(item, dict) for item in objects):
++        raise EvidenceError(f"Invalid GitHub {key} metadata")
++    return objects
++
++
++def artifact_index(run_id):
++    return collection(f"actions/runs/{run_id}/artifacts?per_page=100", "artifacts")
++
++
++def worker_jobs(run_id, attempt, sha, phases):
++    """Return evidence for completed reusable workers, not the aggregator itself."""
++    rows = collection(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100", "jobs")
++    workers = {}
++    ids = set()
++    for row in rows:
++        name = row.get("name")
++        if not isinstance(name, str):
++            raise EvidenceError("Invalid GitHub job name")
++        phase = next((item for item in phases if name.lower() in {item, f"{item} / {item}"}), None)
++        if phase is None:
++            continue
++        if (phase in workers or row.get("head_sha") != sha or row.get("run_attempt") != int(attempt)
++                or row.get("run_id") != int(run_id) or row.get("status") != "completed"
++                or type(row.get("id")) is not int or row["id"] <= 0 or row["id"] in ids):
++            raise EvidenceError("Worker metadata is not unique, completed and bound to this commit/attempt")
++        ids.add(row["id"])
++        workers[phase] = {"id": row["id"], "name": name, "conclusion": row.get("conclusion")}
++    return workers
++
++
++def extract(archive, destination, allowed=RAW_ENTRY):
++    """Flat allowlisted data only, with per-entry and expanded size limits."""
++    destination = Path(destination)
++    if any(p.is_symlink() for p in (destination, *destination.parents)):
++        raise EvidenceError("Symlinked evidence output")
++    with zipfile.ZipFile(io.BytesIO(archive)) as src:
++        items = src.infolist()
++        names = [item.filename for item in items]
++        if not names or len(names) != len(set(names)) or len(names) > 100:
++            raise EvidenceError("Duplicate, empty or oversized archive inventory")
++        if sum(item.file_size for item in items) > MAX_EXPANDED:
++            raise EvidenceError("Expanded archive exceeds limit")
++        for item in items:
++            if (not allowed.fullmatch(item.filename) or item.is_dir() or item.flag_bits & 1 or
++                    stat.S_ISLNK(item.external_attr >> 16) or
++                    item.file_size > (MAX_LOG if item.filename.endswith(".log") else MAX_JSON)):
++                raise EvidenceError("Unsafe or oversized artifact entry")
++        destination.mkdir()
++        for item in items:
++            (destination / item.filename).write_bytes(src.read(item))
++
++
++def download(named, index, destination, allowed=RAW_ENTRY):
++    found = [item for item in index if item.get("name") == named]
++    if len(found) != 1 or found[0].get("expired") is not False:
++        raise EvidenceError("Expected current-attempt artifact is missing, expired or ambiguous")
++    item = found[0]
++    if (type(item.get("id")) is not int or item["id"] <= 0 or
++            type(item.get("size_in_bytes")) is not int or not 0 < item["size_in_bytes"] <= MAX_ARCHIVE):
++        raise EvidenceError("Artifact metadata invalid or over the download limit")
++    archive = api(f"repos/{REPOSITORY}/actions/artifacts/{item['id']}/zip", binary=True, timeout=30)
++    # GitHub exposes the SHA-256 of the presigned ZIP response on v4 uploads.
++    published = item.get("digest")
++    if published is not None:
++        import hashlib
++        if published != "sha256:" + hashlib.sha256(archive).hexdigest():
++            raise EvidenceError("GitHub artifact digest mismatch")
++    destination.with_suffix(".zip").open("xb").close()
++    destination.with_suffix(".zip").write_bytes(archive)
++    extract(archive, destination, allowed)
++    return item["id"]
++
++
++def raw_name(job, run_id, attempt):
++    return f"rahal-{WORKFLOW}-{job}-{run_id}-{attempt}"
++
++
++def report_name(run_id, attempt):
++    return f"rahal-post-push-review-{run_id}-{attempt}"
+diff --git a/scripts/ci/post_push.py b/scripts/ci/post_push.py
+new file mode 100644
+index 0000000..d24a055
+--- /dev/null
++++ b/scripts/ci/post_push.py
+@@ -0,0 +1,344 @@
++"""Build a fail-closed, same-commit review from the existing CI evidence."""
++import argparse
++import hashlib
++import html
++import json
++import math
++import os
++from pathlib import Path
++import re
++import subprocess
++import zipfile
++
++from github_ci import (DIGEST, SHA, REPOSITORY, WORKFLOW, EvidenceError,
++                       artifact_index, download, raw_name, worker_jobs)
++from run import CONFIG, GIT, ROOT, changed_paths, component_plan, output_dir, required_commands
++from triage import RECEIPT, build_packet, json_input, redact, regular_file, MAX_LOG
++
++PHASES = ("fast", "component", "integration")
++RESULTS = ("success", "failure", "cancelled", "skipped")
++FORMAT = "rahal-post-push-v1"
++
++
++def digest(data):
++    return hashlib.sha256(data).hexdigest()
++
++
++def canonical(value):
++    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
++
++
++def checksums(root):
++    ledger = regular_file(root, "SHA256SUMS", 65536)
++    if ledger is None:
++        raise EvidenceError("SHA256SUMS missing")
++    records = {}
++    for line in ledger.read_text().splitlines():
++        sha, separator, name = line.partition("  ")
++        if not separator or not DIGEST.fullmatch(sha) or name in records or name == "SHA256SUMS":
++            raise EvidenceError("Invalid checksum ledger")
++        path = regular_file(root, name, MAX_LOG)
++        if path is None or digest(path.read_bytes()) != sha:
++            raise EvidenceError("Artifact entry missing or checksum mismatch")
++        records[name] = sha
++    if set(records) != {p.name for p in root.iterdir() if p.name != "SHA256SUMS"}:
++        raise EvidenceError("Checksum ledger does not cover the exact artifact")
++    return records
++
++
++def expected_test_counts(command):
++    return any(arg in ("vitest", "unittest", "test", "--test") or arg.startswith("test:")
++               for arg in command)
++
++
++def test_counts(text):
++    """Read explicit runner summaries only. Never estimate counts from file names."""
++    text = re.sub(r"\x1b\[[0-9;]*m", "", text)
++    reports = []
++    rows = re.findall(r"^\s*Tests\s+([^\r\n]+)$", text, re.M)
++    for row in rows:
++        counts = {"passed": 0, "failed": 0, "skipped": 0, "todo": 0}
++        full = re.fullmatch(r"((?:\d+ (?:passed|failed|skipped|todo)(?:\s*\|\s*)?)+)(?:\s+\((\d+)\))?", row.strip())
++        if not full:
++            continue
++        pairs = re.findall(r"(\d+) (passed|failed|skipped|todo)", full.group(1))
++        if len(pairs) != len({key for _, key in pairs}):
++            continue
++        counts.update({key: int(number) for number, key in pairs})
++        total = sum(counts.values())
++        if total and (full.group(2) is None or int(full.group(2)) == total):
++            reports.append({"total": total, **counts})
++    tap = {key: re.findall(rf"^# {key} (\d+)$", text, re.M)
++           for key in ("tests", "pass", "fail", "skipped", "todo", "cancelled")}
++    if all(len(tap[k]) == 1 for k in ("tests", "pass", "fail", "skipped", "todo")) and len(tap["cancelled"]) <= 1:
++        total, passed, failed, skipped, todo = (int(tap[k][0]) for k in ("tests", "pass", "fail", "skipped", "todo"))
++        cancelled = int(tap["cancelled"][0]) if tap["cancelled"] else 0
++        if total > 0 and total == passed + failed + skipped + todo + cancelled:
++            reports.append(dict(total=total, passed=passed, failed=failed, skipped=skipped, todo=todo, cancelled=cancelled))
++    python = re.findall(r"^Ran (\d+) tests? in [\d.]+s$", text, re.M)
++    ending = re.findall(r"^(OK|FAILED)(?: \(([^)]+)\))?$", text, re.M)
++    if len(python) == len(ending) == 1:
++        total = int(python[0])
++        status, extras = ending[0]
++        pairs = re.findall(r"([a-z ]+)=(\d+)", extras)
++        fields = {key.strip(): int(count) for key, count in pairs}
++        if (not extras or ", ".join(f"{key.strip()}={count}" for key, count in pairs) == extras) and (
++                fields.keys() <= {"failures", "errors", "skipped", "expected failures", "unexpected successes"}):
++            failed = sum(fields.get(k, 0) for k in ("failures", "errors", "unexpected successes"))
++            skipped = fields.get("skipped", 0) + fields.get("expected failures", 0)
++            if total > 0 and failed + skipped <= total and (status == "FAILED") == bool(failed):
++                reports.append(dict(total=total, passed=total-failed-skipped, failed=failed, skipped=skipped, todo=0))
++    return reports[0] if len(reports) == 1 else None
++
++
++def identity_from_checkout(run_id, attempt, commit):
++    def git(*args):
++        return subprocess.check_output(GIT + list(args), cwd=ROOT, text=True).strip()
++    tree = git("rev-parse", "HEAD^{tree}")
++    if (not SHA.fullmatch(commit) or git("rev-parse", "HEAD") != commit
++            or not SHA.fullmatch(tree) or not run_id.isdecimal() or not attempt.isdecimal()
++            or min(int(run_id), int(attempt)) <= 0):
++        raise EvidenceError("Checkout and Actions source/run identities are not bound")
++    return dict(repository=REPOSITORY, branch=CONFIG["branch"], commit=commit, tree=tree,
++                run_id=run_id, attempt=attempt, workflow=WORKFLOW,
++                dependency_sha256=digest((ROOT / "pnpm-lock.yaml").read_bytes()))
++
++
++def inspect_job(root, phase, identity, paths, host_result):
++    files = checksums(root)
++    tooling = json_input(root, "tooling-identity.json")
++    manifest = json_input(root, "source-manifest.json")
++    summary = json_input(root, "failure-summary.json")
++    packet = json_input(root, "triage-packet.json")
++    selection = json_input(root, f"{phase}-selection.json")
++    install_plan = json_input(root, "install-selection.json")
++    errors = []
++    bound = all(tooling.get(k, {}).get("exit") == 0 and tooling[k].get("value") == identity[expected]
++                for k, expected in (("head", "commit"), ("tree", "tree")))
++    source = manifest.get("identity", {})
++    entries = manifest.get("files", {})
++    if (not bound or source.get("head_commit") != identity["commit"] or source.get("head_tree") != identity["tree"]
++            or not entries or summary.get("source_manifest_verified") is not True
++            or "source-manifest-verification.log" not in files):
++        errors.append("Verified source manifest/checkout identity missing or different")
++    dependencies = tooling.get("dependency_sha256")
++    if dependencies != identity["dependency_sha256"] or entries.get("pnpm-lock.yaml", {}).get("sha256") != dependencies:
++        errors.append("Dependency lock digest missing or different")
++    if (tooling.get("role") != "ORDINARY_CI_TOOLING_NOT_QUALIFICATION" or
++            tooling.get("node", {}).get("value") != "v" + CONFIG["tooling_node"] or
++            tooling.get("pnpm", {}).get("value") != CONFIG["pnpm"] or
++            tooling.get("U2") != "OPEN" or tooling.get("UNIT_CLOSED") is not False):
++        errors.append("Required tooling runtime or qualification boundary is unverified")
++    context = {k: identity[k] for k in ("repository", "branch", "workflow", "run_id", "attempt")}
++    context["job"] = phase
++    context["step"] = f"{phase} command recorder (install receipts: frozen dependency step)"
++    fresh = build_packet(root, context)
++    if ("triage-error.json" in files or packet.get("format") != fresh["format"] or packet.get("source") != fresh["source"]
++            or any(packet.get("run", {}).get(k) != context[k] for k in ("job", "workflow", "run_id", "attempt"))):
++        errors.append("Original triage packet missing or belongs to another source, job or attempt")
++    commands = required_commands(phase, paths)
++    install = required_commands("install", paths)
++    groups, native = component_plan(paths)
++    blockers = {"component-blocked-0.json"} if phase == "component" and native else set()
++    expected = {f"{phase}-{i:02d}.json": cmd for i, cmd in enumerate(commands)}
++    expected["install-00.json"] = install[0]
++    observed = {name for name in files if RECEIPT.fullmatch(name)}
++    if observed != expected.keys() | blockers:
++        errors.append("Missing or unexpected command/blocker receipts: " +
++                      ", ".join(sorted(observed ^ (expected.keys() | blockers))))
++    if (selection.get("changed_paths", "<missing>") != paths or selection.get("selected_components") != groups
++            or selection.get("commands") != commands or install_plan.get("commands") != install
++            or install_plan.get("changed_paths", "<missing>") != paths):
++        errors.append("Command selection does not match the exact pushed diff and configured plan")
++    failed, test_incomplete, command_rows = False, False, []
++    for name, command in sorted(expected.items()):
++        receipt = json_input(root, name)
++        logfile = name.removesuffix(".json") + ".log"
++        elapsed, code = receipt.get("duration_seconds"), receipt.get("exit_code")
++        valid = (receipt.get("name") == name.removesuffix(".json") and receipt.get("command") == command and
++                 type(code) is int and type(elapsed) in (int, float) and math.isfinite(elapsed) and elapsed >= 0
++                 and type(receipt.get("retries")) is int and receipt["retries"] == 0
++                 and logfile in files and receipt.get("log_sha256") == files.get(logfile))
++        row = dict(receipt=name, command=command, exit_code=code if valid else None,
++                   duration_seconds=elapsed if valid else None, counts=None,
++                   status="NOT RUN / NO VALID RECEIPT" if not valid else "PASS" if code == 0 else "FAIL")
++        if not valid:
++            errors.append(f"{name}: original command/log/digest/exit is incomplete")
++        else:
++            failed |= code != 0
++        if valid and expected_test_counts(command):
++            row["counts"] = test_counts((root / logfile).read_text(errors="replace"))
++            if row["counts"] is None or (code == 0 and any(row["counts"].get(k) for k in
++                                                          ("failed", "cancelled", "skipped", "todo"))):
++                errors.append(f"{name}: test counts are unavailable or include failed/unexecuted required tests")
++                test_incomplete = True
++        command_rows.append(row)
++    for name in sorted(blockers & observed):
++        receipt = json_input(root, name)
++        if (receipt.get("status") != "BLOCKED_NOT_RUN" or receipt.get("classification") != "Runtime Failure"
++                or receipt.get("classification_disposition") != "BLOCKED" or not receipt.get("reason")
++                or any(receipt.get(k) is not None for k in ("exit_code", "duration_seconds", "log_sha256"))
++                or name.removesuffix(".json") + ".log" in files):
++            errors.append("Native blocker lacks truthful Runtime Failure / BLOCKED / NOT RUN evidence")
++    findings = [dict(f, references=dict(f["references"])) for f in fresh["findings"]]
++    expected_status = "FAILED_OR_BLOCKED" if failed or blockers else "COMPLETED" if commands else "NOT_APPLICABLE"
++    if selection.get("status") != expected_status or install_plan.get("status") != "COMPLETED":
++        errors.append("Selection status does not match command and blocker evidence")
++    declared = summary.get("job_status")
++    if declared != host_result:
++        errors.append("Final job result differs from the worker evidence summary")
++    if host_result == "success" and (failed or blockers):
++        errors.append("Successful job contradicts failed or blocked command evidence")
++    status = ("NOT RUN" if host_result in ("cancelled", "skipped") else "EVIDENCE FAILURE" if errors else
++              "FAIL" if failed else "BLOCKED" if blockers else "FAIL" if host_result == "failure"
++              else "PASS" if commands else "NOT APPLICABLE")
++    return dict(status=status, github_result=host_result, issues=errors, commands=command_rows,
++                findings=findings, planned_tests=sum(expected_test_counts(cmd) for cmd in commands),
++                incomplete_test_counts=test_incomplete, required=bool(commands or blockers),
++                source_manifest_sha256=files.get("source-manifest.json"),
++                source_files_sha256=digest(canonical(entries)) if entries else None,
++                toolchain=fresh["toolchain"])
++
++
++def review(identity, paths, host_results, artifacts, artifact_issues=None, worker_metadata=None):
++    jobs = {}
++    artifact_issues = artifact_issues or {}
++    for phase in PHASES:
++        item = artifacts.get(phase)
++        outcome = host_results.get(phase, "<unknown>")
++        if item and outcome in RESULTS:
++            try:
++                result = inspect_job(item[0], phase, identity, paths, outcome)
++            except (EvidenceError, OSError, TypeError, ValueError, AttributeError, KeyError, OverflowError):
++                result = dict(status="EVIDENCE FAILURE", github_result=outcome,
++                              issues=["Malformed, missing or corrupt job evidence"], commands=[], findings=[])
++        else:
++            result = dict(status="NOT RUN" if outcome in ("cancelled", "skipped") else "EVIDENCE FAILURE",
++                          github_result=outcome, issues=[artifact_issues.get(phase, "Current-attempt artifact unavailable")],
++                          commands=[], findings=[])
++        result["artifact_id"] = item[1] if item else None
++        if worker_metadata is not None:
++            metadata = worker_metadata.get(phase)
++            result["github_job"] = metadata
++            if not metadata or metadata["conclusion"] != outcome:
++                result["issues"].append("Completed same-attempt GitHub worker identity is missing or inconsistent")
++                if result["status"] not in ("NOT RUN", "FAIL", "BLOCKED"):
++                    result["status"] = "EVIDENCE FAILURE"
++        jobs[phase] = result
++    source_digests = {j["source_files_sha256"] for j in jobs.values() if j.get("source_files_sha256")}
++    issues = ["Jobs disagree on their source-file inventory"] if len(source_digests) > 1 else []
++    if not source_digests:
++        issues.append("No measured source-file inventory")
++    dispositions = {j["status"] for j in jobs.values()}
++    overall = ("EVIDENCE FAILURE" if issues or "EVIDENCE FAILURE" in dispositions else
++               "FAIL" if "FAIL" in dispositions else "BLOCKED" if "BLOCKED" in dispositions else
++               "NOT RUN" if "NOT RUN" in dispositions else "PASS")
++    fingerprints = sorted({f["fingerprint"] for j in jobs.values() for f in j["findings"]})
++    return dict(format=FORMAT, identity=identity, git_diff_paths=paths, jobs=jobs,
++                issues=issues, overall=overall, failure_fingerprints=fingerprints,
++                qualification={"classification": "Runtime Failure", "disposition": "BLOCKED",
++                               "execution": "NOT RUN", "U2": "OPEN", "U3": "NOT ACTIVATED", "U4": "NOT ACTIVATED"})
++
++
++def render(report):
++    def safe(value):
++        escaped = html.escape(redact(value)).translate(str.maketrans({
++            "|": "&#124;", "`": "&#96;", "[": "&#91;", "]": "&#93;", "@": "&#64;",
++        }))
++        return escaped.replace("\n", "<br>")
++    identity = report["identity"]
++    link = f"https://github.com/{REPOSITORY}/actions/runs/{identity['run_id']}/attempts/{identity['attempt']}"
++    lines = ["# RAHAL Post-Push Review", "", f"**Overall: {report['overall']}**", "",
++             *(f"- {key}: `{safe(value)}`" for key, value in identity.items()),
++             f"- [GitHub Actions run and jobs]({link})", "",
++             "Native qualification: **Runtime Failure / BLOCKED / NOT RUN**. U2 OPEN; U3/U4 inactive.", ""]
++    lines += [f"- Evidence issue: {safe(text)}" for text in report["issues"]]
++    for phase, job in report["jobs"].items():
++        lines += ["", f"## {phase.title()}: {job['status']}", f"- GitHub job result: `{safe(job['github_result'])}`"]
++        if metadata := job.get("github_job"):
++            lines.append(f"- [Worker job {metadata['id']}](https://github.com/{REPOSITORY}/actions/runs/{identity['run_id']}/job/{metadata['id']})")
++        if job["artifact_id"]:
++            lines.append(f"- [Original raw evidence](https://github.com/{REPOSITORY}/actions/runs/{identity['run_id']}/artifacts/{job['artifact_id']})")
++        for label in ("source_manifest_sha256", "source_files_sha256", "toolchain"):
++            if job.get(label):
++                lines.append(f"- {label}: `{safe(job[label])}`")
++        lines += [f"- Missing/invalid evidence: {safe(text)}" for text in job["issues"]]
++        if job["commands"]:
++            lines += ["", "| Receipt | Status | Exit | Seconds | Test counts |", "|---|---|---:|---:|---|"]
++        for row in job["commands"]:
++            counts = row["counts"]
++            label = ", ".join(f"{key}: {value}" for key, value in counts.items()) if counts else (
++                "UNKNOWN" if expected_test_counts(row["command"]) else "Not a test command")
++            lines.append(f"| `{row['receipt']}` | {row['status']} | {row['exit_code']} | {row['duration_seconds']} | {label} |")
++        for finding in job["findings"]:
++            lines += ["", f"- **{safe(finding['id'])}**: {safe(finding['classification'])} / {safe(finding['disposition'])}; "
++                      f"{safe(finding['execution_status'])}; `{safe(finding['fingerprint'])}`",
++                      f"  - Signature: {safe(finding['observed_symptom'][:1600])}",
++                      f"  - Original classification: {safe(finding.get('original_machine_classification'))}",
++                      f"  - Raw reference: {safe(finding['references'].get('log') or finding['references'].get('receipt'))}"]
++    next_step = ("No repair indicated." if report["overall"] == "PASS" else
++                 "Review the original evidence and missing prerequisites before any new execution. "
++                 "Classifications are provisional; this report grants no repair, rerun or qualification authority.")
++    return "\n".join(lines + ["", "## Next step", next_step, ""])
++
++
++def write_report(root, report):
++    root.mkdir()
++    report_data = (json.dumps(report, indent=2) + "\n").encode()
++    markdown = render(report).encode()
++    for name, data in (("post-push-review.md", markdown), ("post-push-review.json", report_data)):
++        (root / name).write_bytes(data)
++    (root / "SHA256SUMS").write_text(f"{digest(markdown)}  post-push-review.md\n{digest(report_data)}  post-push-review.json\n")
++    return markdown
++
++
++def workflow():
++    if (os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("GITHUB_EVENT_NAME") != "push"
++            or os.getenv("GITHUB_REPOSITORY", "").lower() != REPOSITORY
++            or os.getenv("GITHUB_REF_NAME") != CONFIG["branch"] or os.getenv("GITHUB_WORKFLOW") != WORKFLOW):
++        raise EvidenceError("Not an authorized development push workflow")
++    out = output_dir()
++    sha, run_id, attempt = (os.environ[key] for key in ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"))
++    identity = identity_from_checkout(run_id, attempt, sha)
++    results = {name: os.getenv(f"NEEDS_{name.upper()}", "") for name in PHASES}
++    items, problems = {}, {}
++    try:
++        index = artifact_index(run_id)
++    except EvidenceError as error:
++        index = []
++        problems.update({phase: str(error) for phase in PHASES})
++    for phase in PHASES:
++        try:
++            if phase in problems:
++                continue
++            path = out / phase
++            aid = download(raw_name(phase, run_id, attempt), index, path)
++            items[phase] = (path, aid)
++        except (EvidenceError, OSError, zipfile.BadZipFile, RuntimeError) as error:
++            problems[phase] = str(error) if isinstance(error, EvidenceError) else "Raw artifact could not be opened"
++    try:
++        paths = changed_paths()
++    except (OSError, ValueError, RuntimeError):
++        paths = None
++        problems.update({phase: "Cannot prove the push comparison base; totals are not verified" for phase in PHASES})
++        items = {}
++    try:
++        metadata = worker_jobs(run_id, attempt, sha, PHASES)
++    except EvidenceError:
++        metadata = {}
++    report = review(identity, paths, results, items, problems, metadata)
++    markdown = write_report(out / "report", report)
++    if summary := os.getenv("GITHUB_STEP_SUMMARY"):
++        with open(summary, "ab") as stream:
++            stream.write(markdown)
++    return 0 if report["overall"] == "PASS" else 1
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("mode", choices=["workflow"])
++    parser.parse_args()
++    try:
++        raise SystemExit(workflow())
++    except (EvidenceError, OSError, KeyError, subprocess.SubprocessError) as error:
++        parser.exit(2, redact(error) + "\n")
+diff --git a/scripts/ci/test_post_push.py b/scripts/ci/test_post_push.py
+new file mode 100644
+index 0000000..d07ea56
+--- /dev/null
++++ b/scripts/ci/test_post_push.py
+@@ -0,0 +1,313 @@
++"""Offline original-evidence fixtures; never execute application suites or GitHub writes."""
++import copy
++import io
++import json
++import os
++from pathlib import Path
++import shutil
++import tempfile
++import unittest
++from unittest.mock import patch
++import zipfile
++
++import dev_feedback as session
++from github_ci import EvidenceError, REPOSITORY, WORKFLOW, extract, raw_name, report_name, worker_jobs
++import post_push as review
++from run import CONFIG, component_plan, required_commands
++from triage import build_packet
++
++IDENTITY = dict(repository=REPOSITORY, branch=CONFIG["branch"], commit="a" * 40, tree="b" * 40,
++                run_id="234", attempt="1", workflow=WORKFLOW, dependency_sha256="c" * 64)
++OK = "    Tests  4 passed (4)\n"
++FAIL = "AssertionError: expected stable fixture\n    Tests  1 failed | 3 passed (4)\n"
++
++
++def write_json(path, value):
++    path.write_text(json.dumps(value, sort_keys=True) + "\n")
++
++
++def seal(root):
++    (root / "SHA256SUMS").write_text("".join(
++        f"{review.digest(p.read_bytes())}  {p.name}\n"
++        for p in sorted(root.iterdir()) if p.name != "SHA256SUMS"))
++
++
++def fixture(root, phase, paths, *, status=None, failing=None, test_log=None, attempt=None):
++    root.mkdir()
++    ident = {**IDENTITY, "attempt": attempt or IDENTITY["attempt"]}
++    groups, native = component_plan(paths)
++    blocker = phase == "component" and native
++    commands = required_commands(phase, paths)
++    install = required_commands("install", paths)
++    host = status or ("failure" if failing is not None or blocker else "success")
++    write_json(root / "tooling-identity.json", {
++        "head": {"exit": 0, "value": ident["commit"]},
++        "tree": {"exit": 0, "value": ident["tree"]},
++        "dependency_sha256": ident["dependency_sha256"],
++        "node": {"exit": 0, "value": "v" + CONFIG["tooling_node"]},
++        "pnpm": {"exit": 0, "value": CONFIG["pnpm"]},
++        "role": "ORDINARY_CI_TOOLING_NOT_QUALIFICATION", "python": "3.12.0",
++        "platform": "linux", "U2": "OPEN", "UNIT_CLOSED": False,
++    })
++    write_json(root / "source-manifest.json", {
++        "identity": {"head_commit": ident["commit"], "head_tree": ident["tree"]},
++        "files": {"pnpm-lock.yaml": {"sha256": ident["dependency_sha256"]},
++                  "synthetic-record.ts": {"sha256": "e" * 64}},
++    })
++    (root / "source-manifest-verification.log").write_text("Fixture manifest verified\n")
++    write_json(root / "failure-summary.json", dict(source_manifest_verified=True, job_status=host))
++    write_json(root / "install-selection.json", dict(changed_paths=paths, commands=install, status="COMPLETED"))
++    write_json(root / f"{phase}-selection.json", dict(
++        changed_paths=paths, selected_components=groups, commands=commands,
++        status="FAILED_OR_BLOCKED" if failing is not None or blocker else "COMPLETED" if commands else "NOT_APPLICABLE",
++    ))
++    if blocker:
++        write_json(root / "component-blocked-0.json", {
++            "status": "BLOCKED_NOT_RUN", "classification": "Runtime Failure",
++            "classification_disposition": "BLOCKED", "reason": "Approved U2 runtime absent",
++        })
++    for prefix, steps in (("install", install), (phase, commands)):
++        for index, command in enumerate(steps):
++            name = f"{prefix}-{index:02d}"
++            failed = prefix == phase and failing == index
++            output = test_log if test_log is not None and review.expected_test_counts(command) else (
++                FAIL if failed else OK if review.expected_test_counts(command) else "Synthetic success\n")
++            (root / (name + ".log")).write_text(output)
++            write_json(root / (name + ".json"), dict(
++                name=name, exit_code=int(failed), duration_seconds=.125, command=command,
++                log_sha256=review.digest(output.encode()), retries=0,
++            ))
++    write_json(root / "triage-packet.json", build_packet(root, {
++        **ident, "job": phase, "step": "fixture",
++    }))
++    seal(root)
++    return host
++
++
++class PostPushTests(unittest.TestCase):
++    def setUp(self):
++        self.tmp = tempfile.TemporaryDirectory()
++        self.addCleanup(self.tmp.cleanup)
++        self.root = Path(self.tmp.name)
++
++    def group(self, paths, options=None):
++        return {phase: (self.root / phase, index + 100)
++                for index, phase in enumerate(review.PHASES)}, {
++            phase: fixture(self.root / phase, phase, paths, **(options or {}).get(phase, {}))
++            for phase in review.PHASES}
++
++    def verdict(self, paths, options=None):
++        artifacts, outcomes = self.group(paths, options)
++        return review.review(IDENTITY, paths, outcomes, artifacts)
++
++    def test_exact_bound_pass_and_result_counts(self):
++        report = self.verdict(["artifacts/api-server/src/routes/map.ts"])
++        self.assertEqual(report["overall"], "PASS")
++        self.assertEqual(report["jobs"]["component"]["status"], "NOT APPLICABLE")
++        self.assertEqual(report["jobs"]["integration"]["commands"][1]["counts"]["total"], 4)
++        self.assertIn("Runtime Failure / BLOCKED / NOT RUN", review.render(report))
++        self.assertIn("Original raw evidence", review.render(report))
++
++    def test_original_failed_receipt_and_provisional_fingerprint(self):
++        # The first Fast test command is sync_skills=False and validate=False;
++        # the manifest test is index 5.
++        report = self.verdict(["artifacts/api-server/src/routes/map.ts"], {"fast": {"failing": 5}})
++        finding = report["jobs"]["fast"]["findings"][0]
++        self.assertEqual(report["overall"], "FAIL")
++        self.assertIn("AssertionError", finding["observed_symptom"])
++        self.assertNotEqual(finding["disposition"], "CONFIRMED")
++        self.assertEqual(len(report["failure_fingerprints"]), 1)
++
++    def test_native_blocker_is_not_success_or_a_test(self):
++        report = self.verdict([".github/workflows/rahal-post-push.yml"])
++        self.assertEqual(report["overall"], "BLOCKED")
++        finding = report["jobs"]["component"]["findings"][0]
++        self.assertEqual((finding["classification"], finding["disposition"], finding["execution_status"]),
++                         ("Runtime Failure", "BLOCKED", "NOT RUN"))
++
++    def test_mixed_attempt_cannot_pass(self):
++        report = self.verdict(["docs/scope.md"], {"component": {"attempt": "2"}})
++        self.assertEqual(report["overall"], "EVIDENCE FAILURE")
++        self.assertIn("another source, job or attempt", str(report["jobs"]["component"]["issues"]))
++
++    def test_unavailable_and_cancelled_jobs_are_distinct(self):
++        result = review.review(IDENTITY, None, {"fast": "failure", "component": "skipped",
++                                                "integration": "cancelled"}, {})
++        self.assertEqual(result["overall"], "EVIDENCE FAILURE")
++        self.assertEqual(result["jobs"]["fast"]["status"], "EVIDENCE FAILURE")
++        self.assertEqual(result["jobs"]["component"]["status"], "NOT RUN")
++        self.assertEqual(result["jobs"]["integration"]["status"], "NOT RUN")
++
++    def test_corrupt_pass_log_and_forged_pass_receipt_refused(self):
++        paths = ["docs/scope.md"]
++        artifacts, outcomes = self.group(paths)
++        (self.root / "fast" / "install-00.log").write_text("Changed after checksum\n")
++        result = review.review(IDENTITY, paths, outcomes, artifacts)
++        self.assertEqual(result["overall"], "EVIDENCE FAILURE")
++        seal(self.root / "fast")
++        result = review.review(IDENTITY, paths, outcomes, artifacts)
++        self.assertIn("original command/log/digest", str(result["jobs"]["fast"]["issues"]))
++
++    def test_different_commit_tree_and_inventory_do_not_pass(self):
++        paths = ["docs/scope.md"]
++        artifacts, outcomes = self.group(paths)
++        path = self.root / "fast" / "source-manifest.json"
++        value = json.loads(path.read_text())
++        value["identity"]["head_tree"] = "0" * 40
++        value["files"]["unexpected"] = {"sha256": "d" * 64}
++        write_json(path, value)
++        seal(path.parent)
++        result = review.review(IDENTITY, paths, outcomes, artifacts)
++        self.assertEqual(result["overall"], "EVIDENCE FAILURE")
++        self.assertIn("Jobs disagree", str(result["issues"]))
++
++    def test_required_test_counts_missing_or_skipped_are_not_pass(self):
++        for text in ("PASS\n", "    Tests  3 passed (4)\n", "    Tests  3 passed | 1 skipped (4)\n"):
++            with self.subTest(text=text):
++                # Test success with no complete runner evidence is not sufficient.
++                root = Path(tempfile.mkdtemp(dir=self.root))
++                fixture(root / "fast", "fast", ["docs/scope.md"], test_log=text)
++                result = review.inspect_job(root / "fast", "fast", IDENTITY, ["docs/scope.md"], "success")
++                self.assertEqual(result["status"], "EVIDENCE FAILURE")
++                self.assertTrue(result["incomplete_test_counts"])
++
++    def test_runner_counts_support_real_tap_and_unittest(self):
++        tap = "# tests 3\n# pass 1\n# fail 1\n# skipped 1\n# todo 0\n# cancelled 0\n"
++        self.assertEqual(review.test_counts(tap)["total"], 3)
++        self.assertEqual(review.test_counts("Ran 6 tests in 0.05s\n\nOK\n")["passed"], 6)
++        self.assertEqual(review.test_counts("Ran 6 tests in 0.05s\n\nFAILED (failures=1, skipped=2)\n")["passed"], 3)
++        self.assertIsNone(review.test_counts(OK + OK))
++
++    def test_workflow_always_writes_summary_and_report_after_missing_job(self):
++        paths = ["docs/scope.md"]
++        artifacts, outcomes = self.group(paths)
++        work = self.root / "work"
++        work.mkdir()
++        summary = self.root / "summary.md"
++        def mocked_download(name, _, path):
++            for phase, (fixture_path, index) in artifacts.items():
++                if name == raw_name(phase, "234", "1") and phase != "integration":
++                    shutil.copytree(fixture_path, path)
++                    return index
++            raise EvidenceError("Artifact unavailable")
++        env = dict(GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="push", GITHUB_REPOSITORY=REPOSITORY,
++                   GITHUB_REF_NAME=CONFIG["branch"], GITHUB_WORKFLOW=WORKFLOW, GITHUB_SHA=IDENTITY["commit"],
++                   GITHUB_RUN_ID="234", GITHUB_RUN_ATTEMPT="1", GITHUB_STEP_SUMMARY=str(summary),
++                   **{f"NEEDS_{k.upper()}": v for k, v in outcomes.items()})
++        with patch.dict(os.environ, env, clear=True), patch.object(review, "output_dir", return_value=work), \
++                patch.object(review, "identity_from_checkout", return_value=IDENTITY), \
++                patch.object(review, "artifact_index", return_value=[]), patch.object(review, "changed_paths", return_value=paths), \
++                patch.object(review, "worker_jobs", return_value={}), \
++                patch.object(review, "download", side_effect=mocked_download):
++            self.assertEqual(review.workflow(), 1)
++        self.assertEqual(review.checksums(work / "report")["post-push-review.md"],
++                         review.digest(summary.read_bytes()))
++        self.assertIn("Artifact unavailable", summary.read_text())
++
++    def test_download_zip_refuses_path_traversal(self):
++        data = io.BytesIO()
++        with zipfile.ZipFile(data, "w") as zipped:
++            zipped.writestr("../tooling-identity.json", "{}")
++        with self.assertRaises(EvidenceError):
++            extract(data.getvalue(), self.root / "out")
++        self.assertFalse((self.root / "out").exists())
++
++    def test_stale_tip_stops_before_running_or_downloading(self):
++        with patch.object(session, "ref", return_value="9" * 40), patch.object(session, "collection") as actions:
++            with self.assertRaisesRegex(EvidenceError, "moved"):
++                session.wait_run(IDENTITY["commit"], 0, "9" * 40)
++            actions.assert_not_called()
++
++    def test_job_api_refuses_a_worker_from_an_older_attempt(self):
++        metadata = {"id": 9, "name": "fast / fast", "head_sha": IDENTITY["commit"], "run_id": 234,
++                    "run_attempt": 1, "status": "completed", "conclusion": "success"}
++        with patch("github_ci.collection", return_value=[metadata]):
++            self.assertEqual(worker_jobs("234", "1", IDENTITY["commit"], review.PHASES)["fast"]["id"], 9)
++            with self.assertRaisesRegex(EvidenceError, "not unique, completed and bound"):
++                worker_jobs("234", "2", IDENTITY["commit"], review.PHASES)
++
++    def test_handoff_rebuilds_report_from_same_attempt_without_git_write(self):
++        paths = ["docs/scope.md"]
++        bundles, outcomes = self.group(paths)
++        workers = {phase: {"id": index + 900, "name": f"{phase} / {phase}", "conclusion": outcomes[phase]}
++                   for index, phase in enumerate(review.PHASES)}
++        published = self.root / "server-report"
++        review.write_report(published, review.review(IDENTITY, paths, outcomes, bundles, worker_metadata=workers))
++        run = {"id": 234, "run_attempt": 1, "conclusion": "success", "status": "completed", "head_sha": IDENTITY["commit"]}
++        def download(name, _, destination, *arg):
++            if name == report_name("234", "1"):
++                shutil.copytree(published, destination)
++                return 120
++            for phase, (fixture_dir, artifact_id) in bundles.items():
++                if name == raw_name(phase, "234", "1"):
++                    shutil.copytree(fixture_dir, destination)
++                    return artifact_id
++            raise AssertionError(name)
++        with patch.object(session, "wait_run", return_value=run), \
++                patch.object(session, "identity_from_checkout", return_value=IDENTITY), \
++                patch.object(session, "api", side_effect=[{"sha": IDENTITY["commit"], "tree": {"sha": IDENTITY["tree"]}}, run]), \
++                patch.object(session, "worker_jobs", return_value=workers), \
++                patch.object(session, "artifact_index", return_value=[]), patch.object(session, "download", side_effect=download), \
++                patch.object(session, "ref", side_effect=[IDENTITY["commit"], "f" * 40]), \
++                patch.object(session, "git") as git:
++            result = session.read_run(IDENTITY["commit"], self.root / "handoff", 0, "f" * 40)
++            git.assert_not_called()  # identity measurement is mocked above; neither path can mutate Git.
++        self.assertEqual(result, "PASS")
++        receipt = json.loads((self.root / "handoff/handoff-receipt.json").read_text())
++        self.assertTrue(receipt["remote_tip_verified"])
++        self.assertFalse(receipt["pushed_base_verified"])
++
++    def test_reviewed_publication_uses_only_candidate_to_dev_ref(self):
++        sha, base, main = IDENTITY["commit"], "f" * 40, "e" * 40
++        plan = {"base": base, "main": main, "sha": sha, "outgoing_touched_paths": ["scripts/ci/run.py"]}
++        digest = review.digest(json.dumps(plan, sort_keys=True).encode())
++        out = self.root / "approved"
++        with patch.object(session, "publication_plan", return_value=plan), \
++                patch.object(session.subprocess, "run") as push, patch.object(session, "read_run", return_value="FAIL"), \
++                patch.object(session, "ref", side_effect=[sha, main]):
++            push.return_value.returncode, push.return_value.stdout, push.return_value.stderr = 0, b"", b""
++            self.assertEqual(session.publish(out, digest, sha, 0, 0), "FAIL")
++            args = push.call_args.args[0]
++            self.assertEqual(args[-2:], ["origin", f"{sha}:{session.BRANCH_REF}"])
++            self.assertNotIn("--force", args)
++            push.assert_called_once()
++        self.assertTrue((out / "round-0" / "reviewed-publication.json").is_file())
++
++    def test_repair_cap_is_applied_before_any_git_or_network_action(self):
++        with patch.object(session, "publication_plan") as plan:
++            with self.assertRaisesRegex(EvidenceError, "three repair"):
++                session.publish(self.root, "1" * 64, IDENTITY["commit"], 4, 0)
++            plan.assert_not_called()
++
++    def write_handoff(self, index, report, *, complete=True):
++        out = self.root / f"round-{index}" / "handoff"
++        out.mkdir(parents=True)
++        write_json(out / "verified-report.json", report)
++        write_json(out / "handoff-receipt.json", {
++            "complete": complete, "pushed_base_verified": True, "remote_tip_verified": True,
++            "report_sha256": review.digest((out / "verified-report.json").read_bytes()),
++        })
++
++    def test_repair_needs_independent_scope_and_stops_on_repetition_or_protected_paths(self):
++        report = self.verdict(["artifacts/api-server/src/routes/map.ts"], {"fast": {"failing": 5}})
++        self.write_handoff(0, report)
++        plan = {"base": report["identity"]["commit"], "outgoing_touched_paths": ["scripts/ci/run.py"]}
++        decision = {"approved_scope": True, "locally_verified": True,
++                    "protected_or_owner_decision_required": False,
++                    "confirmed_fingerprints": report["failure_fingerprints"],
++                    "reviewer_evidence": "Offline test decision only"}
++        session.eligible_repair(self.root, 1, plan, decision)
++        with self.assertRaisesRegex(EvidenceError, "Independent confirmed"):
++            session.eligible_repair(self.root, 1, plan, {})
++        protected = {**plan, "outgoing_touched_paths": ["artifacts/api-server/src/routes/healthIntelligence.ts"]}
++        with self.assertRaisesRegex(EvidenceError, "Protected"):
++            session.eligible_repair(self.root, 1, protected, decision)
++        upcoming = copy.deepcopy(report)
++        upcoming["identity"]["commit"] = "9" * 40
++        self.write_handoff(1, upcoming)
++        with self.assertRaisesRegex(EvidenceError, "Unchanged failure fingerprint"):
++            session.eligible_repair(self.root, 2, {**plan, "base": "9" * 40}, decision)
++
++
++if __name__ == "__main__":
++    unittest.main()

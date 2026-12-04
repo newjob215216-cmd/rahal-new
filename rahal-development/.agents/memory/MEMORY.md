@@ -1,0 +1,17 @@
+- [Expo web preview in Replit](expo-web-preview.md) — use CI mode; on external ports, account for a portless proxy Host and exact Expo asset origin.
+- [Development App Storage binding](development-app-storage.md) — the bucket's display name is not necessarily its provider Bucket ID; bind only a verified ID.
+- [Main development workflow](main-development-workflow.md) — develop directly in Main; migrations need separate authorization; preserve the U1 → U2 → U3 → U4 gates.
+- [Native mapping identity](native-mapping-identity.md) — preserve maps/stat device discrepancies; pathname/hash equality cannot replace exact backing-object proof.
+- [Nix evaluation side effects](nix-evaluation-side-effects.md) — even offline evaluation may initialize or migrate its store before evaluating; do not assume read-only behavior.
+- [Native addon ABI qualification](native-addon-abi.md) — compile success is not load success under the frozen official Node; keep toolchain TLS ABI compatible without replacing runtime libraries.
+- [SQLite VFS qualification](sqlite-vfs-qualification.md) — exercise real same-engine WAL contention; synthetic callbacks can miss valid C truth values and normal lock retries.
+- [Read-only Git context](read-only-git-context.md) — native qualification environments are not interchangeable with Git's workspace context; never override a write guard for an audit.
+- [Frozen Node tooling](frozen-node-tooling.md) — distinguish runtime module detection and SQLite aliases from older declarations; syntax checks must actually strip TypeScript.
+- [Populated source proofs](populated-source-proofs.md) — optional input defaults can skip a binding consumer; verify the real model with every applicable source group.
+- [Dependency installation](dependency-installation.md) — a failed offline reinstall can remove existing tools; establish prerequisites before dependent checks.
+- [Local PostgreSQL network isolation](local-postgres-isolation.md) — preserve the runner UID and verify loopback-only networking before starting disposable integrations.
+- [Account deletion retention authority](account-deletion-retention.md) — distinguish account recovery, primary cleanup, lawful custody, processor confirmations, and backup expiry.
+- [Health concurrency authority](health-concurrency-authority.md) — Owner approved a narrow documentation/test correction, not a production retry or all-success redesign.
+- [Provider intent durability](provider-intent-durability.md) — pre-provider durability cannot depend on the grant; cold replay must preserve pending release identity until its final checkpoint.
+- [Constructor admission ordering](resource-constructor-admission.md) — JavaScript field initializers precede constructor checks; allocate tracked collections only after admission.
+- [Uncertainty and replay floors](uncertainty-and-replay-floors.md) — cleanup cannot make an uncertain commit retry-safe; later replay reads must retain authenticated floors.

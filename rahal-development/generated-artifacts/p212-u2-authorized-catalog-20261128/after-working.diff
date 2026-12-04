@@ -1,0 +1,96 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/boundedComparator.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/boundedComparator.node.ts
+index fb57941..7ead302 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/boundedComparator.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/boundedComparator.node.ts
+@@ -5,6 +5,7 @@ import { V2_COLUMNS,V2_DECLARATIONS,V2_TABLE_SQL,V2_INDEX_SQL,V2_INDEXES,V2_AUTO
+   V2_FOREIGN_KEYS,V2_METADATA } from './sqlite.node.ts';
+ import { BoundedV2PhysicalObservation, assertBoundedObservation, type BinaryCell, A23_REGISTRY_TOTALS } from './boundedObservation.node.ts';
+ import { sameStreamingSql } from './boundedSqlTokens.node.ts';
++import { catalogColumnAttributes } from './catalogColumnAttributes.node.ts';
+ type Expected=string|number|null;
+ const tableNames=Object.keys(V2_COLUMNS) as (keyof typeof V2_COLUMNS)[];
+ const allIndexes=[...V2_INDEXES,...V2_AUTOINDEXES];
+@@ -28,15 +29,7 @@ const objectManifest=[
+ const textBytes=new Map<string,Buffer>(); // STATIC expected strings only; never inserted from observed data
+ function expectedText(s:string){let b=textBytes.get(s);if(!b){b=Buffer.from(s,'utf8');textBytes.set(s,b);}return b;}
+ const text=(b:Uint8Array)=>({length:b.length,byte:(i:number)=>b[i]});
+-const columnManifest=tableNames.map(t=>V2_DECLARATIONS[t].map((d,cid)=>{
+-  // IS NOT NULL predicates inside a generated CASE are not column constraints.
+-  // Frozen declarations place their constraints before GENERATED ALWAYS.
+-  // Do not inherit the structural adapter's whole-string substring error for
+-  // purged_discovery_marker; require its actual SQLite nullability exactly.
+-  const declaration=d.split(' GENERATED ALWAYS')[0];
+-  const [name,type]=declaration.split(' '),pk=declaration.includes('PRIMARY KEY')?1:0;
+-  return [cid,name,type,declaration.includes('NOT NULL')||(pk===1&&type!=='INTEGER')?1:0,null,pk,d.includes('GENERATED ALWAYS')?3:0] as Expected[];
+-}));
++const columnManifest=tableNames.map(t=>V2_DECLARATIONS[t].map(catalogColumnAttributes));
+ const fkManifest=tableNames.map(t=>V2_FOREIGN_KEYS.filter(f=>f.table===t).map(f=>
+   f.columns.map((c,n)=>[f.parent,c,f.parentColumns[n],f.onUpdate,f.onDelete,'NONE'] as Expected[])));
+ const listManifest=tableNames.map(t=>allIndexes.filter(i=>i.table===t).map(i=>
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/catalogStage.node.test.ts b/artifacts/rahal/lib/rawEvidence/persistence/catalogStage.node.test.ts
+index c1ae271..48b72f5 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/catalogStage.node.test.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/catalogStage.node.test.ts
+@@ -20,8 +20,9 @@ function fixture(): V2PhysicalObservation {
+     tables: (Object.keys(V2_COLUMNS) as (keyof typeof V2_COLUMNS)[]).map(name => ({
+       name,
+       columns: V2_DECLARATIONS[name].map((d, cid) => {
+-        const [column, type] = d.split(' '), pk = d.includes('PRIMARY KEY') ? 1 : 0;
+-        return { cid, name: column, type, notnull: d.includes('NOT NULL') || (pk === 1 && type !== 'INTEGER') ? 1 : 0,
++        const constraint = d.split(' GENERATED ALWAYS')[0];
++        const [column, type] = constraint.split(' '), pk = constraint.includes('PRIMARY KEY') ? 1 : 0;
++        return { cid, name: column, type, notnull: constraint.includes('NOT NULL') || (pk === 1 && type !== 'INTEGER') ? 1 : 0,
+           dflt_value: null, pk, hidden: d.includes('GENERATED ALWAYS') ? 3 : 0 };
+       }),
+       foreignKeys: V2_FOREIGN_KEYS.filter(f => f.table === name).flatMap((f, id) =>
+@@ -45,6 +46,23 @@ const u2 = 'U2_PRE_ENFORCEMENT', u3 = 'U3_ENFORCEMENT';
+ const compareU2 = (observation: unknown) => compareV2CatalogStage(u2, { stage: u2, observation });
+ const compareU3 = (observation: unknown) => compareV2CatalogStage(u3, { stage: u3, observation });
+ 
++test('catalog: generated CASE predicates do not imply NOT NULL or permit a changed expression', () => {
++  const actual = fixture();
++  const journal = actual.tables.find(t => t.name === 'invocation_evidence')!;
++  const marker = journal.columns.find(c => c.name === 'purged_discovery_marker')!;
++  assert.equal(marker.notnull, 0);
++  assert.equal(marker.hidden, 3);
++  assert.equal(compareU2(actual).status, 'BASELINE_MATCH');
++  marker.notnull = 1;
++  assert.deepEqual(compareU2(actual).differences, ['COLUMN_ATTRIBUTES:invocation_evidence']);
++  marker.notnull = 0;
++  const schema = actual.schema.find(r => r.name === 'invocation_evidence' && r.type === 'table')!;
++  const original = schema.sql!;
++  assert.match(original, /IS NOT NULL/);
++  schema.sql = original.replace('IS NOT NULL', 'IS NULL');
++  assert.deepEqual(compareU2(actual).differences, ['SCHEMA_SQL:invocation_evidence']);
++});
++
+ test('u2-a4: trigger-free DDL can match only the pre-enforcement baseline', () => {
+   const actual = fixture();
+   assert.equal(actual.schema.length, 63);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.ts
+index 69ca133..bd5cca7 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.ts
+@@ -12,6 +12,7 @@ import { V2_DESIGN_GUARD_SPECIFICATION } from './guardSpecification.node.ts';
+ import {openStoreConnection29,prepareGuardianRegistration413,type PrivateConnection29} from './privateConnectionA29.node.ts';
+ import type {CompiledOperation29} from './operationBoundaryA29.node.ts';
+ import { withInspectionCleanup } from './inspectionCleanup.node.ts';
++import { catalogColumnAttributes } from './catalogColumnAttributes.node.ts';
+ 
+ interface StatementApi {
+   run(...v: Binding[]): { changes: number | bigint };
+@@ -1263,13 +1264,7 @@ export function compareV2PhysicalCatalog(value: unknown) {
+     const tables = actual.tables.filter(t => t.name === name);
+     if (tables.length !== 1) { differences.add(`TABLE_INSPECTION:${name}`); continue; }
+     const table = tables[0];
+-    const columns = V2_DECLARATIONS[name].map((d, cid) => {
+-      const [column, type] = d.split(' ');
+-      const pk = d.includes('PRIMARY KEY') ? 1 : 0;
+-      // STRICT text PKs are implicitly NOT NULL; INTEGER PRIMARY KEY aliases rowid.
+-      return [cid, column, type, d.includes('NOT NULL') || (pk === 1 && type !== 'INTEGER') ? 1 : 0,
+-        null, pk, d.includes('GENERATED ALWAYS') ? 3 : 0];
+-    });
++    const columns = V2_DECLARATIONS[name].map(catalogColumnAttributes);
+     if (!same(table.columns.map(c => [c.cid, c.name, c.type, c.notnull, c.dflt_value, c.pk, c.hidden]), columns)) {
+       differences.add(`COLUMN_ATTRIBUTES:${name}`);
+     }

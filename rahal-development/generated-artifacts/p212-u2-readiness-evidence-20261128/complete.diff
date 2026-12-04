@@ -1,0 +1,448 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionProcessA24.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionProcessA24.node.ts
+index 2d60c17..078bd04 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionProcessA24.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionProcessA24.node.ts
+@@ -1,4 +1,5 @@
+ import { childEnvironment } from './childEnvironment.node.ts';
++import { boundedReadinessEvidence24 } from './readinessEvidenceA24.node.ts';
+ /** Bundled immutable process entry only. No workspace imports at runtime. */
+ import { createHash } from 'node:crypto';
+ import { closeSync,constants,fstatSync,openSync,readFileSync,readSync,readlinkSync,writeSync } from 'node:fs';
+@@ -127,6 +128,7 @@ async function worker(){
+   // Immutable worker code reaches this only after every statement and DB close.
+   const probes=c.fault==='probes'?runA24WorkerProbes(captured):undefined;
+   const boundary=c.fault==='probes'?n.probe():undefined;
++  const json=boundedReadinessEvidence24;
+   const evidence=Buffer.from(json({workerBootstrap,sqliteIdentity,shm,closedStatementsAndDatabase:true,probes,boundary}));
+   insist(evidence.length<=65536,'A24_READY_BOUND');
+   const prefix=Buffer.alloc(4);prefix.writeUInt32BE(evidence.length);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.test.ts b/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.test.ts
+index 0581cee..aef7fa0 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.test.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.test.ts
+@@ -6,11 +6,13 @@ import {CATALOG_BOUNDS28} from './inspectionLimitsA33.node.ts';
+ import {CATALOG_PAYLOAD_SOURCES34,resourceProof34,READER_LIFETIMES34,
+   type CatalogPayloadSources34} from './resourceProofA34.node.ts';
+ import {requireA22MemoryAdmission} from './inspectionMemory.node.ts';
+-import {PROCESS_PAYLOAD_SOURCES34} from './resourceCatalogProofA34.node.ts';
++import {PROCESS_PAYLOAD_SOURCES34,READINESS_PAYLOAD_SOURCES34,historicalProcessSource34,
++  type ReadinessEvidenceProof34} from './resourceCatalogProofA34.node.ts';
++import {boundedReadinessEvidence24,A24_READY_BYTES,A24_READY_DEPTH,A24_READY_VISITS} from './readinessEvidenceA24.node.ts';
+ 
+ // Read source text only. No database, native module, worker, filesystem
+ // allocation witness or GC experiment. These tests establish source facts.
+-const sources=Object.fromEntries(Object.keys({...CATALOG_PAYLOAD_SOURCES34,...PROCESS_PAYLOAD_SOURCES34}).map(file=>
++const sources=Object.fromEntries(Object.keys({...CATALOG_PAYLOAD_SOURCES34,...PROCESS_PAYLOAD_SOURCES34,...READINESS_PAYLOAD_SOURCES34}).map(file=>
+   [file,readFileSync(new URL('./'+file,import.meta.url),'utf8')])) as CatalogPayloadSources34;
+ const proof=()=>resourceProof34(sources).catalogReaderPayload!;
+ const mutate=(file:keyof CatalogPayloadSources34,text:string)=>({...sources,[file]:text});
+@@ -130,8 +132,14 @@ test('Catalog payload rejects changed TypeScript limits without modifying import
+   assert.throws(()=>resourceProof34(mutate('inspectionLimitsA33.node.ts',variant)),/LIMIT_CONFLICT:ROWMAX/);
+ });
+ for(const file of Object.keys(CATALOG_PAYLOAD_SOURCES34) as (keyof typeof CATALOG_PAYLOAD_SOURCES34)[]){
+-  test('Catalog payload binds unchanged current input '+file,()=>{
+-    assert.equal(digest(sources[file]),CATALOG_PAYLOAD_SOURCES34[file]);
++  test('Catalog payload binds '+(file==='inspectionProcessA24.node.ts'?
++    'verified current and historical projection ':'unchanged current input ')+file,()=>{
++    const current=sources[file],accepted=file==='inspectionProcessA24.node.ts'?historicalProcessSource34(current):current;
++    assert.equal(digest(accepted),CATALOG_PAYLOAD_SOURCES34[file]);
++    if(file==='inspectionProcessA24.node.ts'){
++      assert.notEqual(digest(current),CATALOG_PAYLOAD_SOURCES34[file]);
++      assert.equal(digest(current),READINESS_PAYLOAD_SOURCES34[file]);
++    }
+     assert.throws(()=>resourceProof34(mutate(file,sources[file]+'\n')),/STALE_SOURCE_HASH/);
+   });
+ }
+@@ -284,7 +292,7 @@ test('A24 Supervisor accounting cannot grant A22/R39 or close a gate',()=>{
+ // A24 process/worker source-only checks. No process/protocol module execution.
+ const processProof=()=>proof().processWorker!;
+ const processFile='inspectionProcessA24.node.ts' as const;
+-const processSource=sources[processFile];
++const processSource=historicalProcessSource34(sources[processFile]);
+ const processTerm=(symbol:string)=>processProof().terms.find(t=>t.sourceSymbol===symbol)!;
+ test('A24 Process boundedText expression and default are parsed without an actor',()=>{
+   const t=processProof().textScratch;
+@@ -444,6 +452,8 @@ for(const file of Object.keys(PROCESS_PAYLOAD_SOURCES34) as (keyof typeof PROCES
+ }
+ test('A24 Process legacy source callers stay unbound, partial new bindings refuse',()=>{
+   const legacy=Object.fromEntries(Object.entries(sources).filter(([file])=>!(file in PROCESS_PAYLOAD_SOURCES34))) as CatalogPayloadSources34;
++  delete (legacy as Record<string,unknown>)['readinessEvidenceA24.node.ts'];
++  (legacy as Record<string,string>)[processFile]=processSource;
+   assert.equal(resourceProof34(legacy).catalogReaderPayload!.processWorker,null);
+   assert.throws(()=>resourceProof34({...legacy,'inspectionEnvelopeA24.node.ts':sources['inspectionEnvelopeA24.node.ts']}),/SOURCE_INPUT/);
+ });
+@@ -460,3 +470,171 @@ test('A24 Process cannot admit A22, reserve R39 or close U2',()=>{
+   assert.equal(whole.U2,'OPEN');assert.equal(whole.U3,'NOT_ACTIVATED');assert.equal(whole.U4,'NOT_ACTIVATED');
+   assert.throws(()=>requireA22MemoryAdmission(Number.MAX_SAFE_INTEGER),/MAXIMUM_LIVE_UNPROVED/);
+ });
++
++// Pure serializer tests. No retained Process/Envelope/SQLite module is imported.
++const legacyJSON=(v:unknown)=>JSON.stringify(v,(_,x)=>typeof x==='bigint'?x.toString():x);
++const readiness=(v:unknown)=>boundedReadinessEvidence24(v).toString('utf8');
++const ordinaryEvidence=()=>({
++  workerBootstrap:{role:'worker',pid:123,membership:'0::/fixture',effective:{'memory.max':'536870912\n',
++    'memory.swap.max':'0\n'},maps:'fixture maps\n',before:'fixture status\n',
++    address:{baseline:123n,headroom:268435456n,ceiling:268435579n,soft:268435579n,hard:268435579n,after:123n}},
++  sqliteIdentity:Object.assign(Object.create(null),{version:'3.54.0',sourceId:'fixture-source-identity'}),
++  shm:{bytes:32768,device:1,inode:2,header:'00',walFrames:1},
++  closedStatementsAndDatabase:true,probes:undefined,boundary:undefined,
++});
++const readinessProof=()=>{
++  const p=processProof();assert.ok('readinessEvidence'in p);return p.readinessEvidence as ReadinessEvidenceProof34;
++};
++test('A24 Readiness ordinary Worker evidence matches the retained JSON contract',()=>{
++  const v=ordinaryEvidence();assert.equal(readiness(v),legacyJSON(v));
++  assert.deepEqual(JSON.parse(readiness(v)),JSON.parse(legacyJSON(v)));
++});
++test('A24 Readiness exact maximum UTF-8 message is accepted without truncation',()=>{
++  const v='x'.repeat(A24_READY_BYTES-2),b=boundedReadinessEvidence24(v);
++  assert.equal(b.byteLength,A24_READY_BYTES);assert.equal(b.buffer.byteLength,A24_READY_BYTES);
++  assert.equal(b.toString(),legacyJSON(v));
++});
++test('A24 Readiness one byte beyond the maximum is refused',()=>{
++  assert.throws(()=>boundedReadinessEvidence24('x'.repeat(A24_READY_BYTES-1)),/A24_READY_BOUND/);
++});
++test('A24 Readiness all control characters preserve JSON escapes',()=>{
++  const v=Array.from({length:32},(_,i)=>String.fromCharCode(i)).join('');
++  assert.equal(readiness(v),legacyJSON(v));
++});
++test('A24 Readiness quotes and backslashes are escaped in keys and values',()=>{
++  const v={'"\\':'"\\/\b\t\n\f\r'};assert.equal(readiness(v),legacyJSON(v));
++});
++test('A24 Readiness multibyte UTF-8 and line separators match native JSON',()=>{
++  const v='Türkçe Ελληνικά 日本語 \u2028\u2029';
++  assert.equal(readiness(v),legacyJSON(v));
++  assert.equal(boundedReadinessEvidence24(v).length,Buffer.byteLength(legacyJSON(v)));
++});
++test('A24 Readiness valid surrogate pairs use four UTF-8 bytes',()=>{
++  const v='\ud83d\ude00\ud800\udc00\udbff\udfff';assert.equal(readiness(v),legacyJSON(v));
++});
++test('A24 Readiness lone high and low surrogates preserve well-formed JSON',()=>{
++  for(const v of ['\ud800','\udfff','x\ud800y','\ud800\ud800\udc00\udfff'])
++    assert.equal(readiness(v),legacyJSON(v));
++});
++test('A24 Readiness every UTF-16 code unit matches native escaping and UTF-8',()=>{
++  for(let start=0;start<65536;start+=256){
++    const v=Array.from({length:256},(_,i)=>String.fromCharCode(start+i)).join('');
++    assert.equal(readiness(v),legacyJSON(v));
++  }
++});
++test('A24 Readiness BigInt replacer produces identical decimal strings',()=>{
++  for(const v of [0n,1n,-1n,2n**64n-1n,-(2n**128n),{n:123n,array:[-456n]}])
++    assert.equal(readiness(v),legacyJSON(v));
++});
++test('A24 Readiness BigInt conversion is bounded before decimal allocation',()=>{
++  const exact=10n**BigInt(A24_READY_BYTES-3);
++  assert.equal(readiness(exact).length,A24_READY_BYTES);
++  assert.throws(()=>boundedReadinessEvidence24(exact*10n),/A24_READY_BOUND/);
++  assert.equal(readiness(-(10n**3n)),legacyJSON(-1000n));
++});
++test('A24 Readiness undefined object properties are omitted, not emitted as null',()=>{
++  const v={a:undefined,b:null,c:{d:undefined,e:true}};assert.equal(readiness(v),legacyJSON(v));
++});
++test('A24 Readiness undefined and sparse array entries become null',()=>{
++  const v=[undefined,,null,[undefined]];assert.equal(readiness(v),legacyJSON(v));
++});
++test('A24 Readiness nonfinite numbers and negative zero match JSON semantics',()=>{
++  const v=[NaN,Infinity,-Infinity,-0,Number.MAX_VALUE,Number.MIN_VALUE,1e20,1e-7];
++  assert.equal(readiness(v),legacyJSON(v));
++});
++test('A24 Readiness cyclic graphs refuse but shared noncyclic references remain valid',()=>{
++  const v:Record<string,unknown>={};v.self=v;
++  assert.throws(()=>boundedReadinessEvidence24(v),/A24_READY_CYCLE/);
++  const shared={n:1};assert.equal(readiness([shared,shared]),legacyJSON([shared,shared]));
++});
++test('A24 Readiness excessive nesting refuses at the fixed ancestor-slot boundary',()=>{
++  let v:unknown=1;for(let i=0;i<A24_READY_DEPTH;i++)v=[v];
++  assert.equal(readiness(v),legacyJSON(v));
++  assert.throws(()=>boundedReadinessEvidence24([v]),/A24_READY_DEPTH/);
++});
++test('A24 Readiness unexpected object and array prototypes are rejected',()=>{
++  for(const v of [new Date(),new Map(),Object.create({}),Object.setPrototypeOf([],null),new Number(1)])
++    assert.throws(()=>boundedReadinessEvidence24(v),/A24_READY_PROTOTYPE/);
++  assert.equal(readiness(Object.assign(Object.create(null),{a:1})), '{"a":1}');
++});
++test('A24 Readiness functions and symbol values are rejected without callbacks',()=>{
++  for(const v of [()=>1,Symbol('x'),{n:()=>1},{n:Symbol('x')},[()=>1],[Symbol('x')]])
++    assert.throws(()=>boundedReadinessEvidence24(v),/A24_READY_TYPE/);
++  const v={a:1,[Symbol('ignored JSON key')]:2};assert.equal(readiness(v),legacyJSON(v));
++});
++test('A24 Readiness proxy, getter and toJSON callbacks are never invoked',()=>{
++  let calls=0;
++  const proxy=new Proxy({},{getPrototypeOf(){calls++;return Object.prototype;},ownKeys(){calls++;return [];}});
++  assert.throws(()=>boundedReadinessEvidence24(proxy),/A24_READY_PROXY/);
++  const getter=Object.defineProperty({},'a',{enumerable:true,get(){calls++;return 1;}});
++  assert.throws(()=>boundedReadinessEvidence24(getter),/A24_READY_ACCESSOR/);
++  const custom={toJSON(){calls++;return 1;}};
++  assert.throws(()=>boundedReadinessEvidence24(custom),/A24_READY_TO_JSON/);assert.equal(calls,0);
++});
++test('A24 Readiness traversal budget includes omitted undefined properties',()=>{
++  const v:Record<string,undefined>={};for(let i=0;i<A24_READY_VISITS;i++)v['p'+i]=undefined;
++  assert.throws(()=>boundedReadinessEvidence24(v),/A24_READY_VISITS/);
++});
++test('A24 Readiness oversized input never invokes whole-message JSON.stringify',()=>{
++  const saved=JSON.stringify;let calls=0;
++  JSON.stringify=((...args:unknown[])=>{calls++;return Reflect.apply(saved,JSON,args);}) as typeof JSON.stringify;
++  try{assert.throws(()=>boundedReadinessEvidence24({data:'x'.repeat(A24_READY_BYTES)}),/A24_READY_BOUND/);}
++  finally{JSON.stringify=saved;}
++  assert.equal(calls,0);
++});
++test('A24 Readiness oversized input allocates only the fixed Buffer and no caller copy',()=>{
++  const saved=Buffer.alloc,from=Buffer.from,sizes:number[]=[];let copies=0;
++  Buffer.alloc=((n:number,...args:unknown[])=>{sizes.push(n);return Reflect.apply(saved,Buffer,[n,...args]);}) as typeof Buffer.alloc;
++  Buffer.from=((...args:unknown[])=>{copies++;return Reflect.apply(from,Buffer,args);}) as typeof Buffer.from;
++  try{assert.throws(()=>Buffer.from(boundedReadinessEvidence24('x'.repeat(A24_READY_BYTES))),/A24_READY_BOUND/);}
++  finally{Buffer.alloc=saved;Buffer.from=from;}
++  assert.deepEqual(sizes,[A24_READY_BYTES]);assert.equal(copies,0);
++});
++test('A24 Readiness escaped and multibyte overflows are refused before a write can exceed capacity',()=>{
++  for(const v of ['\0'.repeat(11000),'界'.repeat(22000),'😀'.repeat(17000)])
++    assert.throws(()=>boundedReadinessEvidence24(v),/A24_READY_BOUND/);
++});
++test('A24 Readiness conditional evidence preserves values but construction remains unknown',()=>{
++  const v={...ordinaryEvidence(),probes:{protocol:[{position:0,result:'REFUSED'}],nativeCap:[{size:262144n}]},
++    boundary:{attempted:123n,refused:true}};
++  assert.equal(readiness(v),legacyJSON(v));const p=readinessProof();
++  assert.equal(p.conditionalProbes.constructionMaximum,null);assert.equal(p.conditionalProbes.lifetimeMaximum,null);
++});
++test('A24 Readiness integrated admission fields survive both actual source transforms',async()=>{
++  const modulePath='./workerTransformA29.node.mjs';
++  const {integratedWorkerSource29}=await import(modulePath);
++  const root=new URL('.',import.meta.url).pathname;
++  for(const version of ['a29','a30']){
++    const text=integratedWorkerSource29(root,version,'a'.repeat(64));
++    assert.ok(text.includes("import { boundedReadinessEvidence24 }"));
++    assert.ok(text.indexOf('const json=boundedReadinessEvidence24;')<text.indexOf('const evidence=Buffer.from(json('));
++    for(const key of ['inspectionAdmission29,nativeRowReader29:',"connectionProfile:'READONLY_MAIN_ATTACH_ZERO'",'extensionSha256})'])
++      assert.ok(text.includes(key));
++  }
++  const v={...ordinaryEvidence(),inspectionAdmission29:{capacityStatus:'NOT_RESERVED',accountingComplete:false},
++    nativeRowReader29:'A29_INTEGRATED_ROW_READER',connectionProfile:'READONLY_MAIN_ATTACH_ZERO',extensionSha256:'a'.repeat(64)};
++  assert.equal(readiness(v),legacyJSON(v));
++});
++test('A24 Readiness source pin and exact compatibility projection refuse drift',()=>{
++  assert.equal(digest(processSource),CATALOG_PAYLOAD_SOURCES34[processFile]);
++  for(const file of Object.keys(READINESS_PAYLOAD_SOURCES34) as (keyof typeof READINESS_PAYLOAD_SOURCES34)[]){
++    assert.equal(digest(sources[file]!),READINESS_PAYLOAD_SOURCES34[file]);
++    assert.throws(()=>resourceProof34(mutate(file,sources[file]+'\n')),/STALE_SOURCE_HASH/);
++  }
++});
++test('A24 Readiness fixed destinations, primitive text and retention domains stay separate',()=>{
++  const p=readinessProof();
++  assert.equal(p.maximumAcceptedUTF8Bytes,A24_READY_BYTES);
++  assert.equal(p.simultaneousSelectedBufferPayload,2*A24_READY_BYTES);
++  assert.equal(p.maximumWholeMessageJSONStringUTF16Units,0);assert.equal(p.wholeMessageJSONStringifyCalled,false);
++  assert.equal(p.scratch.ancestorReferenceSlots,A24_READY_DEPTH);
++  assert.equal(p.scratch.V8EnumerationMetadataBytes,null);assert.equal(p.wholeWorkerMaximum,null);
++  assert.equal(p.accountingComplete,false);assert.equal(p.capacityStatus,'NOT_RESERVED');
++  assert.throws(()=>requireA22MemoryAdmission(Number.MAX_SAFE_INTEGER),/MAXIMUM_LIVE_UNPROVED/);
++});
++test('A24 Readiness preserves all accepted Reader Supervisor and Process model fields',()=>{
++  const preserved=JSON.parse(JSON.stringify(proof()));
++  delete preserved.processWorker.readinessEvidence;
++  assert.equal(digest(JSON.stringify(preserved)),
++    'd635d132c77b0cd28146e3757f947dbb146060aec0cb4983031ba3db93450c4a');
++});
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts
+index 746964e..5136395 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts
+@@ -23,8 +23,12 @@ export const PROCESS_PAYLOAD_SOURCES34=Object.freeze({
+   'inspectionEnvelopeA24.node.ts':'11d02134265f764b91981add0c881c85994dc4fa66b398bbcb2b2a27f10b16ec',
+   'inspectionProbesA24.node.ts':'ffa930ba1fdfa9ce127ff347fd076f27611ca4a71e62a077f753f4b1cee93765',
+ } as const);
++export const READINESS_PAYLOAD_SOURCES34=Object.freeze({
++  'inspectionProcessA24.node.ts':'efe102b6df2aa05d3858646d2b249a8fe8c9c1273cc8df94bfa557fbe97bb489',
++  'readinessEvidenceA24.node.ts':'73372d5f2b7cfc51f9302aa55bfa476900ac47150d1f92c4fa5a3f81ec06c926',
++} as const);
+ export type CatalogPayloadSources34=Readonly<Record<keyof typeof CATALOG_PAYLOAD_SOURCES34,string>&
+-  Partial<Record<keyof typeof PROCESS_PAYLOAD_SOURCES34,string>>>;
++  Partial<Record<keyof typeof PROCESS_PAYLOAD_SOURCES34|keyof typeof READINESS_PAYLOAD_SOURCES34,string>>>;
+ const insist=(ok:unknown,why:string):void=>{if(!ok)throw new Error('A34_CATALOG_'+why);};
+ function capture(text:string,pattern:string){
+   const hits=[...text.matchAll(new RegExp(pattern,'gm'))];
+@@ -49,7 +53,73 @@ function integer(expression:string):number{
+   return Number(result);
+ }
+ 
++/** Exact compatibility projection, NOT a claim that the current Process file
++ * still has its historical hash. Current identities and supersession are
++ * carried in processWorker.readinessEvidence. Only the two approved additions
++ * may be projected out; arbitrary source drift still fails closed. */
++export function historicalProcessSource34(text:string){
++  if(createHash('sha256').update(text).digest('hex')!==READINESS_PAYLOAD_SOURCES34['inspectionProcessA24.node.ts'])return text;
++  for(const addition of [
++    "import { boundedReadinessEvidence24 } from './readinessEvidenceA24.node.ts';\n",
++    "  const json=boundedReadinessEvidence24;\n",
++  ]){
++    insist(text.split(addition).length===2,'READINESS_PROJECTION_SHAPE');text=text.replace(addition,'');
++  }
++  insist(createHash('sha256').update(text).digest('hex')===
++    CATALOG_PAYLOAD_SOURCES34['inspectionProcessA24.node.ts'],'READINESS_PROJECTION_HASH');
++  return text;
++}
+ export function catalogReaderPayloadProof34(sources:CatalogPayloadSources34){
++  if(sources['readinessEvidenceA24.node.ts']===undefined)return legacyCatalogPayloadProof34(sources);
++  return readinessCatalogPayloadProof34(sources);
++}
++export type ReadinessEvidenceProof34=ReturnType<typeof readinessCatalogPayloadProof34>['processWorker']['readinessEvidence'];
++function readinessCatalogPayloadProof34(sources:CatalogPayloadSources34){
++  const bindings=Object.entries(READINESS_PAYLOAD_SOURCES34).map(([file,expected])=>{
++    const text=sources[file as keyof typeof READINESS_PAYLOAD_SOURCES34];
++    insist(typeof text==='string','SOURCE_INPUT:'+file);
++    const actual=createHash('sha256').update(text!,'utf8').digest('hex');
++    insist(actual===expected,'STALE_SOURCE_HASH:'+file);return {file,sha256:actual};
++  });
++  const p=sources['inspectionProcessA24.node.ts'],s=sources['readinessEvidenceA24.node.ts']!;
++  const legacy=legacyCatalogPayloadProof34({...sources,'inspectionProcessA24.node.ts':historicalProcessSource34(p)});
++  insist(legacy.processWorker!==null,'READINESS_PROCESS_BINDINGS_REQUIRED');
++  const maximum=integer(capture(s,'A24_READY_BYTES=([0-9]+)')),
++    depth=integer(capture(s,'A24_READY_DEPTH=([0-9]+)')),
++    visits=integer(capture(s,'A24_READY_VISITS=([0-9]+)'));
++  insist(maximum===legacy.processWorker!.evidence.acceptedWireLengthMaximum,'READINESS_WIRE_LIMIT');
++  insist(s.includes('const output=Buffer.alloc(A24_READY_BYTES);')&&
++    s.includes('const ancestors=new Array<object|undefined>(A24_READY_DEPTH);')&&
++    s.includes('return output.subarray(0,used);')&&!s.includes('JSON.stringify(')&&
++    p.includes('  const json=boundedReadinessEvidence24;\n  const evidence=Buffer.from(json('),'READINESS_IMPLEMENTATION');
++  const readinessEvidence={
++    bindings,algorithm:'FIXED_CAPACITY_DIRECT_UTF8_SERIALIZER',
++    productionCaller:'worker-local json alias; existing Buffer.from makes one bounded copy after successful serialization',
++    legacyProjection:{sha256:CATALOG_PAYLOAD_SOURCES34['inspectionProcessA24.node.ts'],
++      removedAdditions:2,verifiedExact:true,
++      meaning:'Prior fields retain their accepted historical source/projection values, not the current Process identity.'},
++    supersedesLegacyEvidenceAllocation:true,
++    supersededPaths:['processWorker.evidence','processWorker.terms[Worker evidence]'],
++    maximumAcceptedUTF8Bytes:maximum,maximumDestinationBufferPayload:maximum,
++    maximumReturnedViewPayload:maximum,maximumCallerBufferFromPayload:maximum,
++    simultaneousSelectedBufferPayload:maximum*2,maximumWholeMessageJSONStringUTF16Units:0,
++    maximumTraversalDepth:depth,maximumVisitedPropertiesAndItems:visits,
++    scratch:{ancestorReferenceSlots:depth,maximumPrimitiveStringUTF16Units:maximum-1,
++      maximumLogicalPrimitiveUTF16Bytes:(maximum-1)*2,
++      bigintThresholdDecimalExponent:maximum-2,bigintThresholdInstances:2,
++      descriptorObjectsPerVisitMaximum:4,explicitUnboundedKeyOrChunkLists:0,
++      V8EnumerationMetadataBytes:null,V8CallFrameAndDescriptorBytes:null,
++      bigintNativeWorkspaceBytes:null,allocatorAndRetentionBytes:null},
++    wholeMessageJSONStringifyCalled:false,JSONStringAndOutputBufferCoexist:false,
++    primitiveTextMayCoexistWithOutput:true,
++    validation:'checked writes before every destination effect; no complete unbounded JSON String/Buffer; refused output never published',
++    conditionalProbes:{outputSubjectToSameSerializer:true,constructionMaximum:null,lifetimeMaximum:null},
++    wholeWorkerMaximum:null,wholeEngineMaximum:null,accountingComplete:false,
++    applicationAdmission:'CLOSED',nativeMaterialization:'REFUSED',capacityStatus:'NOT_RESERVED',
++  } as const;
++  return freezeData({...legacy,processWorker:{...legacy.processWorker!,readinessEvidence}});
++}
++function legacyCatalogPayloadProof34(sources:CatalogPayloadSources34){
+   const c=sources['catalogReaderA28.node.c'],limits=sources['inspectionLimitsA33.node.ts'];
+   insist(typeof c==='string'&&typeof limits==='string','SOURCE_INPUT');
+   const pairs=[['ROWMAX','rowBytes'],['CELLMAX','cellBytes'],['TOTALMAX','bodyBytes']] as const;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/readinessEvidenceA24.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/readinessEvidenceA24.node.ts
+new file mode 100644
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/readinessEvidenceA24.node.ts
+@@ -0,0 +1,106 @@
++/** Private bundled Worker readiness only. No whole-message JSON string/chunks.
++ * Input graphs/strings already exist; this does not bound their construction,
++ * V8 enumeration metadata, representation, allocator overhead or retention. */
++import {types} from 'node:util';
++export const A24_READY_BYTES=65536,A24_READY_DEPTH=32,A24_READY_VISITS=65536;
++const BIGINT_LIMIT=10n**BigInt(A24_READY_BYTES-2),NEGATIVE_BIGINT_LIMIT=-BIGINT_LIMIT;
++const HEX='0123456789abcdef';
++const refuse=(reason:string):never=>{throw Error('A24_READY_'+reason);};
++/** JSON data semantics with the retained BigInt-to-decimal-string replacer.
++ * Proxy/accessor/toJSON execution is refused, not executed twice or trusted.
++ * Returns a view of ONE fixed buffer; the existing caller makes a bounded copy.
++ */
++export function boundedReadinessEvidence24(value:unknown):Buffer{
++  const output=Buffer.alloc(A24_READY_BYTES);
++  const ancestors=new Array<object|undefined>(A24_READY_DEPTH);
++  let used=0,visits=0;
++  const reserve=(n:number)=>{if(n>A24_READY_BYTES-used)refuse('BOUND');};
++  const seen=()=>{if(++visits>A24_READY_VISITS)refuse('VISITS');};
++  const ascii=(s:string)=>{
++    reserve(s.length);for(let i=0;i<s.length;i++)output[used++]=s.charCodeAt(i);
++  };
++  const quoted=(s:string)=>{
++    // Each UTF-16 code unit needs >= one JSON/UTF-8 byte, including pairs.
++    if(s.length>A24_READY_BYTES-used-2)refuse('BOUND');
++    ascii('"');
++    for(let i=0;i<s.length;i++){
++      const c=s.charCodeAt(i);
++      if(c===34||c===92){reserve(2);output[used++]=92;output[used++]=c;}
++      else if(c===8||c===9||c===10||c===12||c===13){
++        reserve(2);output[used++]=92;
++        output[used++]=c===8?98:c===9?116:c===10?110:c===12?102:114;
++      }else if(c<32||(c>=0xd800&&c<=0xdfff&&
++        !(c<=0xdbff&&i+1<s.length&&s.charCodeAt(i+1)>=0xdc00&&s.charCodeAt(i+1)<=0xdfff))){
++        reserve(6);output[used++]=92;output[used++]=117;
++        for(let shift=12;shift>=0;shift-=4)output[used++]=HEX.charCodeAt((c>>shift)&15);
++      }else if(c<128){reserve(1);output[used++]=c;}
++      else if(c<2048){reserve(2);output[used++]=0xc0|(c>>6);output[used++]=0x80|(c&63);}
++      else if(c>=0xd800&&c<=0xdbff){
++        const low=s.charCodeAt(++i),point=0x10000+((c-0xd800)<<10)+(low-0xdc00);
++        reserve(4);output[used++]=0xf0|(point>>18);output[used++]=0x80|((point>>12)&63);
++        output[used++]=0x80|((point>>6)&63);output[used++]=0x80|(point&63);
++      }else{
++        reserve(3);output[used++]=0xe0|(c>>12);output[used++]=0x80|((c>>6)&63);output[used++]=0x80|(c&63);
++      }
++    }
++    ascii('"');
++  };
++  const visit=(v:unknown,depth:number):void=>{
++    if(v===null){ascii('null');return;}
++    switch(typeof v){
++      case 'string':quoted(v);return;
++      case 'boolean':ascii(v?'true':'false');return;
++      case 'number':ascii(Number.isFinite(v)?String(v):'null');return;
++      case 'bigint':
++        // Bound the decimal conversion BEFORE toString; at most 65535 UTF-16
++        // units including a minus sign, never an unbounded primitive string.
++        if(v>=BIGINT_LIMIT||v<=NEGATIVE_BIGINT_LIMIT)refuse('BOUND');
++        quoted(v.toString());return;
++      case 'object':break;
++      default:refuse('TYPE');
++    }
++    const object=v as object;
++    if(depth>=A24_READY_DEPTH)refuse('DEPTH');
++    if(types.isProxy(object))refuse('PROXY');
++    const array=Array.isArray(object),proto=Object.getPrototypeOf(object);
++    if(array?proto!==Array.prototype:proto!==null&&proto!==Object.prototype)refuse('PROTOTYPE');
++    if(ancestors.indexOf(object)!==-1)refuse('CYCLE');
++    // JSON.stringify consults toJSON even if it is non-enumerable. Never invoke
++    // user callbacks between validation and output; standard prototypes only.
++    for(let p:object|null=object;p!==null;p=Object.getPrototypeOf(p)){
++      const d=Object.getOwnPropertyDescriptor(p,'toJSON');
++      if(d&&(!('value'in d)||typeof d.value==='function'))refuse('TO_JSON');
++    }
++    ancestors[depth]=object;
++    try{
++      if(array){
++        const a=object as unknown[];
++        if(a.length>Math.floor((A24_READY_BYTES-used-1)/2))refuse('BOUND');
++        ascii('[');
++        for(let i=0;i<a.length;i++){
++          seen();if(i)ascii(',');
++          const key=String(i),d=Object.getOwnPropertyDescriptor(a,key);
++          if(d&&!('value'in d))refuse('ACCESSOR');
++          if(!d&&key in a)refuse('INHERITED_INDEX');
++          if(!d||d.value===undefined)ascii('null');else visit(d.value,depth+1);
++        }
++        ascii(']');
++      }else{
++        ascii('{');let first=true;
++        // No Object.keys/entries/ownKeys array and no chunk list. The visit
++        // budget includes ignored undefined/inherited enumerable properties.
++        // Engine-private enumeration caches are NOT a proven physical bound.
++        for(const key in object){
++          seen();const d=Object.getOwnPropertyDescriptor(object,key);
++          if(!d)continue;
++          if(!('value'in d))refuse('ACCESSOR');
++          if(d.value===undefined)continue;
++          if(!first)ascii(',');first=false;quoted(key);ascii(':');visit(d.value,depth+1);
++        }
++        ascii('}');
++      }
++    }finally{ancestors[depth]=undefined;}
++  };
++  seen();visit(value,0);
++  return output.subarray(0,used);
++}

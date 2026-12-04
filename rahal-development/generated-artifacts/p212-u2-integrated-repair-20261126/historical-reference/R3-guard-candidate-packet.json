@@ -1,0 +1,917 @@
+{
+  "kind": "U2_SOURCE_DRAFT_CANDIDATE_PACKET",
+  "installed": false,
+  "operationallyApproved": false,
+  "candidateSQLCompleteForExisting21Drafts": true,
+  "G1G10OperationalCandidateSetComplete": false,
+  "candidates": [
+    {
+      "name": "v2_invocation_evidence_update_guard",
+      "table": "invocation_evidence",
+      "event": "UPDATE",
+      "timing": "BEFORE",
+      "when": null,
+      "body": "SELECT RAISE(ABORT, 'V2_JOURNAL_UPDATE_FORBIDDEN');",
+      "sql": "CREATE TRIGGER v2_invocation_evidence_update_guard BEFORE UPDATE ON invocation_evidence BEGIN SELECT RAISE(ABORT, 'V2_JOURNAL_UPDATE_FORBIDDEN'); END",
+      "sha256": "61f0e5606331b73d065a90ba71c31dbd7715ac6dcbd0d3043e5c49475c57cefb",
+      "requirement": "G3",
+      "invariant": "Reject every matched Journal row UPDATE, including a no-op.",
+      "source": "V2 Schema and Authoritative Loader Contract §4.3 (G3); WP05 M-26/M-27",
+      "mutationSurface": "Direct or trigger-issued UPDATE of invocation_evidence.",
+      "sqlReason": "Row CHECKs cannot distinguish an old event from a legal-looking replacement image.",
+      "cooperation": "This is a direct-mutation denial. Pair with the Journal INSERT collision and rowid-domain drafts; protect schema/connection authority. Ledger authorization is separate.",
+      "disposition": "new",
+      "operationallyApproved": false,
+      "installed": false,
+      "candidateStatus": "EXACT_EXISTING_SOURCE_DRAFT_NOT_OPERATIONAL_APPROVAL",
+      "sourceBinding": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/guardCatalog.node.ts",
+        "sha256": "47aa6238a910c52e541997b2a9ae68a95e101e7b8ef0d147af4d3c3a1cd73cf0"
+      }
+    },
+    {
+      "name": "v2_invocation_evidence_delete_guard",
+      "table": "invocation_evidence",
+      "event": "DELETE",
+      "timing": "BEFORE",
+      "when": null,
+      "body": "SELECT RAISE(ABORT, 'V2_JOURNAL_DELETE_FORBIDDEN');",
+      "sql": "CREATE TRIGGER v2_invocation_evidence_delete_guard BEFORE DELETE ON invocation_evidence BEGIN SELECT RAISE(ABORT, 'V2_JOURNAL_DELETE_FORBIDDEN'); END",
+      "sha256": "6b87a991087595c664e03db3236eb539d71117c7a3ce6a8e9ffe9b406df91aea",
+      "requirement": "G3",
+      "invariant": "Reject every matched Journal row DELETE.",
+      "source": "V2 Schema and Authoritative Loader Contract §4.3 (G3); WP05 M-26/M-27",
+      "mutationSurface": "Direct or trigger-issued DELETE of invocation_evidence.",
+      "sqlReason": "FKs can protect referenced rows, not every historical event.",
+      "cooperation": "This is a direct-mutation denial. Pair with the Journal INSERT collision and rowid-domain drafts; protect schema/connection authority. Ledger authorization is separate.",
+      "disposition": "new",
+      "operationallyApproved": false,
+      "installed": false,
+      "candidateStatus": "EXACT_EXISTING_SOURCE_DRAFT_NOT_OPERATIONAL_APPROVAL",
+      "sourceBinding": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/guardCatalog.node.ts",
+        "sha256": "47aa6238a910c52e541997b2a9ae68a95e101e7b8ef0d147af4d3c3a1cd73cf0"
+      }
+    },
+    {
+      "name": "v2_invocation_evidence_insert_collision_guard",
+      "table": "invocation_evidence",
+      "event": "INSERT",
+      "timing": "BEFORE",
+      "when": "EXISTS (SELECT 1 FROM invocation_evidence AS prior WHERE prior.rowid = NEW.rowid OR prior.event_id = NEW.event_id OR (prior.invocation_id = NEW.invocation_id AND prior.event_no = NEW.event_no))",
+      "requirement": "G3",
+      "invariant": "Reject an INSERT colliding with rowid, event identity, or Invocation event position before conflict processing.",
+      "source": "V2 Schema and Authoritative Loader Contract §4.3 (G3); WP05 M-26/M-27; retained Journal primary key and unique index inventory",
+      "mutationSurface": "Journal INSERT, including conflict algorithms and explicitly supplied hidden rowid.",
+      "sqlReason": "Implicit replacement can remove a row without running its DELETE trigger.",
+      "cooperation": "Require a fresh or independently verified positive-rowid base and the companion rowid-domain guard. Qualify omitted NEW.rowid behavior under the exact runtime. Core still authorizes genuinely new events; replay is read-only.",
+      "body": "SELECT RAISE(ABORT, 'V2_JOURNAL_INSERT_COLLISION');",
+      "sql": "CREATE TRIGGER v2_invocation_evidence_insert_collision_guard BEFORE INSERT ON invocation_evidence WHEN EXISTS (SELECT 1 FROM invocation_evidence AS prior WHERE prior.rowid = NEW.rowid OR prior.event_id = NEW.event_id OR (prior.invocation_id = NEW.invocation_id AND prior.event_no = NEW.event_no)) BEGIN SELECT RAISE(ABORT, 'V2_JOURNAL_INSERT_COLLISION'); END",
+      "sha256": "6ba15260981fa9b5258519a0aa2a007bd1bb577ade07385779d3b91ce6b7f087",
+      "disposition": "new",
+      "operationallyApproved": false,
+      "installed": false,
+      "candidateStatus": "EXACT_EXISTING_SOURCE_DRAFT_NOT_OPERATIONAL_APPROVAL",
+      "sourceBinding": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/guardCatalog.node.ts",
+        "sha256": "47aa6238a910c52e541997b2a9ae68a95e101e7b8ef0d147af4d3c3a1cd73cf0"
+      }
+    },
+    {
+      "name": "v2_invocation_evidence_rowid_domain_guard",
+      "table": "invocation_evidence",
+      "event": "INSERT",
+      "timing": "AFTER",
+      "when": "NEW.rowid <= 0",
+      "requirement": "G3",
+      "invariant": "Persist only positive hidden Journal rowids in this draft design.",
+      "source": "V2 Schema and Authoritative Loader Contract §4.3 (G3); WP05 M-26/M-27; draft protection for the retained rowid-table layout",
+      "mutationSurface": "Resulting stored Journal rowid after an INSERT.",
+      "sqlReason": "Exclude the omitted-rowid sentinel from existing rows; AFTER sees the assigned rowid.",
+      "cooperation": "New internal restriction requires review; do not repair or reinterpret old rows. No rowid is added to the persisted projection.",
+      "body": "SELECT RAISE(ABORT, 'V2_JOURNAL_ROWID_NONPOSITIVE');",
+      "sql": "CREATE TRIGGER v2_invocation_evidence_rowid_domain_guard AFTER INSERT ON invocation_evidence WHEN NEW.rowid <= 0 BEGIN SELECT RAISE(ABORT, 'V2_JOURNAL_ROWID_NONPOSITIVE'); END",
+      "sha256": "4dd281336b363fcf2504ce9c2923b5d4e6182f4f95dbead893e1b869f04d9123",
+      "disposition": "new",
+      "operationallyApproved": false,
+      "installed": false,
+      "candidateStatus": "EXACT_EXISTING_SOURCE_DRAFT_NOT_OPERATIONAL_APPROVAL",
+      "sourceBinding": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/guardCatalog.node.ts",
+        "sha256": "47aa6238a910c52e541997b2a9ae68a95e101e7b8ef0d147af4d3c3a1cd73cf0"
+      }
+    },
+    {
+      "name": "v2_invocations_delete_guard",
+      "table": "invocations",
+      "event": "DELETE",
+      "timing": "BEFORE",
+      "when": null,
+      "requirement": "G3",
+      "invariant": "Reject direct deletion of an existing Ledger row in the admitted workflow.",
+      "source": "V2 Schema and Authoritative Loader Contract §4.3 (G3); WP05 M-24; dependency continuation §8.2 #24",
+      "mutationSurface": "Matched DELETE against invocations; not an INSERT conflict guard.",
+      "sqlReason": "Referenced-row checks do not authorize or deny every direct Ledger deletion.",
+      "cooperation": "No supported live Ledger erasure. A general cleanup contract is unresolved. Ledger INSERT/UPDATE and implicit replacement remain gated on the authorized event binding.",
+      "body": "SELECT RAISE(ABORT, 'V2_LEDGER_DELETE_FORBIDDEN');",
+      "sql": "CREATE TRIGGER v2_invocations_delete_guard BEFORE DELETE ON invocations BEGIN SELECT RAISE(ABORT, 'V2_LEDGER_DELETE_FORBIDDEN'); END",
+      "sha256": "c100865414ef26452a2b1b8ae901f72cc4e25c26565ddf19eef5639b940eb63e",
+      "disposition": "new",
+      "operationallyApproved": false,
+      "installed": false,
+      "candidateStatus": "EXACT_EXISTING_SOURCE_DRAFT_NOT_OPERATIONAL_APPROVAL",
+      "sourceBinding": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/guardCatalog.node.ts",
+        "sha256": "47aa6238a910c52e541997b2a9ae68a95e101e7b8ef0d147af4d3c3a1cd73cf0"
+      }
+    },
+    {
+      "name": "v2_permits_creator_immutable_guard",
+      "table": "permits",
+      "event": "UPDATE",
+      "timing": "BEFORE",
+      "when": "NEW.creating_invocation_id IS NOT OLD.creating_invocation_id",
+      "requirement": "G4",
+      "invariant": "An existing Permit cannot change its creator through UPDATE.",
+      "source": "V2 Schema and Authoritative Loader Contract §4.3 (G4); P1 §2.1",
+      "mutationSurface": "Permit UPDATE including UPDATE OR REPLACE.",
+      "sqlReason": "A valid FK to a different creator is not proof that a creator change is lawful.",
+      "cooperation": "Core must prove authorized creation, Candidate ownership, other immutable facts, and reject delete/reinsert or replacement. Historical bodies are not reused.",
+      "body": "SELECT RAISE(ABORT, 'V2_PERMIT_CREATOR_IMMUTABLE');",
+      "sql": "CREATE TRIGGER v2_permits_creator_immutable_guard BEFORE UPDATE ON permits WHEN NEW.creating_invocation_id IS NOT OLD.creating_invocation_id BEGIN SELECT RAISE(ABORT, 'V2_PERMIT_CREATOR_IMMUTABLE'); END",
+      "sha256": "eaf1a98c3ce842b4ce47884064642c47264fca9ffbe05bf3187d0af2be69a14a",
+      "disposition": "new",
+      "operationallyApproved": false,
+      "installed": false,
+      "candidateStatus": "EXACT_EXISTING_SOURCE_DRAFT_NOT_OPERATIONAL_APPROVAL",
+      "sourceBinding": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/guardCatalog.node.ts",
+        "sha256": "47aa6238a910c52e541997b2a9ae68a95e101e7b8ef0d147af4d3c3a1cd73cf0"
+      }
+    },
+    {
+      "name": "v2_records_quarantine_terminal_guard",
+      "table": "records",
+      "event": "UPDATE",
+      "timing": "BEFORE",
+      "when": "OLD.lifecycle_state = 'QUARANTINED' AND NEW.lifecycle_state IS NOT OLD.lifecycle_state",
+      "requirement": "G5",
+      "invariant": "An existing quarantined Record cannot transition out of quarantine through UPDATE.",
+      "source": "V2 Schema and Authoritative Loader Contract §3.7 and §4.3 (G5); RL",
+      "mutationSurface": "Record UPDATE after quarantine.",
+      "sqlReason": "Single-row state/phase checks do not compare OLD lifecycle state.",
+      "cooperation": "Core proves lawful quarantine/restoration, retains other historical fields, and blocks unsupported replacement/removal.",
+      "body": "SELECT RAISE(ABORT, 'V2_RECORD_QUARANTINE_TERMINAL');",
+      "sql": "CREATE TRIGGER v2_records_quarantine_terminal_guard BEFORE UPDATE ON records WHEN OLD.lifecycle_state = 'QUARANTINED' AND NEW.lifecycle_state IS NOT OLD.lifecycle_state BEGIN SELECT RAISE(ABORT, 'V2_RECORD_QUARANTINE_TERMINAL'); END",
+      "sha256": "2648d87286c4a3602f51c6dd76d92e2a487e189bdade3ea715bc6eb8650068d5",
+      "disposition": "new",
+      "operationallyApproved": false,
+      "installed": false,
+      "candidateStatus": "EXACT_EXISTING_SOURCE_DRAFT_NOT_OPERATIONAL_APPROVAL",
+      "sourceBinding": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/guardCatalog.node.ts",
+        "sha256": "47aa6238a910c52e541997b2a9ae68a95e101e7b8ef0d147af4d3c3a1cd73cf0"
+      }
+    },
+    {
+      "name": "v2_records_published_receipt_immutable_guard",
+      "table": "records",
+      "event": "UPDATE",
+      "timing": "BEFORE",
+      "when": "OLD.published = 1 AND (NEW.published IS NOT OLD.published OR NEW.commit_id IS NOT OLD.commit_id OR NEW.ordinal IS NOT OLD.ordinal OR NEW.publication_counter IS NOT OLD.publication_counter)",
+      "requirement": "G6",
+      "invariant": "Do not unpublish or reassign an established commit, ordinal or publication counter through UPDATE.",
+      "source": "V2 Schema and Authoritative Loader Contract §3.7 and §4.3 (G6); CA §§1/5; A §6.4",
+      "mutationSurface": "Record UPDATE after publication; does not deny changing retained bytes during separately authorized purge.",
+      "sqlReason": "Current uniqueness does not protect an earlier receipt.",
+      "cooperation": "Core binds source events and first publication, enforces the full immutable receipt and ownership, and blocks delete/replacement.",
+      "body": "SELECT RAISE(ABORT, 'V2_PUBLISHED_RECEIPT_IMMUTABLE');",
+      "sql": "CREATE TRIGGER v2_records_published_receipt_immutable_guard BEFORE UPDATE ON records WHEN OLD.published = 1 AND (NEW.published IS NOT OLD.published OR NEW.commit_id IS NOT OLD.commit_id OR NEW.ordinal IS NOT OLD.ordinal OR NEW.publication_counter IS NOT OLD.publication_counter) BEGIN SELECT RAISE(ABORT, 'V2_PUBLISHED_RECEIPT_IMMUTABLE'); END",
+      "sha256": "63dd9ccf21faa43573362213966e7f81fe323619557738ac7161ad0027ca766b",
+      "disposition": "new",
+      "operationallyApproved": false,
+      "installed": false,
+      "candidateStatus": "EXACT_EXISTING_SOURCE_DRAFT_NOT_OPERATIONAL_APPROVAL",
+      "sourceBinding": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/guardCatalog.node.ts",
+        "sha256": "47aa6238a910c52e541997b2a9ae68a95e101e7b8ef0d147af4d3c3a1cd73cf0"
+      }
+    },
+    {
+      "name": "v2_meta_monotonic_identity_guard",
+      "table": "meta",
+      "event": "UPDATE",
+      "timing": "BEFORE",
+      "when": "NEW.incarnation IS NOT OLD.incarnation OR NEW.next_namespace < OLD.next_namespace OR NEW.next_publication < OLD.next_publication",
+      "requirement": "G7",
+      "invariant": "No incarnation change or counter rollback through UPDATE.",
+      "source": "V2 Schema and Authoritative Loader Contract §3.1 and §4.3 (G7); P1 §1.2",
+      "mutationSurface": "Singleton metadata UPDATE.",
+      "sqlReason": "Range and nonempty checks cannot compare prior stored values.",
+      "cooperation": "Core authorizes exact positive allocator deltas and initial identity; enforce no deletion/replacement/reset. Retained CHECK provides the upper bounds.",
+      "body": "SELECT RAISE(ABORT, 'V2_META_MONOTONIC_IDENTITY');",
+      "sql": "CREATE TRIGGER v2_meta_monotonic_identity_guard BEFORE UPDATE ON meta WHEN NEW.incarnation IS NOT OLD.incarnation OR NEW.next_namespace < OLD.next_namespace OR NEW.next_publication < OLD.next_publication BEGIN SELECT RAISE(ABORT, 'V2_META_MONOTONIC_IDENTITY'); END",
+      "sha256": "3dcdcec58dfe50d975cc3191c10fbbde73697d6e5d5b98f5b2145f4b5f33c5a5",
+      "disposition": "new",
+      "operationallyApproved": false,
+      "installed": false,
+      "candidateStatus": "EXACT_EXISTING_SOURCE_DRAFT_NOT_OPERATIONAL_APPROVAL",
+      "sourceBinding": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/guardCatalog.node.ts",
+        "sha256": "47aa6238a910c52e541997b2a9ae68a95e101e7b8ef0d147af4d3c3a1cd73cf0"
+      }
+    },
+    {
+      "name": "v2_streams_first_cut_immutable_guard",
+      "table": "streams",
+      "event": "UPDATE",
+      "timing": "BEFORE",
+      "when": "OLD.admission_state = 'CLOSED' AND (NEW.admission_state IS NOT OLD.admission_state OR NEW.close_high_water IS NOT OLD.close_high_water OR NEW.closed_writer_epoch IS NOT OLD.closed_writer_epoch OR NEW.gate_close_kind IS NOT OLD.gate_close_kind OR NEW.next_invocation IS NOT OLD.next_invocation)",
+      "requirement": "G8",
+      "invariant": "A closed Stream cannot reopen or rewrite its first Cut, closed Writer, close kind or ordinary counter through UPDATE.",
+      "source": "V2 Schema and Authoritative Loader Contract §3.4 and §4.3 (G8); P1 §2; A §6.3/6.7",
+      "mutationSurface": "Stream UPDATE after first Cut.",
+      "sqlReason": "A valid closed row can still encode a different Cut.",
+      "cooperation": "Core proves the first Cut snapshot and eligible admission/Survivor numbering. This does not choose Sequence A/B or a Close alternative, or guard DELETE/REPLACE.",
+      "body": "SELECT RAISE(ABORT, 'V2_STREAM_FIRST_CUT_IMMUTABLE');",
+      "sql": "CREATE TRIGGER v2_streams_first_cut_immutable_guard BEFORE UPDATE ON streams WHEN OLD.admission_state = 'CLOSED' AND (NEW.admission_state IS NOT OLD.admission_state OR NEW.close_high_water IS NOT OLD.close_high_water OR NEW.closed_writer_epoch IS NOT OLD.closed_writer_epoch OR NEW.gate_close_kind IS NOT OLD.gate_close_kind OR NEW.next_invocation IS NOT OLD.next_invocation) BEGIN SELECT RAISE(ABORT, 'V2_STREAM_FIRST_CUT_IMMUTABLE'); END",
+      "sha256": "a9cfec80910feed64b8170bddb8f968e9a9d1b817e3067a32c1703c61eb5cf65",
+      "disposition": "new",
+      "operationallyApproved": false,
+      "installed": false,
+      "candidateStatus": "EXACT_EXISTING_SOURCE_DRAFT_NOT_OPERATIONAL_APPROVAL",
+      "sourceBinding": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/guardCatalog.node.ts",
+        "sha256": "47aa6238a910c52e541997b2a9ae68a95e101e7b8ef0d147af4d3c3a1cd73cf0"
+      }
+    },
+    {
+      "name": "v2_sessions_final_evidence_immutable_guard",
+      "table": "sessions",
+      "event": "UPDATE",
+      "timing": "BEFORE",
+      "when": "OLD.state IN ('FINALIZED_COMPLETE', 'FINALIZED_WITH_DECLARED_LOSS', 'FINALIZED_INTERRUPTED_LOSS_UNKNOWN') AND (NEW.state IS NOT OLD.state OR NEW.manifest IS NOT OLD.manifest)",
+      "requirement": "G10",
+      "invariant": "An established terminal Session state and Manifest cannot change through UPDATE.",
+      "source": "V2 Schema and Authoritative Loader Contract §3.3 and §4.3 (G10); P1 §4",
+      "mutationSurface": "Session UPDATE after finalization.",
+      "sqlReason": "A nonempty different Manifest can satisfy existing row checks.",
+      "cooperation": "Core proves replay and obligations before finalization. Additional enforcement must reject post-seal events and replacement/deletion.",
+      "body": "SELECT RAISE(ABORT, 'V2_SESSION_FINAL_EVIDENCE_IMMUTABLE');",
+      "sql": "CREATE TRIGGER v2_sessions_final_evidence_immutable_guard BEFORE UPDATE ON sessions WHEN OLD.state IN ('FINALIZED_COMPLETE', 'FINALIZED_WITH_DECLARED_LOSS', 'FINALIZED_INTERRUPTED_LOSS_UNKNOWN') AND (NEW.state IS NOT OLD.state OR NEW.manifest IS NOT OLD.manifest) BEGIN SELECT RAISE(ABORT, 'V2_SESSION_FINAL_EVIDENCE_IMMUTABLE'); END",
+      "sha256": "9e8859273c7395ec405740d287647d8a554434833e9b380f8951b8b65ab86e33",
+      "disposition": "new",
+      "operationallyApproved": false,
+      "installed": false,
+      "candidateStatus": "EXACT_EXISTING_SOURCE_DRAFT_NOT_OPERATIONAL_APPROVAL",
+      "sourceBinding": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/guardCatalog.node.ts",
+        "sha256": "47aa6238a910c52e541997b2a9ae68a95e101e7b8ef0d147af4d3c3a1cd73cf0"
+      }
+    },
+    {
+      "name": "v2_journal_contiguous_head_guard",
+      "table": "invocation_evidence",
+      "event": "INSERT",
+      "timing": "BEFORE",
+      "when": "NEW.event_id IS NOT ('raw-invocation-event:v1:' || json_array(NEW.invocation_id, NEW.event_no)) OR CASE WHEN NEW.event_type = 'INVOCATION_ADMITTED' THEN NEW.event_no IS NOT 1 OR EXISTS (SELECT 1 FROM invocations AS i WHERE i.id = NEW.invocation_id) ELSE NOT EXISTS (SELECT 1 FROM invocations AS i JOIN invocation_evidence AS j ON j.invocation_id = i.id AND j.event_no = i.head_event_no AND j.event_id = i.head_event_id AND j.result_projection = i.row_projection COLLATE BINARY WHERE i.id = NEW.invocation_id AND i.scope_key = NEW.scope_key AND i.session_id = NEW.session_id AND i.stream_id = NEW.stream_id AND i.original_writer_epoch = NEW.original_writer_epoch AND j.scope_key = i.scope_key AND j.session_id = i.session_id AND j.stream_id = i.stream_id AND j.original_writer_epoch = i.original_writer_epoch AND NEW.event_no = i.head_event_no + 1 AND NOT EXISTS (SELECT 1 FROM invocation_evidence AS ahead WHERE ahead.invocation_id = i.id AND ahead.event_no > i.head_event_no)) END",
+      "requirement": "G1",
+      "invariant": "Admission alone starts at one; continuation requires the exact current scoped head, BINARY image and next position.",
+      "source": "Mutation Guard Design §§4–5/7; V2 Schema and Authoritative Loader Contract §§4.2–4.3/12, T05; retained t_fk_invocations_head_projection",
+      "mutationSurface": "Journal INSERT, without admitting a database write based on this predicate alone.",
+      "sqlReason": "Uniqueness and a head FK cannot require a contiguous append against the actual current head.",
+      "cooperation": "Compose with independent typed transition, current authority, full image and charge checks before any apply. Replay looks up the committed event without INSERT.",
+      "body": "SELECT RAISE(ABORT, 'V2_JOURNAL_HEAD_MISMATCH');",
+      "sql": "CREATE TRIGGER v2_journal_contiguous_head_guard BEFORE INSERT ON invocation_evidence WHEN NEW.event_id IS NOT ('raw-invocation-event:v1:' || json_array(NEW.invocation_id, NEW.event_no)) OR CASE WHEN NEW.event_type = 'INVOCATION_ADMITTED' THEN NEW.event_no IS NOT 1 OR EXISTS (SELECT 1 FROM invocations AS i WHERE i.id = NEW.invocation_id) ELSE NOT EXISTS (SELECT 1 FROM invocations AS i JOIN invocation_evidence AS j ON j.invocation_id = i.id AND j.event_no = i.head_event_no AND j.event_id = i.head_event_id AND j.result_projection = i.row_projection COLLATE BINARY WHERE i.id = NEW.invocation_id AND i.scope_key = NEW.scope_key AND i.session_id = NEW.session_id AND i.stream_id = NEW.stream_id AND i.original_writer_epoch = NEW.original_writer_epoch AND j.scope_key = i.scope_key AND j.session_id = i.session_id AND j.stream_id = i.stream_id AND j.original_writer_epoch = i.original_writer_epoch AND NEW.event_no = i.head_event_no + 1 AND NOT EXISTS (SELECT 1 FROM invocation_evidence AS ahead WHERE ahead.invocation_id = i.id AND ahead.event_no > i.head_event_no)) END BEGIN SELECT RAISE(ABORT, 'V2_JOURNAL_HEAD_MISMATCH'); END",
+      "sha256": "455550978544138a3f6b372d8abf0ec9516b4005ef758a2343d42bc978de1e79",
+      "disposition": "new",
+      "operationallyApproved": false,
+      "installed": false,
+      "candidateStatus": "EXACT_EXISTING_SOURCE_DRAFT_NOT_OPERATIONAL_APPROVAL",
+      "sourceBinding": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/guardCatalog.node.ts",
+        "sha256": "47aa6238a910c52e541997b2a9ae68a95e101e7b8ef0d147af4d3c3a1cd73cf0"
+      }
+    },
+    {
+      "name": "v2_ledger_insert_collision_guard",
+      "table": "invocations",
+      "event": "INSERT",
+      "timing": "BEFORE",
+      "when": "EXISTS (SELECT 1 FROM invocations AS prior WHERE prior.rowid = NEW.rowid OR prior.id = NEW.id OR (prior.stream_id = NEW.stream_id AND prior.invocation_no = NEW.invocation_no))",
+      "requirement": "G3",
+      "invariant": "No insert can replace an existing Ledger row at a retained unique key or hidden rowid.",
+      "source": "Mutation Guard Design §§4–5/7; V2 Schema and Authoritative Loader Contract §§4.2–4.3/12, T05; retained t_fk_invocations_head_projection; retained Invocation primary key and unique indexes",
+      "mutationSurface": "INSERT with any conflict algorithm, including implicit Ledger deletion.",
+      "sqlReason": "Every retained explicit unique index includes id or the entire Stream-number pair; rowid is independent.",
+      "cooperation": "Preserve a fresh or verified positive-rowid base; pair with the after-insert guard and qualify omitted rowid on the pinned runtime. Collision-free is not authorized.",
+      "body": "SELECT RAISE(ABORT, 'V2_LEDGER_INSERT_COLLISION');",
+      "sql": "CREATE TRIGGER v2_ledger_insert_collision_guard BEFORE INSERT ON invocations WHEN EXISTS (SELECT 1 FROM invocations AS prior WHERE prior.rowid = NEW.rowid OR prior.id = NEW.id OR (prior.stream_id = NEW.stream_id AND prior.invocation_no = NEW.invocation_no)) BEGIN SELECT RAISE(ABORT, 'V2_LEDGER_INSERT_COLLISION'); END",
+      "sha256": "4a27d3b71119cb9452d8687b7903af68ea33f2e994523f3e696904ec2ed41b6f",
+      "disposition": "new",
+      "operationallyApproved": false,
+      "installed": false,
+      "candidateStatus": "EXACT_EXISTING_SOURCE_DRAFT_NOT_OPERATIONAL_APPROVAL",
+      "sourceBinding": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/guardCatalog.node.ts",
+        "sha256": "47aa6238a910c52e541997b2a9ae68a95e101e7b8ef0d147af4d3c3a1cd73cf0"
+      }
+    },
+    {
+      "name": "v2_ledger_initial_head_guard",
+      "table": "invocations",
+      "event": "INSERT",
+      "timing": "AFTER",
+      "when": "NEW.rowid <= 0 OR NEW.head_event_no IS NOT 1 OR NOT EXISTS (SELECT 1 FROM invocation_evidence AS j WHERE j.invocation_id = NEW.id AND j.scope_key = NEW.scope_key AND j.session_id = NEW.session_id AND j.stream_id = NEW.stream_id AND j.original_writer_epoch = NEW.original_writer_epoch AND j.event_no = NEW.head_event_no AND j.event_id = NEW.head_event_id AND j.result_projection = NEW.row_projection COLLATE BINARY AND j.event_type = 'INVOCATION_ADMITTED')",
+      "requirement": "G2",
+      "invariant": "An inserted Ledger row has a positive rowid and binds its full generated image to scoped admission at position one.",
+      "source": "Mutation Guard Design §§4–5/7; V2 Schema and Authoritative Loader Contract §§4.2–4.3/12, T05; retained t_fk_invocations_head_projection",
+      "mutationSurface": "Ledger INSERT after generated image materialization.",
+      "sqlReason": "A reference to any later Journal head cannot stand in for first admission.",
+      "cooperation": "An exact event/image pair is a necessary postcondition, never proof that the Journal validated or originated the write. The independent BEFORE validator and AFTER apply are not supplied by this definition.",
+      "body": "SELECT RAISE(ABORT, 'V2_LEDGER_INITIAL_HEAD_MISMATCH');",
+      "sql": "CREATE TRIGGER v2_ledger_initial_head_guard AFTER INSERT ON invocations WHEN NEW.rowid <= 0 OR NEW.head_event_no IS NOT 1 OR NOT EXISTS (SELECT 1 FROM invocation_evidence AS j WHERE j.invocation_id = NEW.id AND j.scope_key = NEW.scope_key AND j.session_id = NEW.session_id AND j.stream_id = NEW.stream_id AND j.original_writer_epoch = NEW.original_writer_epoch AND j.event_no = NEW.head_event_no AND j.event_id = NEW.head_event_id AND j.result_projection = NEW.row_projection COLLATE BINARY AND j.event_type = 'INVOCATION_ADMITTED') BEGIN SELECT RAISE(ABORT, 'V2_LEDGER_INITIAL_HEAD_MISMATCH'); END",
+      "sha256": "4414707fb7d7b229d21655e3c2f1001422dcc91cfb2d580a296805113198a52a",
+      "disposition": "new",
+      "operationallyApproved": false,
+      "installed": false,
+      "candidateStatus": "EXACT_EXISTING_SOURCE_DRAFT_NOT_OPERATIONAL_APPROVAL",
+      "sourceBinding": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/guardCatalog.node.ts",
+        "sha256": "47aa6238a910c52e541997b2a9ae68a95e101e7b8ef0d147af4d3c3a1cd73cf0"
+      }
+    },
+    {
+      "name": "v2_ledger_advance_guard",
+      "table": "invocations",
+      "event": "UPDATE",
+      "timing": "BEFORE",
+      "when": "NEW.rowid IS NOT OLD.rowid OR NEW.id IS NOT OLD.id OR NEW.scope_key IS NOT OLD.scope_key OR NEW.session_id IS NOT OLD.session_id OR NEW.stream_id IS NOT OLD.stream_id OR NEW.original_writer_epoch IS NOT OLD.original_writer_epoch OR NEW.invocation_no IS NOT OLD.invocation_no OR NEW.origin IS NOT OLD.origin OR NEW.creation_counter IS NOT OLD.creation_counter OR NEW.related_invocation_id IS NOT OLD.related_invocation_id OR NEW.head_event_no IS NOT (OLD.head_event_no + 1) OR NOT EXISTS (SELECT 1 FROM invocation_evidence AS j WHERE j.invocation_id = OLD.id AND j.scope_key = OLD.scope_key AND j.session_id = OLD.session_id AND j.stream_id = OLD.stream_id AND j.original_writer_epoch = OLD.original_writer_epoch AND j.event_no = OLD.head_event_no AND j.event_id = OLD.head_event_id AND j.result_projection = OLD.row_projection COLLATE BINARY)",
+      "requirement": "G3",
+      "invariant": "Advance only from a bound old head and never change original identity, stream position or hidden rowid.",
+      "source": "Mutation Guard Design §§4–5/7; V2 Schema and Authoritative Loader Contract §§4.2–4.3/12, T05; retained t_fk_invocations_head_projection",
+      "mutationSurface": "Ledger UPDATE, including UPDATE OR REPLACE and key collisions.",
+      "sqlReason": "An identity rewrite to a conflicting unique key must fail before conflict processing.",
+      "cooperation": "Pair with exact new-head consistency and independent event-first authorization; a syntactically eligible UPDATE is not permission.",
+      "body": "SELECT RAISE(ABORT, 'V2_LEDGER_ADVANCE_MISMATCH');",
+      "sql": "CREATE TRIGGER v2_ledger_advance_guard BEFORE UPDATE ON invocations WHEN NEW.rowid IS NOT OLD.rowid OR NEW.id IS NOT OLD.id OR NEW.scope_key IS NOT OLD.scope_key OR NEW.session_id IS NOT OLD.session_id OR NEW.stream_id IS NOT OLD.stream_id OR NEW.original_writer_epoch IS NOT OLD.original_writer_epoch OR NEW.invocation_no IS NOT OLD.invocation_no OR NEW.origin IS NOT OLD.origin OR NEW.creation_counter IS NOT OLD.creation_counter OR NEW.related_invocation_id IS NOT OLD.related_invocation_id OR NEW.head_event_no IS NOT (OLD.head_event_no + 1) OR NOT EXISTS (SELECT 1 FROM invocation_evidence AS j WHERE j.invocation_id = OLD.id AND j.scope_key = OLD.scope_key AND j.session_id = OLD.session_id AND j.stream_id = OLD.stream_id AND j.original_writer_epoch = OLD.original_writer_epoch AND j.event_no = OLD.head_event_no AND j.event_id = OLD.head_event_id AND j.result_projection = OLD.row_projection COLLATE BINARY) BEGIN SELECT RAISE(ABORT, 'V2_LEDGER_ADVANCE_MISMATCH'); END",
+      "sha256": "54ed4c22116e3bee56aba6b4c54ccca5ea26aefa18f6db05383142911f538329",
+      "disposition": "new",
+      "operationallyApproved": false,
+      "installed": false,
+      "candidateStatus": "EXACT_EXISTING_SOURCE_DRAFT_NOT_OPERATIONAL_APPROVAL",
+      "sourceBinding": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/guardCatalog.node.ts",
+        "sha256": "47aa6238a910c52e541997b2a9ae68a95e101e7b8ef0d147af4d3c3a1cd73cf0"
+      }
+    },
+    {
+      "name": "v2_ledger_result_head_guard",
+      "table": "invocations",
+      "event": "UPDATE",
+      "timing": "AFTER",
+      "when": "NOT EXISTS (SELECT 1 FROM invocation_evidence AS j WHERE j.invocation_id = NEW.id AND j.scope_key = NEW.scope_key AND j.session_id = NEW.session_id AND j.stream_id = NEW.stream_id AND j.original_writer_epoch = NEW.original_writer_epoch AND j.event_no = NEW.head_event_no AND j.event_id = NEW.head_event_id AND j.result_projection = NEW.row_projection COLLATE BINARY AND j.event_type <> 'INVOCATION_ADMITTED')",
+      "requirement": "G2",
+      "invariant": "A new Ledger head binds the full post-update generated image to a scoped non-admission event.",
+      "source": "Mutation Guard Design §§4–5/7; V2 Schema and Authoritative Loader Contract §§4.2–4.3/12, T05; retained t_fk_invocations_head_projection",
+      "mutationSurface": "Ledger UPDATE after generated image materialization.",
+      "sqlReason": "An advancing number alone does not bind the new head or full row image.",
+      "cooperation": "No supplied image establishes authority. Requires the independent transition validator and the event-triggered apply; do not install as a standalone policy.",
+      "body": "SELECT RAISE(ABORT, 'V2_LEDGER_RESULT_HEAD_MISMATCH');",
+      "sql": "CREATE TRIGGER v2_ledger_result_head_guard AFTER UPDATE ON invocations WHEN NOT EXISTS (SELECT 1 FROM invocation_evidence AS j WHERE j.invocation_id = NEW.id AND j.scope_key = NEW.scope_key AND j.session_id = NEW.session_id AND j.stream_id = NEW.stream_id AND j.original_writer_epoch = NEW.original_writer_epoch AND j.event_no = NEW.head_event_no AND j.event_id = NEW.head_event_id AND j.result_projection = NEW.row_projection COLLATE BINARY AND j.event_type <> 'INVOCATION_ADMITTED') BEGIN SELECT RAISE(ABORT, 'V2_LEDGER_RESULT_HEAD_MISMATCH'); END",
+      "sha256": "3e1133ff4ee70879bffbbee41e0a5508efa04fbd605442cd60560a01191b82fb",
+      "disposition": "new",
+      "operationallyApproved": false,
+      "installed": false,
+      "candidateStatus": "EXACT_EXISTING_SOURCE_DRAFT_NOT_OPERATIONAL_APPROVAL",
+      "sourceBinding": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/guardCatalog.node.ts",
+        "sha256": "47aa6238a910c52e541997b2a9ae68a95e101e7b8ef0d147af4d3c3a1cd73cf0"
+      }
+    },
+    {
+      "name": "v2_journal_ordinary_failure_image_guard",
+      "table": "invocation_evidence",
+      "event": "INSERT",
+      "timing": "BEFORE",
+      "when": "NEW.event_type = 'INVOCATION_FAILURE_OBSERVED' AND NEW.actor_category = 'CORE_WRITER' AND NOT (NEW.failure_stage IS 'CORE_PRE_DISPATCH' AND NEW.failure_code IS 'DISPATCH_PREVENTED') AND NEW.granted_evidence_events = 0 AND NEW.granted_evidence_bytes = 0 AND NEW.secondary_evidence_kind IS NULL AND NEW.affected_permit_id IS NULL AND NEW.evidence_invocation_id IS NULL AND NEW.evidence_event_no IS NULL AND NEW.evidence_record_id IS NULL AND NEW.evidence_commit_id IS NULL AND (NEW.evidence_kind IS NOT 'INVOCATION_FAILURE' OR NEW.comparison_result IS NOT 'NOT_PERFORMED' OR coalesce(length(CAST(NEW.failure_stage AS BLOB)), 0) = 0 OR coalesce(length(CAST(NEW.failure_code AS BLOB)), 0) = 0 OR NEW.resolution_epoch IS NOT NULL OR NEW.secondary_evidence_kind IS NOT NULL OR NEW.candidate_record_id IS NOT NULL OR NEW.candidate_sequence IS NOT NULL OR NEW.candidate_kind IS NOT NULL OR NEW.candidate_length IS NOT NULL OR NEW.candidate_digest IS NOT NULL OR NEW.canonical_permit_id IS NOT NULL OR NEW.canonical_record_id IS NOT NULL OR NEW.comparison_permit_id IS NOT NULL OR NEW.comparison_record_id IS NOT NULL OR NEW.discovered_record_id IS NOT NULL OR NEW.discovered_owner_permit_id IS NOT NULL OR NEW.discovered_commit_id IS NOT NULL OR NEW.discovered_ordinal IS NOT NULL OR NEW.discovered_length IS NOT NULL OR NEW.discovered_publication_counter IS NOT NULL OR NEW.discovered_purged IS NOT NULL OR NEW.evidence_invocation_id IS NOT NULL OR NEW.evidence_event_no IS NOT NULL OR NEW.evidence_record_id IS NOT NULL OR NEW.evidence_commit_id IS NOT NULL OR NEW.conflict_kind IS NOT NULL OR NEW.block_reason IS NOT NULL OR NEW.observed_receipt_record_id IS NOT NULL OR NEW.observed_receipt_commit_id IS NOT NULL OR NEW.observed_receipt_ordinal IS NOT NULL OR NEW.observed_receipt_length IS NOT NULL OR NEW.affected_permit_id IS NOT NULL OR NEW.permit_before IS NOT NULL OR NEW.permit_after IS NOT NULL OR NOT EXISTS (SELECT 1 FROM invocations AS i WHERE i.id = NEW.invocation_id AND i.scope_key = NEW.scope_key AND i.session_id = NEW.session_id AND i.stream_id = NEW.stream_id AND i.original_writer_epoch = NEW.original_writer_epoch AND i.head_event_no + 1 = NEW.event_no AND EXISTS (SELECT 1 FROM streams AS st JOIN sessions AS se ON se.id = st.session_id JOIN scopes AS s ON s.key = se.scope_key WHERE st.id = i.stream_id AND se.id = i.session_id AND s.key = i.scope_key AND s.revoked = 0 AND st.epoch = NEW.original_writer_epoch AND st.claimed = 1 AND st.admission_state = 'OPEN' AND se.state = 'OPEN') AND i.origin <> 'RECOVERY_SURVIVOR' AND i.settled = 0 AND i.disposition <> 'QUARANTINED_INVOCATION' AND i.failure_kind IS NOT 'CORE_DISPATCH_PREVENTED' AND i.reserved_evidence_events >= 1 AND i.reserved_evidence_bytes >= length(CAST(json_object('event_id', NEW.event_id, 'invocation_id', NEW.invocation_id, 'event_no', NEW.event_no, 'event_type', NEW.event_type, 'actor_category', NEW.actor_category, 'scope_key', NEW.scope_key, 'session_id', NEW.session_id, 'stream_id', NEW.stream_id, 'original_writer_epoch', NEW.original_writer_epoch, 'resolution_epoch', NEW.resolution_epoch, 'evidence_kind', NEW.evidence_kind, 'secondary_evidence_kind', NEW.secondary_evidence_kind, 'candidate_record_id', NEW.candidate_record_id, 'candidate_sequence', NEW.candidate_sequence, 'candidate_kind', NEW.candidate_kind, 'candidate_length', NEW.candidate_length, 'candidate_digest', NEW.candidate_digest, 'canonical_permit_id', NEW.canonical_permit_id, 'canonical_record_id', NEW.canonical_record_id, 'comparison_permit_id', NEW.comparison_permit_id, 'comparison_record_id', NEW.comparison_record_id, 'discovered_record_id', NEW.discovered_record_id, 'discovered_owner_permit_id', NEW.discovered_owner_permit_id, 'discovered_commit_id', NEW.discovered_commit_id, 'discovered_ordinal', NEW.discovered_ordinal, 'discovered_length', NEW.discovered_length, 'discovered_publication_counter', NEW.discovered_publication_counter, 'discovered_purged', NEW.discovered_purged, 'evidence_invocation_id', NEW.evidence_invocation_id, 'evidence_event_no', NEW.evidence_event_no, 'evidence_record_id', NEW.evidence_record_id, 'evidence_commit_id', NEW.evidence_commit_id, 'comparison_result', NEW.comparison_result, 'conflict_kind', NEW.conflict_kind, 'block_reason', NEW.block_reason, 'failure_stage', NEW.failure_stage, 'failure_code', NEW.failure_code, 'observed_receipt_record_id', NEW.observed_receipt_record_id, 'observed_receipt_commit_id', NEW.observed_receipt_commit_id, 'observed_receipt_ordinal', NEW.observed_receipt_ordinal, 'observed_receipt_length', NEW.observed_receipt_length, 'affected_permit_id', NEW.affected_permit_id, 'permit_before', NEW.permit_before, 'permit_after', NEW.permit_after, 'granted_evidence_events', NEW.granted_evidence_events, 'granted_evidence_bytes', NEW.granted_evidence_bytes, 'result_projection', (json_object('id', i.id, 'scope_key', i.scope_key, 'session_id', i.session_id, 'stream_id', i.stream_id, 'origin', i.origin, 'original_writer_epoch', i.original_writer_epoch, 'invocation_no', i.invocation_no, 'creation_counter', i.creation_counter, 'related_invocation_id', i.related_invocation_id, 'core_admitted', i.core_admitted, 'adapter_capture_admitted', i.adapter_capture_admitted, 'candidate_record_id', i.candidate_record_id, 'candidate_sequence', i.candidate_sequence, 'candidate_kind', i.candidate_kind, 'candidate_length', i.candidate_length, 'candidate_digest', i.candidate_digest, 'canonical_permit_id', i.canonical_permit_id, 'canonical_record_id', i.canonical_record_id, 'resolution_relationship', i.resolution_relationship, 'resolution_invocation_id', i.resolution_invocation_id, 'disposition', CASE WHEN i.disposition = 'UNKNOWN_INVOCATION_OUTCOME' THEN i.disposition ELSE 'KNOWN_INVOCATION_FAILURE' END, 'settled', i.settled, 'capture_fact', i.capture_fact, 'storage_status', i.storage_status, 'failure_observed', 1, 'failure_kind', CASE WHEN i.failure_observed = 0 THEN 'INVOCATION_FAILURE' ELSE i.failure_kind END, 'failure_stage', CASE WHEN i.failure_observed = 0 THEN NEW.failure_stage ELSE i.failure_stage END, 'failure_code', CASE WHEN i.failure_observed = 0 THEN NEW.failure_code ELSE i.failure_code END, 'ack_observed', i.ack_observed, 'resolution_epoch', i.resolution_epoch, 'reserve_record', 9007199254740991, 'reserve_ride', 9007199254740991, 'reserved_payload_bytes', 9007199254740991, 'reserved_evidence_events', 9007199254740991, 'reserved_evidence_bytes', 9007199254740991, 'receipt_record_id', i.receipt_record_id, 'receipt_commit_id', i.receipt_commit_id, 'receipt_ordinal', i.receipt_ordinal, 'receipt_length', i.receipt_length, 'purged_discovery_event_id', i.purged_discovery_event_id, 'head_event_no', NEW.event_no, 'head_event_id', NEW.event_id) || '')) AS BLOB)) AND json_object('id', i.id, 'scope_key', i.scope_key, 'session_id', i.session_id, 'stream_id', i.stream_id, 'origin', i.origin, 'original_writer_epoch', i.original_writer_epoch, 'invocation_no', i.invocation_no, 'creation_counter', i.creation_counter, 'related_invocation_id', i.related_invocation_id, 'core_admitted', i.core_admitted, 'adapter_capture_admitted', i.adapter_capture_admitted, 'candidate_record_id', i.candidate_record_id, 'candidate_sequence', i.candidate_sequence, 'candidate_kind', i.candidate_kind, 'candidate_length', i.candidate_length, 'candidate_digest', i.candidate_digest, 'canonical_permit_id', i.canonical_permit_id, 'canonical_record_id', i.canonical_record_id, 'resolution_relationship', i.resolution_relationship, 'resolution_invocation_id', i.resolution_invocation_id, 'disposition', CASE WHEN i.disposition = 'UNKNOWN_INVOCATION_OUTCOME' THEN i.disposition ELSE 'KNOWN_INVOCATION_FAILURE' END, 'settled', i.settled, 'capture_fact', i.capture_fact, 'storage_status', i.storage_status, 'failure_observed', 1, 'failure_kind', CASE WHEN i.failure_observed = 0 THEN 'INVOCATION_FAILURE' ELSE i.failure_kind END, 'failure_stage', CASE WHEN i.failure_observed = 0 THEN NEW.failure_stage ELSE i.failure_stage END, 'failure_code', CASE WHEN i.failure_observed = 0 THEN NEW.failure_code ELSE i.failure_code END, 'ack_observed', i.ack_observed, 'resolution_epoch', i.resolution_epoch, 'reserve_record', i.reserve_record, 'reserve_ride', i.reserve_ride, 'reserved_payload_bytes', i.reserved_payload_bytes, 'reserved_evidence_events', i.reserved_evidence_events - 1, 'reserved_evidence_bytes', i.reserved_evidence_bytes - length(CAST(json_object('event_id', NEW.event_id, 'invocation_id', NEW.invocation_id, 'event_no', NEW.event_no, 'event_type', NEW.event_type, 'actor_category', NEW.actor_category, 'scope_key', NEW.scope_key, 'session_id', NEW.session_id, 'stream_id', NEW.stream_id, 'original_writer_epoch', NEW.original_writer_epoch, 'resolution_epoch', NEW.resolution_epoch, 'evidence_kind', NEW.evidence_kind, 'secondary_evidence_kind', NEW.secondary_evidence_kind, 'candidate_record_id', NEW.candidate_record_id, 'candidate_sequence', NEW.candidate_sequence, 'candidate_kind', NEW.candidate_kind, 'candidate_length', NEW.candidate_length, 'candidate_digest', NEW.candidate_digest, 'canonical_permit_id', NEW.canonical_permit_id, 'canonical_record_id', NEW.canonical_record_id, 'comparison_permit_id', NEW.comparison_permit_id, 'comparison_record_id', NEW.comparison_record_id, 'discovered_record_id', NEW.discovered_record_id, 'discovered_owner_permit_id', NEW.discovered_owner_permit_id, 'discovered_commit_id', NEW.discovered_commit_id, 'discovered_ordinal', NEW.discovered_ordinal, 'discovered_length', NEW.discovered_length, 'discovered_publication_counter', NEW.discovered_publication_counter, 'discovered_purged', NEW.discovered_purged, 'evidence_invocation_id', NEW.evidence_invocation_id, 'evidence_event_no', NEW.evidence_event_no, 'evidence_record_id', NEW.evidence_record_id, 'evidence_commit_id', NEW.evidence_commit_id, 'comparison_result', NEW.comparison_result, 'conflict_kind', NEW.conflict_kind, 'block_reason', NEW.block_reason, 'failure_stage', NEW.failure_stage, 'failure_code', NEW.failure_code, 'observed_receipt_record_id', NEW.observed_receipt_record_id, 'observed_receipt_commit_id', NEW.observed_receipt_commit_id, 'observed_receipt_ordinal', NEW.observed_receipt_ordinal, 'observed_receipt_length', NEW.observed_receipt_length, 'affected_permit_id', NEW.affected_permit_id, 'permit_before', NEW.permit_before, 'permit_after', NEW.permit_after, 'granted_evidence_events', NEW.granted_evidence_events, 'granted_evidence_bytes', NEW.granted_evidence_bytes, 'result_projection', (json_object('id', i.id, 'scope_key', i.scope_key, 'session_id', i.session_id, 'stream_id', i.stream_id, 'origin', i.origin, 'original_writer_epoch', i.original_writer_epoch, 'invocation_no', i.invocation_no, 'creation_counter', i.creation_counter, 'related_invocation_id', i.related_invocation_id, 'core_admitted', i.core_admitted, 'adapter_capture_admitted', i.adapter_capture_admitted, 'candidate_record_id', i.candidate_record_id, 'candidate_sequence', i.candidate_sequence, 'candidate_kind', i.candidate_kind, 'candidate_length', i.candidate_length, 'candidate_digest', i.candidate_digest, 'canonical_permit_id', i.canonical_permit_id, 'canonical_record_id', i.canonical_record_id, 'resolution_relationship', i.resolution_relationship, 'resolution_invocation_id', i.resolution_invocation_id, 'disposition', CASE WHEN i.disposition = 'UNKNOWN_INVOCATION_OUTCOME' THEN i.disposition ELSE 'KNOWN_INVOCATION_FAILURE' END, 'settled', i.settled, 'capture_fact', i.capture_fact, 'storage_status', i.storage_status, 'failure_observed', 1, 'failure_kind', CASE WHEN i.failure_observed = 0 THEN 'INVOCATION_FAILURE' ELSE i.failure_kind END, 'failure_stage', CASE WHEN i.failure_observed = 0 THEN NEW.failure_stage ELSE i.failure_stage END, 'failure_code', CASE WHEN i.failure_observed = 0 THEN NEW.failure_code ELSE i.failure_code END, 'ack_observed', i.ack_observed, 'resolution_epoch', i.resolution_epoch, 'reserve_record', 9007199254740991, 'reserve_ride', 9007199254740991, 'reserved_payload_bytes', 9007199254740991, 'reserved_evidence_events', 9007199254740991, 'reserved_evidence_bytes', 9007199254740991, 'receipt_record_id', i.receipt_record_id, 'receipt_commit_id', i.receipt_commit_id, 'receipt_ordinal', i.receipt_ordinal, 'receipt_length', i.receipt_length, 'purged_discovery_event_id', i.purged_discovery_event_id, 'head_event_no', NEW.event_no, 'head_event_id', NEW.event_id) || '')) AS BLOB)), 'receipt_record_id', i.receipt_record_id, 'receipt_commit_id', i.receipt_commit_id, 'receipt_ordinal', i.receipt_ordinal, 'receipt_length', i.receipt_length, 'purged_discovery_event_id', i.purged_discovery_event_id, 'head_event_no', NEW.event_no, 'head_event_id', NEW.event_id) = NEW.result_projection COLLATE BINARY))",
+      "requirement": "G1",
+      "invariant": "For a reference-free zero-grant ordinary Writer failure, independently derive the full logical image, preserve sticky failure and charge the canonical UTF-8 bytes.",
+      "source": "Mutation Guard Design §§4–5/7; V2 Schema and Authoritative Loader Contract §§4.2–4.3/12, T05; retained t_fk_invocations_head_projection; Mutation Guard Design §6; model.ts reduceInvocation ordinary INVOCATION_FAILURE_OBSERVED and journalChargeImage",
+      "mutationSurface": "Narrow non-D9A ordinary failure lane only, with UTF-8 storage and an open, claimed Writer in an open Session. No post-Cut policy is selected.",
+      "sqlReason": "A JSON CHECK for failure_observed cannot prove the full independently reduced image.",
+      "cooperation": "Requires Core to prove current Writer authority and the actual observation; does not authorize other lanes or prove physical allocation. Pair with contiguous-head and applicable durable authority checks.",
+      "body": "SELECT RAISE(ABORT, 'V2_ORDINARY_FAILURE_IMAGE_MISMATCH');",
+      "sql": "CREATE TRIGGER v2_journal_ordinary_failure_image_guard BEFORE INSERT ON invocation_evidence WHEN NEW.event_type = 'INVOCATION_FAILURE_OBSERVED' AND NEW.actor_category = 'CORE_WRITER' AND NOT (NEW.failure_stage IS 'CORE_PRE_DISPATCH' AND NEW.failure_code IS 'DISPATCH_PREVENTED') AND NEW.granted_evidence_events = 0 AND NEW.granted_evidence_bytes = 0 AND NEW.secondary_evidence_kind IS NULL AND NEW.affected_permit_id IS NULL AND NEW.evidence_invocation_id IS NULL AND NEW.evidence_event_no IS NULL AND NEW.evidence_record_id IS NULL AND NEW.evidence_commit_id IS NULL AND (NEW.evidence_kind IS NOT 'INVOCATION_FAILURE' OR NEW.comparison_result IS NOT 'NOT_PERFORMED' OR coalesce(length(CAST(NEW.failure_stage AS BLOB)), 0) = 0 OR coalesce(length(CAST(NEW.failure_code AS BLOB)), 0) = 0 OR NEW.resolution_epoch IS NOT NULL OR NEW.secondary_evidence_kind IS NOT NULL OR NEW.candidate_record_id IS NOT NULL OR NEW.candidate_sequence IS NOT NULL OR NEW.candidate_kind IS NOT NULL OR NEW.candidate_length IS NOT NULL OR NEW.candidate_digest IS NOT NULL OR NEW.canonical_permit_id IS NOT NULL OR NEW.canonical_record_id IS NOT NULL OR NEW.comparison_permit_id IS NOT NULL OR NEW.comparison_record_id IS NOT NULL OR NEW.discovered_record_id IS NOT NULL OR NEW.discovered_owner_permit_id IS NOT NULL OR NEW.discovered_commit_id IS NOT NULL OR NEW.discovered_ordinal IS NOT NULL OR NEW.discovered_length IS NOT NULL OR NEW.discovered_publication_counter IS NOT NULL OR NEW.discovered_purged IS NOT NULL OR NEW.evidence_invocation_id IS NOT NULL OR NEW.evidence_event_no IS NOT NULL OR NEW.evidence_record_id IS NOT NULL OR NEW.evidence_commit_id IS NOT NULL OR NEW.conflict_kind IS NOT NULL OR NEW.block_reason IS NOT NULL OR NEW.observed_receipt_record_id IS NOT NULL OR NEW.observed_receipt_commit_id IS NOT NULL OR NEW.observed_receipt_ordinal IS NOT NULL OR NEW.observed_receipt_length IS NOT NULL OR NEW.affected_permit_id IS NOT NULL OR NEW.permit_before IS NOT NULL OR NEW.permit_after IS NOT NULL OR NOT EXISTS (SELECT 1 FROM invocations AS i WHERE i.id = NEW.invocation_id AND i.scope_key = NEW.scope_key AND i.session_id = NEW.session_id AND i.stream_id = NEW.stream_id AND i.original_writer_epoch = NEW.original_writer_epoch AND i.head_event_no + 1 = NEW.event_no AND EXISTS (SELECT 1 FROM streams AS st JOIN sessions AS se ON se.id = st.session_id JOIN scopes AS s ON s.key = se.scope_key WHERE st.id = i.stream_id AND se.id = i.session_id AND s.key = i.scope_key AND s.revoked = 0 AND st.epoch = NEW.original_writer_epoch AND st.claimed = 1 AND st.admission_state = 'OPEN' AND se.state = 'OPEN') AND i.origin <> 'RECOVERY_SURVIVOR' AND i.settled = 0 AND i.disposition <> 'QUARANTINED_INVOCATION' AND i.failure_kind IS NOT 'CORE_DISPATCH_PREVENTED' AND i.reserved_evidence_events >= 1 AND i.reserved_evidence_bytes >= length(CAST(json_object('event_id', NEW.event_id, 'invocation_id', NEW.invocation_id, 'event_no', NEW.event_no, 'event_type', NEW.event_type, 'actor_category', NEW.actor_category, 'scope_key', NEW.scope_key, 'session_id', NEW.session_id, 'stream_id', NEW.stream_id, 'original_writer_epoch', NEW.original_writer_epoch, 'resolution_epoch', NEW.resolution_epoch, 'evidence_kind', NEW.evidence_kind, 'secondary_evidence_kind', NEW.secondary_evidence_kind, 'candidate_record_id', NEW.candidate_record_id, 'candidate_sequence', NEW.candidate_sequence, 'candidate_kind', NEW.candidate_kind, 'candidate_length', NEW.candidate_length, 'candidate_digest', NEW.candidate_digest, 'canonical_permit_id', NEW.canonical_permit_id, 'canonical_record_id', NEW.canonical_record_id, 'comparison_permit_id', NEW.comparison_permit_id, 'comparison_record_id', NEW.comparison_record_id, 'discovered_record_id', NEW.discovered_record_id, 'discovered_owner_permit_id', NEW.discovered_owner_permit_id, 'discovered_commit_id', NEW.discovered_commit_id, 'discovered_ordinal', NEW.discovered_ordinal, 'discovered_length', NEW.discovered_length, 'discovered_publication_counter', NEW.discovered_publication_counter, 'discovered_purged', NEW.discovered_purged, 'evidence_invocation_id', NEW.evidence_invocation_id, 'evidence_event_no', NEW.evidence_event_no, 'evidence_record_id', NEW.evidence_record_id, 'evidence_commit_id', NEW.evidence_commit_id, 'comparison_result', NEW.comparison_result, 'conflict_kind', NEW.conflict_kind, 'block_reason', NEW.block_reason, 'failure_stage', NEW.failure_stage, 'failure_code', NEW.failure_code, 'observed_receipt_record_id', NEW.observed_receipt_record_id, 'observed_receipt_commit_id', NEW.observed_receipt_commit_id, 'observed_receipt_ordinal', NEW.observed_receipt_ordinal, 'observed_receipt_length', NEW.observed_receipt_length, 'affected_permit_id', NEW.affected_permit_id, 'permit_before', NEW.permit_before, 'permit_after', NEW.permit_after, 'granted_evidence_events', NEW.granted_evidence_events, 'granted_evidence_bytes', NEW.granted_evidence_bytes, 'result_projection', (json_object('id', i.id, 'scope_key', i.scope_key, 'session_id', i.session_id, 'stream_id', i.stream_id, 'origin', i.origin, 'original_writer_epoch', i.original_writer_epoch, 'invocation_no', i.invocation_no, 'creation_counter', i.creation_counter, 'related_invocation_id', i.related_invocation_id, 'core_admitted', i.core_admitted, 'adapter_capture_admitted', i.adapter_capture_admitted, 'candidate_record_id', i.candidate_record_id, 'candidate_sequence', i.candidate_sequence, 'candidate_kind', i.candidate_kind, 'candidate_length', i.candidate_length, 'candidate_digest', i.candidate_digest, 'canonical_permit_id', i.canonical_permit_id, 'canonical_record_id', i.canonical_record_id, 'resolution_relationship', i.resolution_relationship, 'resolution_invocation_id', i.resolution_invocation_id, 'disposition', CASE WHEN i.disposition = 'UNKNOWN_INVOCATION_OUTCOME' THEN i.disposition ELSE 'KNOWN_INVOCATION_FAILURE' END, 'settled', i.settled, 'capture_fact', i.capture_fact, 'storage_status', i.storage_status, 'failure_observed', 1, 'failure_kind', CASE WHEN i.failure_observed = 0 THEN 'INVOCATION_FAILURE' ELSE i.failure_kind END, 'failure_stage', CASE WHEN i.failure_observed = 0 THEN NEW.failure_stage ELSE i.failure_stage END, 'failure_code', CASE WHEN i.failure_observed = 0 THEN NEW.failure_code ELSE i.failure_code END, 'ack_observed', i.ack_observed, 'resolution_epoch', i.resolution_epoch, 'reserve_record', 9007199254740991, 'reserve_ride', 9007199254740991, 'reserved_payload_bytes', 9007199254740991, 'reserved_evidence_events', 9007199254740991, 'reserved_evidence_bytes', 9007199254740991, 'receipt_record_id', i.receipt_record_id, 'receipt_commit_id', i.receipt_commit_id, 'receipt_ordinal', i.receipt_ordinal, 'receipt_length', i.receipt_length, 'purged_discovery_event_id', i.purged_discovery_event_id, 'head_event_no', NEW.event_no, 'head_event_id', NEW.event_id) || '')) AS BLOB)) AND json_object('id', i.id, 'scope_key', i.scope_key, 'session_id', i.session_id, 'stream_id', i.stream_id, 'origin', i.origin, 'original_writer_epoch', i.original_writer_epoch, 'invocation_no', i.invocation_no, 'creation_counter', i.creation_counter, 'related_invocation_id', i.related_invocation_id, 'core_admitted', i.core_admitted, 'adapter_capture_admitted', i.adapter_capture_admitted, 'candidate_record_id', i.candidate_record_id, 'candidate_sequence', i.candidate_sequence, 'candidate_kind', i.candidate_kind, 'candidate_length', i.candidate_length, 'candidate_digest', i.candidate_digest, 'canonical_permit_id', i.canonical_permit_id, 'canonical_record_id', i.canonical_record_id, 'resolution_relationship', i.resolution_relationship, 'resolution_invocation_id', i.resolution_invocation_id, 'disposition', CASE WHEN i.disposition = 'UNKNOWN_INVOCATION_OUTCOME' THEN i.disposition ELSE 'KNOWN_INVOCATION_FAILURE' END, 'settled', i.settled, 'capture_fact', i.capture_fact, 'storage_status', i.storage_status, 'failure_observed', 1, 'failure_kind', CASE WHEN i.failure_observed = 0 THEN 'INVOCATION_FAILURE' ELSE i.failure_kind END, 'failure_stage', CASE WHEN i.failure_observed = 0 THEN NEW.failure_stage ELSE i.failure_stage END, 'failure_code', CASE WHEN i.failure_observed = 0 THEN NEW.failure_code ELSE i.failure_code END, 'ack_observed', i.ack_observed, 'resolution_epoch', i.resolution_epoch, 'reserve_record', i.reserve_record, 'reserve_ride', i.reserve_ride, 'reserved_payload_bytes', i.reserved_payload_bytes, 'reserved_evidence_events', i.reserved_evidence_events - 1, 'reserved_evidence_bytes', i.reserved_evidence_bytes - length(CAST(json_object('event_id', NEW.event_id, 'invocation_id', NEW.invocation_id, 'event_no', NEW.event_no, 'event_type', NEW.event_type, 'actor_category', NEW.actor_category, 'scope_key', NEW.scope_key, 'session_id', NEW.session_id, 'stream_id', NEW.stream_id, 'original_writer_epoch', NEW.original_writer_epoch, 'resolution_epoch', NEW.resolution_epoch, 'evidence_kind', NEW.evidence_kind, 'secondary_evidence_kind', NEW.secondary_evidence_kind, 'candidate_record_id', NEW.candidate_record_id, 'candidate_sequence', NEW.candidate_sequence, 'candidate_kind', NEW.candidate_kind, 'candidate_length', NEW.candidate_length, 'candidate_digest', NEW.candidate_digest, 'canonical_permit_id', NEW.canonical_permit_id, 'canonical_record_id', NEW.canonical_record_id, 'comparison_permit_id', NEW.comparison_permit_id, 'comparison_record_id', NEW.comparison_record_id, 'discovered_record_id', NEW.discovered_record_id, 'discovered_owner_permit_id', NEW.discovered_owner_permit_id, 'discovered_commit_id', NEW.discovered_commit_id, 'discovered_ordinal', NEW.discovered_ordinal, 'discovered_length', NEW.discovered_length, 'discovered_publication_counter', NEW.discovered_publication_counter, 'discovered_purged', NEW.discovered_purged, 'evidence_invocation_id', NEW.evidence_invocation_id, 'evidence_event_no', NEW.evidence_event_no, 'evidence_record_id', NEW.evidence_record_id, 'evidence_commit_id', NEW.evidence_commit_id, 'comparison_result', NEW.comparison_result, 'conflict_kind', NEW.conflict_kind, 'block_reason', NEW.block_reason, 'failure_stage', NEW.failure_stage, 'failure_code', NEW.failure_code, 'observed_receipt_record_id', NEW.observed_receipt_record_id, 'observed_receipt_commit_id', NEW.observed_receipt_commit_id, 'observed_receipt_ordinal', NEW.observed_receipt_ordinal, 'observed_receipt_length', NEW.observed_receipt_length, 'affected_permit_id', NEW.affected_permit_id, 'permit_before', NEW.permit_before, 'permit_after', NEW.permit_after, 'granted_evidence_events', NEW.granted_evidence_events, 'granted_evidence_bytes', NEW.granted_evidence_bytes, 'result_projection', (json_object('id', i.id, 'scope_key', i.scope_key, 'session_id', i.session_id, 'stream_id', i.stream_id, 'origin', i.origin, 'original_writer_epoch', i.original_writer_epoch, 'invocation_no', i.invocation_no, 'creation_counter', i.creation_counter, 'related_invocation_id', i.related_invocation_id, 'core_admitted', i.core_admitted, 'adapter_capture_admitted', i.adapter_capture_admitted, 'candidate_record_id', i.candidate_record_id, 'candidate_sequence', i.candidate_sequence, 'candidate_kind', i.candidate_kind, 'candidate_length', i.candidate_length, 'candidate_digest', i.candidate_digest, 'canonical_permit_id', i.canonical_permit_id, 'canonical_record_id', i.canonical_record_id, 'resolution_relationship', i.resolution_relationship, 'resolution_invocation_id', i.resolution_invocation_id, 'disposition', CASE WHEN i.disposition = 'UNKNOWN_INVOCATION_OUTCOME' THEN i.disposition ELSE 'KNOWN_INVOCATION_FAILURE' END, 'settled', i.settled, 'capture_fact', i.capture_fact, 'storage_status', i.storage_status, 'failure_observed', 1, 'failure_kind', CASE WHEN i.failure_observed = 0 THEN 'INVOCATION_FAILURE' ELSE i.failure_kind END, 'failure_stage', CASE WHEN i.failure_observed = 0 THEN NEW.failure_stage ELSE i.failure_stage END, 'failure_code', CASE WHEN i.failure_observed = 0 THEN NEW.failure_code ELSE i.failure_code END, 'ack_observed', i.ack_observed, 'resolution_epoch', i.resolution_epoch, 'reserve_record', 9007199254740991, 'reserve_ride', 9007199254740991, 'reserved_payload_bytes', 9007199254740991, 'reserved_evidence_events', 9007199254740991, 'reserved_evidence_bytes', 9007199254740991, 'receipt_record_id', i.receipt_record_id, 'receipt_commit_id', i.receipt_commit_id, 'receipt_ordinal', i.receipt_ordinal, 'receipt_length', i.receipt_length, 'purged_discovery_event_id', i.purged_discovery_event_id, 'head_event_no', NEW.event_no, 'head_event_id', NEW.event_id) || '')) AS BLOB)), 'receipt_record_id', i.receipt_record_id, 'receipt_commit_id', i.receipt_commit_id, 'receipt_ordinal', i.receipt_ordinal, 'receipt_length', i.receipt_length, 'purged_discovery_event_id', i.purged_discovery_event_id, 'head_event_no', NEW.event_no, 'head_event_id', NEW.event_id) = NEW.result_projection COLLATE BINARY)) BEGIN SELECT RAISE(ABORT, 'V2_ORDINARY_FAILURE_IMAGE_MISMATCH'); END",
+      "sha256": "160791cde4b853fc955ea2028b0fa08894f24e76f89a0f2db334cb96f7599185",
+      "disposition": "new",
+      "operationallyApproved": false,
+      "installed": false,
+      "candidateStatus": "EXACT_EXISTING_SOURCE_DRAFT_NOT_OPERATIONAL_APPROVAL",
+      "sourceBinding": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/guardCatalog.node.ts",
+        "sha256": "47aa6238a910c52e541997b2a9ae68a95e101e7b8ef0d147af4d3c3a1cd73cf0"
+      }
+    },
+    {
+      "name": "v2_journal_apply_ordinary_failure",
+      "table": "invocation_evidence",
+      "event": "INSERT",
+      "timing": "AFTER",
+      "when": "NEW.event_type = 'INVOCATION_FAILURE_OBSERVED' AND NEW.actor_category = 'CORE_WRITER' AND NOT (NEW.failure_stage IS 'CORE_PRE_DISPATCH' AND NEW.failure_code IS 'DISPATCH_PREVENTED') AND NEW.granted_evidence_events = 0 AND NEW.granted_evidence_bytes = 0 AND NEW.secondary_evidence_kind IS NULL AND NEW.affected_permit_id IS NULL AND NEW.evidence_invocation_id IS NULL AND NEW.evidence_event_no IS NULL AND NEW.evidence_record_id IS NULL AND NEW.evidence_commit_id IS NULL",
+      "body": "UPDATE invocations SET head_event_no = NEW.event_no, head_event_id = NEW.event_id, disposition = CASE WHEN invocations.disposition = 'UNKNOWN_INVOCATION_OUTCOME' THEN invocations.disposition ELSE 'KNOWN_INVOCATION_FAILURE' END, failure_observed = 1, failure_kind = CASE WHEN invocations.failure_observed = 0 THEN 'INVOCATION_FAILURE' ELSE invocations.failure_kind END, failure_stage = CASE WHEN invocations.failure_observed = 0 THEN NEW.failure_stage ELSE invocations.failure_stage END, failure_code = CASE WHEN invocations.failure_observed = 0 THEN NEW.failure_code ELSE invocations.failure_code END, reserved_evidence_events = invocations.reserved_evidence_events - 1, reserved_evidence_bytes = invocations.reserved_evidence_bytes - length(CAST(json_object('event_id', NEW.event_id, 'invocation_id', NEW.invocation_id, 'event_no', NEW.event_no, 'event_type', NEW.event_type, 'actor_category', NEW.actor_category, 'scope_key', NEW.scope_key, 'session_id', NEW.session_id, 'stream_id', NEW.stream_id, 'original_writer_epoch', NEW.original_writer_epoch, 'resolution_epoch', NEW.resolution_epoch, 'evidence_kind', NEW.evidence_kind, 'secondary_evidence_kind', NEW.secondary_evidence_kind, 'candidate_record_id', NEW.candidate_record_id, 'candidate_sequence', NEW.candidate_sequence, 'candidate_kind', NEW.candidate_kind, 'candidate_length', NEW.candidate_length, 'candidate_digest', NEW.candidate_digest, 'canonical_permit_id', NEW.canonical_permit_id, 'canonical_record_id', NEW.canonical_record_id, 'comparison_permit_id', NEW.comparison_permit_id, 'comparison_record_id', NEW.comparison_record_id, 'discovered_record_id', NEW.discovered_record_id, 'discovered_owner_permit_id', NEW.discovered_owner_permit_id, 'discovered_commit_id', NEW.discovered_commit_id, 'discovered_ordinal', NEW.discovered_ordinal, 'discovered_length', NEW.discovered_length, 'discovered_publication_counter', NEW.discovered_publication_counter, 'discovered_purged', NEW.discovered_purged, 'evidence_invocation_id', NEW.evidence_invocation_id, 'evidence_event_no', NEW.evidence_event_no, 'evidence_record_id', NEW.evidence_record_id, 'evidence_commit_id', NEW.evidence_commit_id, 'comparison_result', NEW.comparison_result, 'conflict_kind', NEW.conflict_kind, 'block_reason', NEW.block_reason, 'failure_stage', NEW.failure_stage, 'failure_code', NEW.failure_code, 'observed_receipt_record_id', NEW.observed_receipt_record_id, 'observed_receipt_commit_id', NEW.observed_receipt_commit_id, 'observed_receipt_ordinal', NEW.observed_receipt_ordinal, 'observed_receipt_length', NEW.observed_receipt_length, 'affected_permit_id', NEW.affected_permit_id, 'permit_before', NEW.permit_before, 'permit_after', NEW.permit_after, 'granted_evidence_events', NEW.granted_evidence_events, 'granted_evidence_bytes', NEW.granted_evidence_bytes, 'result_projection', (json_object('id', invocations.id, 'scope_key', invocations.scope_key, 'session_id', invocations.session_id, 'stream_id', invocations.stream_id, 'origin', invocations.origin, 'original_writer_epoch', invocations.original_writer_epoch, 'invocation_no', invocations.invocation_no, 'creation_counter', invocations.creation_counter, 'related_invocation_id', invocations.related_invocation_id, 'core_admitted', invocations.core_admitted, 'adapter_capture_admitted', invocations.adapter_capture_admitted, 'candidate_record_id', invocations.candidate_record_id, 'candidate_sequence', invocations.candidate_sequence, 'candidate_kind', invocations.candidate_kind, 'candidate_length', invocations.candidate_length, 'candidate_digest', invocations.candidate_digest, 'canonical_permit_id', invocations.canonical_permit_id, 'canonical_record_id', invocations.canonical_record_id, 'resolution_relationship', invocations.resolution_relationship, 'resolution_invocation_id', invocations.resolution_invocation_id, 'disposition', CASE WHEN invocations.disposition = 'UNKNOWN_INVOCATION_OUTCOME' THEN invocations.disposition ELSE 'KNOWN_INVOCATION_FAILURE' END, 'settled', invocations.settled, 'capture_fact', invocations.capture_fact, 'storage_status', invocations.storage_status, 'failure_observed', 1, 'failure_kind', CASE WHEN invocations.failure_observed = 0 THEN 'INVOCATION_FAILURE' ELSE invocations.failure_kind END, 'failure_stage', CASE WHEN invocations.failure_observed = 0 THEN NEW.failure_stage ELSE invocations.failure_stage END, 'failure_code', CASE WHEN invocations.failure_observed = 0 THEN NEW.failure_code ELSE invocations.failure_code END, 'ack_observed', invocations.ack_observed, 'resolution_epoch', invocations.resolution_epoch, 'reserve_record', 9007199254740991, 'reserve_ride', 9007199254740991, 'reserved_payload_bytes', 9007199254740991, 'reserved_evidence_events', 9007199254740991, 'reserved_evidence_bytes', 9007199254740991, 'receipt_record_id', invocations.receipt_record_id, 'receipt_commit_id', invocations.receipt_commit_id, 'receipt_ordinal', invocations.receipt_ordinal, 'receipt_length', invocations.receipt_length, 'purged_discovery_event_id', invocations.purged_discovery_event_id, 'head_event_no', NEW.event_no, 'head_event_id', NEW.event_id) || '')) AS BLOB)) WHERE invocations.id = NEW.invocation_id AND invocations.scope_key = NEW.scope_key AND invocations.session_id = NEW.session_id AND invocations.stream_id = NEW.stream_id AND invocations.original_writer_epoch = NEW.original_writer_epoch AND invocations.head_event_no + 1 = NEW.event_no; SELECT CASE WHEN changes() <> 1 THEN RAISE(ABORT, 'V2_ORDINARY_FAILURE_APPLY_MISMATCH') END;",
+      "sql": "CREATE TRIGGER v2_journal_apply_ordinary_failure AFTER INSERT ON invocation_evidence WHEN NEW.event_type = 'INVOCATION_FAILURE_OBSERVED' AND NEW.actor_category = 'CORE_WRITER' AND NOT (NEW.failure_stage IS 'CORE_PRE_DISPATCH' AND NEW.failure_code IS 'DISPATCH_PREVENTED') AND NEW.granted_evidence_events = 0 AND NEW.granted_evidence_bytes = 0 AND NEW.secondary_evidence_kind IS NULL AND NEW.affected_permit_id IS NULL AND NEW.evidence_invocation_id IS NULL AND NEW.evidence_event_no IS NULL AND NEW.evidence_record_id IS NULL AND NEW.evidence_commit_id IS NULL BEGIN UPDATE invocations SET head_event_no = NEW.event_no, head_event_id = NEW.event_id, disposition = CASE WHEN invocations.disposition = 'UNKNOWN_INVOCATION_OUTCOME' THEN invocations.disposition ELSE 'KNOWN_INVOCATION_FAILURE' END, failure_observed = 1, failure_kind = CASE WHEN invocations.failure_observed = 0 THEN 'INVOCATION_FAILURE' ELSE invocations.failure_kind END, failure_stage = CASE WHEN invocations.failure_observed = 0 THEN NEW.failure_stage ELSE invocations.failure_stage END, failure_code = CASE WHEN invocations.failure_observed = 0 THEN NEW.failure_code ELSE invocations.failure_code END, reserved_evidence_events = invocations.reserved_evidence_events - 1, reserved_evidence_bytes = invocations.reserved_evidence_bytes - length(CAST(json_object('event_id', NEW.event_id, 'invocation_id', NEW.invocation_id, 'event_no', NEW.event_no, 'event_type', NEW.event_type, 'actor_category', NEW.actor_category, 'scope_key', NEW.scope_key, 'session_id', NEW.session_id, 'stream_id', NEW.stream_id, 'original_writer_epoch', NEW.original_writer_epoch, 'resolution_epoch', NEW.resolution_epoch, 'evidence_kind', NEW.evidence_kind, 'secondary_evidence_kind', NEW.secondary_evidence_kind, 'candidate_record_id', NEW.candidate_record_id, 'candidate_sequence', NEW.candidate_sequence, 'candidate_kind', NEW.candidate_kind, 'candidate_length', NEW.candidate_length, 'candidate_digest', NEW.candidate_digest, 'canonical_permit_id', NEW.canonical_permit_id, 'canonical_record_id', NEW.canonical_record_id, 'comparison_permit_id', NEW.comparison_permit_id, 'comparison_record_id', NEW.comparison_record_id, 'discovered_record_id', NEW.discovered_record_id, 'discovered_owner_permit_id', NEW.discovered_owner_permit_id, 'discovered_commit_id', NEW.discovered_commit_id, 'discovered_ordinal', NEW.discovered_ordinal, 'discovered_length', NEW.discovered_length, 'discovered_publication_counter', NEW.discovered_publication_counter, 'discovered_purged', NEW.discovered_purged, 'evidence_invocation_id', NEW.evidence_invocation_id, 'evidence_event_no', NEW.evidence_event_no, 'evidence_record_id', NEW.evidence_record_id, 'evidence_commit_id', NEW.evidence_commit_id, 'comparison_result', NEW.comparison_result, 'conflict_kind', NEW.conflict_kind, 'block_reason', NEW.block_reason, 'failure_stage', NEW.failure_stage, 'failure_code', NEW.failure_code, 'observed_receipt_record_id', NEW.observed_receipt_record_id, 'observed_receipt_commit_id', NEW.observed_receipt_commit_id, 'observed_receipt_ordinal', NEW.observed_receipt_ordinal, 'observed_receipt_length', NEW.observed_receipt_length, 'affected_permit_id', NEW.affected_permit_id, 'permit_before', NEW.permit_before, 'permit_after', NEW.permit_after, 'granted_evidence_events', NEW.granted_evidence_events, 'granted_evidence_bytes', NEW.granted_evidence_bytes, 'result_projection', (json_object('id', invocations.id, 'scope_key', invocations.scope_key, 'session_id', invocations.session_id, 'stream_id', invocations.stream_id, 'origin', invocations.origin, 'original_writer_epoch', invocations.original_writer_epoch, 'invocation_no', invocations.invocation_no, 'creation_counter', invocations.creation_counter, 'related_invocation_id', invocations.related_invocation_id, 'core_admitted', invocations.core_admitted, 'adapter_capture_admitted', invocations.adapter_capture_admitted, 'candidate_record_id', invocations.candidate_record_id, 'candidate_sequence', invocations.candidate_sequence, 'candidate_kind', invocations.candidate_kind, 'candidate_length', invocations.candidate_length, 'candidate_digest', invocations.candidate_digest, 'canonical_permit_id', invocations.canonical_permit_id, 'canonical_record_id', invocations.canonical_record_id, 'resolution_relationship', invocations.resolution_relationship, 'resolution_invocation_id', invocations.resolution_invocation_id, 'disposition', CASE WHEN invocations.disposition = 'UNKNOWN_INVOCATION_OUTCOME' THEN invocations.disposition ELSE 'KNOWN_INVOCATION_FAILURE' END, 'settled', invocations.settled, 'capture_fact', invocations.capture_fact, 'storage_status', invocations.storage_status, 'failure_observed', 1, 'failure_kind', CASE WHEN invocations.failure_observed = 0 THEN 'INVOCATION_FAILURE' ELSE invocations.failure_kind END, 'failure_stage', CASE WHEN invocations.failure_observed = 0 THEN NEW.failure_stage ELSE invocations.failure_stage END, 'failure_code', CASE WHEN invocations.failure_observed = 0 THEN NEW.failure_code ELSE invocations.failure_code END, 'ack_observed', invocations.ack_observed, 'resolution_epoch', invocations.resolution_epoch, 'reserve_record', 9007199254740991, 'reserve_ride', 9007199254740991, 'reserved_payload_bytes', 9007199254740991, 'reserved_evidence_events', 9007199254740991, 'reserved_evidence_bytes', 9007199254740991, 'receipt_record_id', invocations.receipt_record_id, 'receipt_commit_id', invocations.receipt_commit_id, 'receipt_ordinal', invocations.receipt_ordinal, 'receipt_length', invocations.receipt_length, 'purged_discovery_event_id', invocations.purged_discovery_event_id, 'head_event_no', NEW.event_no, 'head_event_id', NEW.event_id) || '')) AS BLOB)) WHERE invocations.id = NEW.invocation_id AND invocations.scope_key = NEW.scope_key AND invocations.session_id = NEW.session_id AND invocations.stream_id = NEW.stream_id AND invocations.original_writer_epoch = NEW.original_writer_epoch AND invocations.head_event_no + 1 = NEW.event_no; SELECT CASE WHEN changes() <> 1 THEN RAISE(ABORT, 'V2_ORDINARY_FAILURE_APPLY_MISMATCH') END; END",
+      "sha256": "9fb05f9737cc2a4aef849c353e3a3a668762e90fb4efdd3e9bc9009060f22f99",
+      "requirement": "G2",
+      "invariant": "Apply exactly one independently reduced ordinary-failure projection against the previous head, leaving unrelated fields untouched.",
+      "source": "Mutation Guard Design §§4–5/7; V2 Schema and Authoritative Loader Contract §§4.2–4.3/12, T05; retained t_fk_invocations_head_projection",
+      "mutationSurface": "Journal AFTER INSERT, narrow ordinary-failure lane only.",
+      "sqlReason": "An FK cannot perform the atomic scoped head and logical-reservation update.",
+      "cooperation": "Requires the corresponding BEFORE checks, the Ledger guards and an authorized write boundary. This draft is not a complete or standalone installation.",
+      "disposition": "new",
+      "operationallyApproved": false,
+      "installed": false,
+      "candidateStatus": "EXACT_EXISTING_SOURCE_DRAFT_NOT_OPERATIONAL_APPROVAL",
+      "sourceBinding": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/guardCatalog.node.ts",
+        "sha256": "47aa6238a910c52e541997b2a9ae68a95e101e7b8ef0d147af4d3c3a1cd73cf0"
+      }
+    },
+    {
+      "name": "v2_permits_bound_candidate_immutable_guard",
+      "table": "permits",
+      "event": "UPDATE",
+      "timing": "BEFORE",
+      "when": "OLD.record_id IS NOT NULL AND (NEW.record_id IS NOT OLD.record_id OR NEW.sequence IS NOT OLD.sequence OR NEW.kind IS NOT OLD.kind OR NEW.candidate_length IS NOT OLD.candidate_length OR NEW.candidate_digest IS NOT OLD.candidate_digest)",
+      "requirement": "G4",
+      "invariant": "A Permit with a bound Candidate cannot change or clear that Candidate tuple through UPDATE.",
+      "source": "V2 Schema and Authoritative Loader Contract §§3.6, 4.3 (G4); Mutation Guard Design §5: once bound, Candidate/owner identity cannot change.",
+      "mutationSurface": "Permit UPDATE of established Candidate identity, including UPDATE OR REPLACE.",
+      "sqlReason": "A new complete unique Candidate group can satisfy retained shape and uniqueness checks while rewriting history. A new independent denial is required; neither historical Permit body targets the retained edition.",
+      "cooperation": "First binding requires separately authorized typed evidence and loader checks. D8 P1 remains non-owning. This draft does not authorize creation, replacement, or deletion.",
+      "body": "SELECT RAISE(ABORT, 'V2_PERMIT_CANDIDATE_IMMUTABLE');",
+      "sql": "CREATE TRIGGER v2_permits_bound_candidate_immutable_guard BEFORE UPDATE ON permits WHEN OLD.record_id IS NOT NULL AND (NEW.record_id IS NOT OLD.record_id OR NEW.sequence IS NOT OLD.sequence OR NEW.kind IS NOT OLD.kind OR NEW.candidate_length IS NOT OLD.candidate_length OR NEW.candidate_digest IS NOT OLD.candidate_digest) BEGIN SELECT RAISE(ABORT, 'V2_PERMIT_CANDIDATE_IMMUTABLE'); END",
+      "sha256": "fa1fc24ab43d3dc63aac7d4ffc2291e58ab3835f2c33d60ed2e0eb513f95d88c",
+      "disposition": "new",
+      "operationallyApproved": false,
+      "installed": false,
+      "candidateStatus": "EXACT_EXISTING_SOURCE_DRAFT_NOT_OPERATIONAL_APPROVAL",
+      "sourceBinding": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/guardCatalog.node.ts",
+        "sha256": "47aa6238a910c52e541997b2a9ae68a95e101e7b8ef0d147af4d3c3a1cd73cf0"
+      }
+    },
+    {
+      "name": "v2_records_source_events_immutable_guard",
+      "table": "records",
+      "event": "UPDATE",
+      "timing": "BEFORE",
+      "when": "(OLD.preparation_event_id IS NOT NULL AND (NEW.preparing_invocation_id IS NOT OLD.preparing_invocation_id OR NEW.preparation_event_id IS NOT OLD.preparation_event_id)) OR (OLD.published = 1 AND (NEW.publication_invocation_id IS NOT OLD.publication_invocation_id OR NEW.publication_event_id IS NOT OLD.publication_event_id))",
+      "requirement": "G6",
+      "invariant": "An established preparation source and published event source cannot be reassigned through UPDATE.",
+      "source": "V2 Schema and Authoritative Loader Contract §§3.7, 4.3 (G6); CA §§1/5; A §6.4.",
+      "mutationSurface": "Record UPDATE of preparation or publication source identity; does not block independent authorized purge of bytes.",
+      "sqlReason": "FK consistency can still allow redirection to another existing scoped event. A separate OLD/NEW denial preserves established source identity.",
+      "cooperation": "Core proves first preparation/publication, verifies exact scoped evidence, and guards deletion and replacement. Pair with existing receipt protection; does not allocate a counter or a Ride.",
+      "body": "SELECT RAISE(ABORT, 'V2_RECORD_SOURCE_EVENTS_IMMUTABLE');",
+      "sql": "CREATE TRIGGER v2_records_source_events_immutable_guard BEFORE UPDATE ON records WHEN (OLD.preparation_event_id IS NOT NULL AND (NEW.preparing_invocation_id IS NOT OLD.preparing_invocation_id OR NEW.preparation_event_id IS NOT OLD.preparation_event_id)) OR (OLD.published = 1 AND (NEW.publication_invocation_id IS NOT OLD.publication_invocation_id OR NEW.publication_event_id IS NOT OLD.publication_event_id)) BEGIN SELECT RAISE(ABORT, 'V2_RECORD_SOURCE_EVENTS_IMMUTABLE'); END",
+      "sha256": "e5928a3da524e0e5c4841b628fd8a6832e9a4194bcc5990d2879e411f19e8325",
+      "disposition": "new",
+      "operationallyApproved": false,
+      "installed": false,
+      "candidateStatus": "EXACT_EXISTING_SOURCE_DRAFT_NOT_OPERATIONAL_APPROVAL",
+      "sourceBinding": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/guardCatalog.node.ts",
+        "sha256": "47aa6238a910c52e541997b2a9ae68a95e101e7b8ef0d147af4d3c3a1cd73cf0"
+      }
+    },
+    {
+      "name": "v2_invocations_settlement_sticky_guard",
+      "table": "invocations",
+      "event": "UPDATE",
+      "timing": "BEFORE",
+      "when": "OLD.settled = 1 AND NEW.settled IS NOT OLD.settled",
+      "requirement": "G9",
+      "invariant": "An established settlement flag cannot be cleared through UPDATE.",
+      "source": "V2 Schema and Authoritative Loader Contract §§3.8, 4.3 (G9); Mutation Guard Design §5; model.ts reduceInvocation (settled transition).",
+      "mutationSurface": "Ledger UPDATE after settlement, including UPDATE OR REPLACE.",
+      "sqlReason": "The retained settled-zero-balance CHECK says nothing about reopening an already-settled obligation.",
+      "cooperation": "A supported refinement may preserve settlement. Core and the SQL event path must independently prove initial settlement, grants and exactly-once resource effects. This draft does not deny replacement or authorize any release.",
+      "body": "SELECT RAISE(ABORT, 'V2_LEDGER_SETTLEMENT_STICKY');",
+      "sql": "CREATE TRIGGER v2_invocations_settlement_sticky_guard BEFORE UPDATE ON invocations WHEN OLD.settled = 1 AND NEW.settled IS NOT OLD.settled BEGIN SELECT RAISE(ABORT, 'V2_LEDGER_SETTLEMENT_STICKY'); END",
+      "sha256": "b557181ae95e99f5a41346f1901bc3d0eb9b39e86c9d061c4a97b09b898893e5",
+      "disposition": "new",
+      "operationallyApproved": false,
+      "installed": false,
+      "candidateStatus": "EXACT_EXISTING_SOURCE_DRAFT_NOT_OPERATIONAL_APPROVAL",
+      "sourceBinding": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/guardCatalog.node.ts",
+        "sha256": "47aa6238a910c52e541997b2a9ae68a95e101e7b8ef0d147af4d3c3a1cd73cf0"
+      }
+    }
+  ],
+  "historical": [
+    {
+      "name": "v2_meta_insert_guard",
+      "table": "meta",
+      "event": "INSERT",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "retain",
+      "sourceCoverage": "UNRESOLVED_SURFACE_DENIAL",
+      "disposition": "RETAIN_HISTORICAL_IDENTITY_ONLY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "v2_meta_update_guard",
+      "table": "meta",
+      "event": "UPDATE",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "retain",
+      "sourceCoverage": "UNRESOLVED_SURFACE_DENIAL",
+      "disposition": "RETAIN_HISTORICAL_IDENTITY_ONLY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "v2_meta_delete_guard",
+      "table": "meta",
+      "event": "DELETE",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "retain",
+      "sourceCoverage": "PERMANENT_DENIAL",
+      "disposition": "RETAIN_HISTORICAL_IDENTITY_ONLY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "v2_scopes_insert_guard",
+      "table": "scopes",
+      "event": "INSERT",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "retain",
+      "sourceCoverage": "UNRESOLVED_SURFACE_DENIAL",
+      "disposition": "RETAIN_HISTORICAL_IDENTITY_ONLY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "v2_scopes_update_guard",
+      "table": "scopes",
+      "event": "UPDATE",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "retain",
+      "sourceCoverage": "UNRESOLVED_SURFACE_DENIAL",
+      "disposition": "RETAIN_HISTORICAL_IDENTITY_ONLY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "v2_scopes_delete_guard",
+      "table": "scopes",
+      "event": "DELETE",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "retain",
+      "sourceCoverage": "PERMANENT_DENIAL",
+      "disposition": "RETAIN_HISTORICAL_IDENTITY_ONLY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "v2_sessions_insert_guard",
+      "table": "sessions",
+      "event": "INSERT",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "retain",
+      "sourceCoverage": "UNRESOLVED_SURFACE_DENIAL",
+      "disposition": "RETAIN_HISTORICAL_IDENTITY_ONLY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "v2_sessions_update_guard",
+      "table": "sessions",
+      "event": "UPDATE",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "retain",
+      "sourceCoverage": "UNRESOLVED_SURFACE_DENIAL",
+      "disposition": "RETAIN_HISTORICAL_IDENTITY_ONLY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "v2_sessions_delete_guard",
+      "table": "sessions",
+      "event": "DELETE",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "retain",
+      "sourceCoverage": "PERMANENT_DENIAL",
+      "disposition": "RETAIN_HISTORICAL_IDENTITY_ONLY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "v2_streams_insert_guard",
+      "table": "streams",
+      "event": "INSERT",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "retain",
+      "sourceCoverage": "UNRESOLVED_SURFACE_DENIAL",
+      "disposition": "RETAIN_HISTORICAL_IDENTITY_ONLY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "v2_streams_update_guard",
+      "table": "streams",
+      "event": "UPDATE",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "retain",
+      "sourceCoverage": "UNRESOLVED_SURFACE_DENIAL",
+      "disposition": "RETAIN_HISTORICAL_IDENTITY_ONLY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "v2_streams_delete_guard",
+      "table": "streams",
+      "event": "DELETE",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "retain",
+      "sourceCoverage": "PERMANENT_DENIAL",
+      "disposition": "RETAIN_HISTORICAL_IDENTITY_ONLY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "v2_rides_insert_guard",
+      "table": "rides",
+      "event": "INSERT",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "retain",
+      "sourceCoverage": "UNRESOLVED_SURFACE_DENIAL",
+      "disposition": "RETAIN_HISTORICAL_IDENTITY_ONLY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "v2_rides_update_guard",
+      "table": "rides",
+      "event": "UPDATE",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "retain",
+      "sourceCoverage": "UNRESOLVED_SURFACE_DENIAL",
+      "disposition": "RETAIN_HISTORICAL_IDENTITY_ONLY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "v2_rides_delete_guard",
+      "table": "rides",
+      "event": "DELETE",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "retain",
+      "sourceCoverage": "PERMANENT_DENIAL",
+      "disposition": "RETAIN_HISTORICAL_IDENTITY_ONLY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "permits_insert_guard",
+      "table": "permits",
+      "event": "INSERT",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "replace",
+      "sourceCoverage": "UNRESOLVED_SURFACE_DENIAL",
+      "disposition": "REPLACE_OBSOLETE_BODY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "permits_update_guard",
+      "table": "permits",
+      "event": "UPDATE",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "replace",
+      "sourceCoverage": "UNRESOLVED_SURFACE_DENIAL",
+      "disposition": "REPLACE_OBSOLETE_BODY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "permits_delete_guard",
+      "table": "permits",
+      "event": "DELETE",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "retain",
+      "sourceCoverage": "PERMANENT_DENIAL",
+      "disposition": "RETAIN_HISTORICAL_IDENTITY_ONLY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "v2_records_insert_guard",
+      "table": "records",
+      "event": "INSERT",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "retain",
+      "sourceCoverage": "UNRESOLVED_SURFACE_DENIAL",
+      "disposition": "RETAIN_HISTORICAL_IDENTITY_ONLY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "v2_records_update_guard",
+      "table": "records",
+      "event": "UPDATE",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "retain",
+      "sourceCoverage": "UNRESOLVED_SURFACE_DENIAL",
+      "disposition": "RETAIN_HISTORICAL_IDENTITY_ONLY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "v2_records_delete_guard",
+      "table": "records",
+      "event": "DELETE",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "retain",
+      "sourceCoverage": "PERMANENT_DENIAL",
+      "disposition": "RETAIN_HISTORICAL_IDENTITY_ONLY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "v2_invocations_insert_guard",
+      "table": "invocations",
+      "event": "INSERT",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "retain",
+      "sourceCoverage": "UNRESOLVED_SURFACE_DENIAL",
+      "disposition": "RETAIN_HISTORICAL_IDENTITY_ONLY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "v2_invocations_update_guard",
+      "table": "invocations",
+      "event": "UPDATE",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "retain",
+      "sourceCoverage": "OPERATION_SPECIFIC_CONDITIONAL",
+      "disposition": "RETAIN_HISTORICAL_IDENTITY_ONLY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "v2_invocations_delete_guard",
+      "table": "invocations",
+      "event": "DELETE",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "retain",
+      "sourceCoverage": "PERMANENT_DENIAL",
+      "disposition": "RETAIN_HISTORICAL_IDENTITY_ONLY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "v2_invocation_evidence_insert_guard",
+      "table": "invocation_evidence",
+      "event": "INSERT",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "retain",
+      "sourceCoverage": "OPERATION_SPECIFIC_CONDITIONAL",
+      "disposition": "RETAIN_HISTORICAL_IDENTITY_ONLY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "v2_invocation_evidence_update_guard",
+      "table": "invocation_evidence",
+      "event": "UPDATE",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "retain",
+      "sourceCoverage": "PERMANENT_DENIAL",
+      "disposition": "RETAIN_HISTORICAL_IDENTITY_ONLY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "v2_invocation_evidence_delete_guard",
+      "table": "invocation_evidence",
+      "event": "DELETE",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "sourceDisposition": "retain",
+      "sourceCoverage": "PERMANENT_DENIAL",
+      "disposition": "RETAIN_HISTORICAL_IDENTITY_ONLY",
+      "operationalApproval": false,
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    },
+    {
+      "name": "v2_invocation_evidence_apply_projection",
+      "table": "invocation_evidence",
+      "event": "INSERT",
+      "classification": "HISTORICAL_PROPOSAL_NOT_AUTOMATIC_TRIGGER",
+      "disposition": "RETAIN_HISTORICAL_IDENTITY_ONLY",
+      "operationalApproval": false,
+      "sourceDisposition": "retain",
+      "sourceCoverage": "OPERATION_SPECIFIC_CONDITIONAL",
+      "source": {
+        "path": "artifacts/rahal/lib/rawEvidence/persistence/operationalGuards.node.ts",
+        "sha256": "254d30b1387f5d22adf45b645daa82da811a35d743600d9fccbe440a5b413309"
+      }
+    }
+  ],
+  "requirements": {
+    "path": "artifacts/rahal/lib/rawEvidence/persistence/guardResponsibilities.node.ts",
+    "sha256": "9868d2f0222763f0707e40c1c4073de372cf6f29c54b49d17430ef5c6a726679",
+    "source": "/** Source-grounded responsibilities, not enabling transition implementations. */\nimport { freezeData } from '../serialization.ts';\nimport { TABLE_INVARIANTS, type GuardedTable, type InvariantId } from './guardSpecification.node.ts';\nimport { V2_FOREIGN_KEYS, V2_INDEXES, V2_TABLE_SQL } from './sqlite.node.ts';\nimport { OPERATIONAL_PROPOSAL_RECONCILIATION } from './operationalGuards.node.ts';\n\nconst contract = 'generated-artifacts/RAHAL_P2_12_V2_SCHEMA_AND_AUTHORITATIVE_LOADER_CONTRACT.md';\nconst requirements = [\n  ['G1', 'Exact next event identity, contiguous position, typed evidence, reduced image and cost.',\n    'model.ts reduceInvocation/journalChargeImage; namespace.ts Authority.check/Namespaces.checkWriter',\n    'Load actual scoped contiguous Journal head, prior Ledger, typed event facts, custody and grants; never accept result_projection as authority.',\n    'Full independently derived BEFORE INSERT validator and event-first initial allocation are missing.'],\n  ['G2', 'Only the independently validated Journal result changes the Ledger atomically.',\n    'repository.ts journal apply path and model.ts reduceInvocation',\n    'Bind actual old and next heads and full generated images; validate initial Permit and ordered allocation facts.',\n    'General Journal AFTER INSERT creation/apply schedule is missing; narrow ordinary-failure apply is not the general case.'],\n  ['G3', 'Journal append-only; no unauthorized Ledger insert, update, delete or implicit replacement.',\n    'namespace.ts Authority.check; private connection authorizer remains a fixture-only boundary',\n    'Read-only replay never writes; prove exact original scoped head and accepted trigger bodies.',\n    'Live private Core-to-SQL writer binding is absent. Persisted rows, actor labels and matching images do not authorize SQL.'],\n  ['G4', 'Immutable creator and canonical Candidate owner; complete tuples; D8 P1 never owns.',\n    'repository.ts D8/reduceInvocation; namespace.ts Namespaces.checkWriter',\n    'Load canonical P0 creator/Record and resolving P1 plus original-byte comparison; no digest-only equality.',\n    'Authorized first owner creation and exact event-first Permit/Record ordering remain unresolved.'],\n  ['G5', 'Legal lifecycle; active state and phase agree; only proven restoration; terminal quarantine.',\n    'recovery.ts current physical recovery prerequisites; model.ts reduceInvocation',\n    'Load canonical owner and exact absence/restoration evidence with current Recovery authority; preserve uncertainty.',\n    'Supported restoration proof and exact SQL transition deadlines are not established; D9A remains disabled.'],\n  ['G6', 'One publication; immutable counter, ordinal, commit, receipt and source-event ancestry.',\n    'repository.ts publication path; model.ts receipt and Journal validation',\n    'Load original prepared owner/custody and existing Ride; exact replay is read-only, not another allocation.',\n    'Exact one-time counter/receipt/application schedule is missing; no Prepare-to-Ride-to-Publish activation.'],\n  ['G7', 'Fixed repository/profile identity and immutable incarnation; safe exact monotone counters.',\n    'namespace.ts allocate/nextSafe; sqlite.node.ts retained identity declarations',\n    'Verify header, profile, incarnation and trusted initializer/allocator; legacy header literals alone are insufficient.',\n    'Trusted V2 initialization and exact admitted deltas are not integrated; CHECK domains do not prove monotonic history.'],\n  ['G8', 'Immutable first Stream-local Cut, original closed Writer and ordinary high-water.',\n    'lifecycle.ts Stream-local Close obligations; namespace.ts current Writer validation',\n    'Load the first Cut and frozen prefix from actual history; never reconstruct OLD epoch from a changed Writer.',\n    'Close alternatives and Survivor numbering are unresolved. Do not select Sequence A or B.'],\n  ['G9', 'Exact authorized safe grants, conversions, charges and once-only release.',\n    'model.ts accounting/reducer; repository.ts actual retained resource effects',\n    'Load actual reservations, costs and established effects. Zero shape or terminal label is not release proof.',\n    'Complete exact effect equations, durable authority and atomic release schedule remain unimplemented.'],\n  ['G10', 'Frozen prefix, final evidence, replay and publication obligations; immutable seal.',\n    'lifecycle.ts finalization; recovery.ts current barrier prerequisites',\n    'Replay every applicable I/J and owner/receipt obligation under current FINALIZE authority; unresolved facts block clean finalization.',\n    'Supported finalization SQL proof and whole-namespace post-seal admission boundary are missing.'],\n] as const;\n\nexport const G1_G10_RESPONSIBILITIES = freezeData(requirements.map(([id, invariant, core, loader, missing]) => {\n  const tables = (Object.keys(TABLE_INVARIANTS) as GuardedTable[])\n    .filter(t => TABLE_INVARIANTS[t].includes(id as InvariantId));\n  return {\n    id, invariant, tables,\n    mutations: tables.map(table => ({ table, events: ['INSERT', 'UPDATE', 'DELETE'],\n      aliases: ['REPLACE', 'INSERT OR REPLACE', 'UPDATE OR REPLACE', 'UPSERT', 'explicit rowid'],\n      rejection: `v2_blocked_${table}_<insert|update|delete>` })),\n    // Full retained source evidence for affected tables, including every CHECK,\n    // generated expression and FK timing, not a name-only completeness claim.\n    declarativeEvidence: tables.map(table => ({ table, ddl: V2_TABLE_SQL[table],\n      foreignKeys: V2_FOREIGN_KEYS.filter(f => f.table === table),\n      indexes: V2_INDEXES.filter(i => i.table === table) })),\n    sql: 'Unconditional BEFORE mutation denial only. Not the successful transition algorithm.',\n    core, loader,\n    transaction: 'BEGIN IMMEDIATE with one atomic Journal/Projection/owner/resource effect; rollback all on failure. No ordering invented where contract is unresolved.',\n    bypass: 'Matched row INSERT/UPDATE/DELETE paths must abort, including REPLACE/UPSERT inputs. DDL, writable_schema, disabled guards and untrusted connections require U3 schema/connection ownership; row triggers cannot protect those capabilities.',\n    u3: 'Do not install/enable operational writes until trusted bootstrap, exact body verification, recursion/conflict qualification and full event semantics are proved.',\n    evidence: [`${contract} §4.3 ${id}; §11 loader matrix`, 'docs/p212-mutation-guard-design.md §§4–7'],\n    missing,\n    completion: 'DENIAL_ONLY_INCOMPLETE',\n  };\n}));\n\nexport const HISTORICAL_GUARD_BODY_EVIDENCE = freezeData({\n  source: 'attached_assets/0_RAHAL_P2_12_V2_Preceding_Specification_Source_Bundle_1793651342743.md',\n  sourceSha256: '9d5bf9466dc4c408075203d7b03f83fe1ddd41b8499f30e6e38202007af75fd9',\n  encoding: 'Exact UTF-8 source line range including final LF; Markdown backticks retained, not executable SQL normalization.',\n  editions: [\n    { id: 'SB:605', name: 'permits_update_guard', first: 605, last: 788, bytes: 6895,\n      sha256: '55479b1a6c97b6aec7c04244ffbf915bb2c42cdc3edbd6b4aa991e7798af1374',\n      reason: 'References obsolete Permit invocation_no, admitted and ack_observed; cannot enforce retained Ledger authority.' },\n    { id: 'SB:1086', name: 'permits_insert_guard', first: 1086, last: 1183, bytes: 3533,\n      sha256: '0e3d6ca0753888e70b25d2542204a9020ccb820fb71f0d28574b87857c4b08f8',\n      reason: 'Initial admission/reservation references obsolete Permit image and invocation number.' },\n    { id: 'SB:2343', name: 'permits_update_guard', first: 2343, last: 2959, bytes: 10064,\n      sha256: '295ef01f90783ea312eb5823e4e5756249434f71edb75bed90866e2bdfb5b71b',\n      reason: 'Backtick-form replacement proposal targets the obsolete Permit image, not retained Invocation/Journal ownership.' },\n  ].map(e => ({ ...e, disposition: 'drop' as const, recovered: true, installed: false })),\n});\n\n// A21 restates all original proposal names. Name recovery is not approval of\n// successful operational SQL and must not be conflated with the 21 drafts.\nexport const HISTORICAL_CANDIDATE_REGISTER = freezeData({\n  declaredCount: 28, recoveredNames: OPERATIONAL_PROPOSAL_RECONCILIATION.map(g => g.name),\n  recovery: 'OWNER_RESTATED_A21_SECTION_4',\n  evidence: 'A21 §4 restates all 27 table/event proposals plus the AFTER INSERT projector; original approval is not inferred.',\n  decision: 'All names individually reconciled in OPERATIONAL_PROPOSAL_RECONCILIATION; R3 remains incomplete.',\n  missing: 'Successful operational rules for unresolved surfaces, not the proposal names.',\n});\n"
+  },
+  "missing": "Complete operational G1-G10 semantics/approval; existing draft coverage is not that authority.",
+  "DDL": {
+    "path": "artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.ts",
+    "sha256": "39ec6beb8842519cc1b616ba1a48c99600f0c6a915ea32ffa06ded197a2105b9"
+  }
+}

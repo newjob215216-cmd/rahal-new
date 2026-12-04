@@ -1,0 +1,532 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h b/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h
+index b3d95815df0697ba4aec42a292aa5fd51de9039b..24a0b63258fbe52e25d52cfebe2c33e39137e14b 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h
+@@ -21,13 +21,18 @@ typedef struct {
+   R40ProviderQuantity categories[10];
+   char sourceHash[65],receiptHash[65],providerVolume[96];
+ } R403LocalReceipt;
+-/* Native adapter boundary. There is no installed local metadata allocator
+- * authority in this workspace. An absent verifier is UNKNOWN, never success.
++/* Native adapter boundary. The production Guardian installs a physical
++ * bootstrap allocator; other object pools still need independent plans.
++ * An absent verifier is UNKNOWN, never success.
+  * Its implementation must independently authenticate the actual local lease;
+  * a JS Boolean, filled struct, quantity, or plain hash is not a verifier. */
+ typedef struct {
+   int (*reserve)(int,const R40ProviderQuantity[10],uint64_t,uint64_t,uint64_t,R403LocalReceipt *);
+   int (*verify)(const R403LocalReceipt *,int,uint64_t,const char *);
++  /* Private native physical leases, not Owner-provided descriptors. Slots
++   * 0/1 are base journals, 2/3 reference journals, 4 the child Scratch. */
++  int (*consume)(const R403LocalReceipt *,unsigned,uint64_t *,uint64_t *,int *);
++  int (*settle)(const R403LocalReceipt *,uint64_t,const char *,unsigned);
+ } R403LocalAuthority;
+ typedef struct {
+   uint64_t object,reservation,generation,dev,ino,mount,rounded;
+@@ -259,7 +264,8 @@ static inline int r403_record_for(R403Bootstrap *b,R40Local *l,unsigned phase,un
+   /* A failed second write is an uncertain two-file transaction. Never ACK
+    * a v2 checkpoint without its exact reference inventory; recovery refuses
+    * a torn/mismatched pair rather than falling back to old free state. */
+-  return r418_reference_commit(b);
++  return r418_reference_commit(b)&&b->authority->settle&&
++    b->authority->settle(&b->metadata,b->sequence,im->sha,phase)==1;
+ }
+ /* Plan before effects. Native metadata authority and real provider proof are
+  * independent prerequisites. No missing service is replaced by fixture data. */
+@@ -268,6 +274,7 @@ static inline int r403_bootstrap_provision(R403Bootstrap *b,R39Ledger *issuer,in
+   const R403LocalAuthority *authority,R40Provider *provider,uint64_t sourceDev,uint64_t sourceIno){
+   if(b->phase||!r39_owner(issuer)||!r39_complete_policy(issuer)||owner<=0||!epoch||!namespaceId||
+     !generation||!sourceIno||!r40_hash(sourceHash)||!authority||!authority->reserve||!authority->verify||
++    !authority->consume||!authority->settle||
+     !provider)return 0;
+   memset(b,0,sizeof(*b));b->storage.fd=b->payload.fd=-1;
+   for(unsigned i=0;i<2;i++)b->slots[i].fd=-1;
+@@ -309,18 +316,9 @@ static inline int r403_bootstrap_provision(R403Bootstrap *b,R39Ledger *issuer,in
+     R403JournalSlot *s=&b->slots[i];s->generation=generation;s->rounded=rounded;
+     s->object=UINT64_C(0xa403000000000000)^namespaceId^(uint64_t)(i+1);
+     if(!s->object)return r403_quarantine(b);
+-    uint64_t request[2][10]={{0}};
+-    uint64_t cleanup=rounded-R403_REGISTRY_BYTES,registry=R403_REGISTRY_BYTES;
+-    if(!i){
+-      const R40ProviderQuantity *j=&b->metadata.categories[R39_CLEANUP_JOURNAL],*r=&b->metadata.categories[R39_REGISTRY];
+-      if(!r40_add(cleanup,j->bytes-required[R39_CLEANUP_JOURNAL].bytes,&cleanup)||
+-        !r40_add(cleanup,j->metadata,&cleanup)||
+-        !r40_add(registry,r->bytes-required[R39_REGISTRY].bytes,&registry)||
+-        !r40_add(registry,r->metadata,&registry))return r403_quarantine(b);
+-    }
+-    request[R39_STORAGE][R39_CLEANUP_JOURNAL]=cleanup;
+-    request[R39_STORAGE][R39_REGISTRY]=registry;
+-    if(r39_reserve(issuer,s->object,epoch,request,&s->reservation)!=R39_OK)return r403_quarantine(b);
++    uint64_t object=0;
++    if(authority->consume(&b->metadata,i,&object,&s->reservation,&s->fd)!=1||
++      object!=s->object)return r403_quarantine(b);
+     s->generation=s->reservation;
+     if(snprintf(s->name,sizeof(s->name),".a403-journal-%016llx-%u",
+       (unsigned long long)namespaceId,i)>=(int)sizeof(s->name))return r403_quarantine(b);
+@@ -328,16 +326,12 @@ static inline int r403_bootstrap_provision(R403Bootstrap *b,R39Ledger *issuer,in
+   for(unsigned i=0;i<2;i++){
+     R418ReferenceSlot *s=&b->references.slots[i];s->rounded=referenceRounded;
+     s->object=UINT64_C(0xa418000000000000)^namespaceId^(uint64_t)(i+1);
+-    uint64_t request[2][10]={{0}};request[R39_STORAGE][R39_CLEANUP_JOURNAL]=referenceRounded;
+-    if(!s->object||r39_reserve(issuer,s->object,epoch,request,&s->reservation)!=R39_OK||
++    uint64_t object=0;
++    if(!s->object||authority->consume(&b->metadata,i+2,&object,&s->reservation,&s->fd)!=1||
++      object!=s->object||
+       snprintf(s->leaf,sizeof(s->leaf),".a418-references-%016llx-%u",
+         (unsigned long long)namespaceId,i)>=(int)sizeof(s->leaf))return r403_quarantine(b);
+   }
+-  uint64_t directory[2][10]={{0}};
+-  if(!r40_add(b->metadata.categories[R39_SCRATCH].bytes,b->metadata.categories[R39_SCRATCH].metadata,
+-    &directory[R39_STORAGE][R39_SCRATCH]))return r403_quarantine(b);
+-  if(r39_reserve(issuer,UINT64_C(0xa403100000000000)^namespaceId,epoch,directory,&b->directoryReservation)!=R39_OK)
+-    return r403_quarantine(b);
+   b->phase=R403_BOOT_RESERVED;
+   /* Local/native holds precede provider validation. No journal O_CREAT or
+    * Scratch mkdir is allowed until independent provider authority is real. */
+@@ -351,27 +345,23 @@ static inline int r403_bootstrap_provision(R403Bootstrap *b,R39Ledger *issuer,in
+   b->storage.fd=held;
+   for(unsigned i=0;i<2;i++){
+     R403JournalSlot *s=&b->slots[i];
+-    s->fd=openat(held,s->name,O_RDWR|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
+     struct stat st;struct statx x={0};
+     if(s->fd<0||fstat(s->fd,&st)||!S_ISREG(st.st_mode)||st.st_nlink!=1||st.st_uid!=geteuid()||
+-      st.st_size||st.st_dev!=b->storage.dev||(st.st_mode&0777)!=0600||
++      st.st_size!=(off_t)sizeof(R403NamespaceImage)||st.st_dev!=b->storage.dev||(st.st_mode&0777)!=0600||
+       syscall(SYS_statx,s->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)||
+       !(x.stx_mask&STATX_MNT_ID)||x.stx_mnt_id!=b->storage.mount)return r403_quarantine(b);
+     s->dev=st.st_dev;s->ino=st.st_ino;s->mount=x.stx_mnt_id;
+-    if(fallocate(s->fd,FALLOC_FL_KEEP_SIZE,0,(off_t)rounded)||
+-      ftruncate(s->fd,sizeof(R403NamespaceImage))||fsync(s->fd))return r403_quarantine(b);
++    if(!r403_slot_same(b,i))return r403_quarantine(b);
+   }
+   for(unsigned i=0;i<2;i++){
+     R418ReferenceSlot *s=&b->references.slots[i];struct stat st;struct statx x={0};
+-    s->fd=openat(held,s->leaf,O_RDWR|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
+     if(s->fd<0||fstat(s->fd,&st)||!S_ISREG(st.st_mode)||st.st_nlink!=1||
+-      st.st_uid!=geteuid()||st.st_size||(st.st_mode&0777)!=0600||
++      st.st_uid!=geteuid()||st.st_size!=(off_t)sizeof(R418ReferenceImage)||(st.st_mode&0777)!=0600||
+       (uint64_t)st.st_dev!=b->storage.dev||
+       syscall(SYS_statx,s->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)||
+       !(x.stx_mask&STATX_MNT_ID)||x.stx_mnt_id!=b->storage.mount)return r403_quarantine(b);
+     s->dev=st.st_dev;s->ino=st.st_ino;s->mount=x.stx_mnt_id;
+-    if(fallocate(s->fd,FALLOC_FL_KEEP_SIZE,0,(off_t)s->rounded)||
+-      ftruncate(s->fd,sizeof(R418ReferenceImage))||fsync(s->fd))return r403_quarantine(b);
++    if(!r418_slot_same(b,i))return r403_quarantine(b);
+   }
+   b->references.ready=1;
+   if(fsync(held)||!r403_record_for(b,NULL,R403_BOOT_JOURNALS,R39_CLEANUP_JOURNAL)||
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/buildA28.node.mjs b/artifacts/rahal/lib/rawEvidence/persistence/buildA28.node.mjs
+index eb59a3c15d875c2e2483e276ce8702b75394468c..4cc37fff1f3ea83dd04fd9b64d7ad14cd847685e 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/buildA28.node.mjs
++++ b/artifacts/rahal/lib/rawEvidence/persistence/buildA28.node.mjs
+@@ -29,8 +29,8 @@ writeFileSync(join(out,'worker-metafile.json'),JSON.stringify(built.metafile,nul
+ execFileSync(process.execPath,[join(p,'inspectionBuildA27.node.mjs')],{
+   env:{...process.env,RAHAL_A27_OUT:run},stdio:'inherit'});
+ const m=JSON.parse(readFileSync(join(run,'build/manifest.json'),'utf8'));
+-if(m.artifacts.runtime.sha256!=='0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b'
+- ||m.artifacts.atomic.sha256!=='39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621')
++if(m.artifacts.runtime.sha256!=='adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0'
++ ||m.artifacts.atomic.sha256!=='ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e62139')
+  throw new Error('A28_APPROVED_RUNTIME_OR_SUPPORT_IDENTITY');
+ m.artifacts.bundle=artifact(join(out,'worker.cjs'));
+ m.artifacts.extension=artifact(join(out,'catalog-combined.so'));
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/buildA29.node.mjs b/artifacts/rahal/lib/rawEvidence/persistence/buildA29.node.mjs
+index 9440a33d71de76cb6bf763d637def1474f62e9cc..6fd8144275299b3cf3ef53090e95ad6d4e784822 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/buildA29.node.mjs
++++ b/artifacts/rahal/lib/rawEvidence/persistence/buildA29.node.mjs
+@@ -41,8 +41,8 @@ if(version==='a30'){
+   m.artifacts.guardian=item(aux);
+   m.scratchCleanup='A30_EARLY_GUARDIAN_REGISTRY';
+ }
+-if(m.artifacts.runtime.sha256!=='0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b'||
+- m.artifacts.atomic.sha256!=='39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621')throw new Error('A29_APPROVED_IDENTITIES');
++if(m.artifacts.runtime.sha256!=='adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0'||
++ m.artifacts.atomic.sha256!=='ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e62139')throw new Error('A29_APPROVED_IDENTITIES');
+ m.artifacts.bundle=item(join(out,'worker.cjs'));m.artifacts.extension=item(join(out,'combined.so'));
+ // Bind the native catalog translation units AND their private header closure.
+ // JS bundler metadata cannot account for C includes. Older source receipts
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/focusedA30.node.py b/artifacts/rahal/lib/rawEvidence/persistence/focusedA30.node.py
+index 77c45841ba16326cb0fc80b1c195160cb2d97162..2390931f8c60947012bc70ba15c523479f0f91c2 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/focusedA30.node.py
++++ b/artifacts/rahal/lib/rawEvidence/persistence/focusedA30.node.py
+@@ -30,8 +30,8 @@ def sha(file):
+         for b in iter(lambda: stream.read(1048576), b""):
+             h.update(b)
+     return h.hexdigest()
+-assert sha(node) == "0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b"
+-assert sha(pathlib.Path(m["exactSupport"]["path"])) == "39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621"
++assert sha(node) == "adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0"
++assert sha(pathlib.Path(m["exactSupport"]["path"])) == "ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e62139"
+ env = {"PATH": os.environ["PATH"], "LD_LIBRARY_PATH": str(pathlib.Path(m["exactSupport"]["path"]).parent)}
+ if args.case.startswith("physical-") or args.case.startswith("resource-") or args.case.endswith("-contention") or args.case.startswith(("owner-","guardian-","source-")) or args.case in ("missing-sidecars","missing-shm","missing-sidecars-owner-loss","cleanup-refusal"):
+     run = target / "owner"
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h
+index 61e3bdc07455ae8b3b519f781396fcba6a3d9046..ca63a5289759d6da06f8fbd55285a1293e6b7652 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h
+@@ -631,6 +631,19 @@ static const sqlite3_io_methods r409_vfs_methods2={
+   .xShmMap=r405_vfs_shm_map405,.xShmLock=r405_vfs_shm_lock405,
+   .xShmBarrier=r405_vfs_barrier405,.xShmUnmap=r405_vfs_shm_unmap405};
+ #include "guardianIoA415.node.h"
++/* xOpen receives SQLite-owned filenames. Bind each persistent kind to the
++ * same engine's database/journal/WAL filename tuple, not a suffix guess.
++ * Generated nameless temporary objects retain their separate Guardian path.
++ * This does not authorize a new alias or substitute a default/parent VFS. */
++static int r422_vfs_filename405(const char *path,const R420FilePolicy *policy){
++ if(!path||policy->ephemeral)return 1;
++ const char *database=sqlite3_filename_database(path);
++ if(!database||r405_vfs_category405(database)!=0)return 0; /* MAIN */
++ if(policy->kind==SQLITE_OPEN_MAIN_DB)return !strcmp(database,path);
++ const char *child=policy->kind==SQLITE_OPEN_WAL?sqlite3_filename_wal(path):
++  policy->kind==SQLITE_OPEN_MAIN_JOURNAL?sqlite3_filename_journal(path):NULL;
++ return child&&!strcmp(child,path);
++}
+ static int r405_vfs_open405(sqlite3_vfs *v,const char *path,sqlite3_file *file,int flags,int *out){
+   if(!file)return SQLITE_MISUSE;
+   file->pMethods=NULL;
+@@ -654,6 +667,7 @@ static int r405_vfs_open405(sqlite3_vfs *v,const char *path,sqlite3_file *file,i
+     (!temporary&&namedKind&&namedKind!=policy.kind)||
+     (policy.deleteOnClose&&category==0))
+     return SQLITE_CANTOPEN;
++  if(!r422_vfs_filename405(path,&policy))return SQLITE_CANTOPEN;
+   R405VfsFile *f=r408_vfs_allocate405((unsigned)category,temporary?"":path);
+   if(!f)return SQLITE_FULL;
+   f->openFlags=flags;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionActualA26.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionActualA26.node.ts
+index 8e35ff0ac758f640dc1acbc0c642ba789b1a47d6..fc8be43e499b47ab52048313d57f207bdaf42a9c 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionActualA26.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionActualA26.node.ts
+@@ -29,7 +29,7 @@ function proc(){
+ async function main(){
+   const root=process.argv[2],name=process.argv[3]??'normal';
+   assert.equal(process.version,'v26.13.0');
+-  assert.equal(hash('/proc/self/exe'),'0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b');
++  assert.equal(hash('/proc/self/exe'),'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0');
+   const m=JSON.parse(readFileSync(join(out,'build/manifest.json'),'utf8'));
+   for(const a of [...Object.values(m.artifacts),m.a26.owner,m.a26.shim] as {path:string;sha256:string}[])
+     assert.equal(hash(a.path),a.sha256);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionActualA27.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionActualA27.node.ts
+index bb5caddd3375a374eb4249e060f79b12ec22901f..fc8bf9b31c175174a764f9e1a51bd9294c8a091c 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionActualA27.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionActualA27.node.ts
+@@ -30,7 +30,7 @@ function group(root:string){return Object.fromEntries(['memory.current','memory.
+   .map(n=>[n,readFileSync(join(root,n),'utf8')]));}
+ async function main(){
+   assert.equal(process.version,'v26.13.0');
+-  assert.equal(hash('/proc/self/exe'),'0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b');
++  assert.equal(hash('/proc/self/exe'),'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0');
+   if(process.argv[2]==='--probe'){
+     const source=process.argv[3],helper=process.argv[4],d=lstatSync(source,{bigint:true}),l=lstatSync(join(source,'v2-store.lock'),{bigint:true});
+     const native=createRequire(import.meta.url)(helper);let handle;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionBuildA24.node.mjs b/artifacts/rahal/lib/rawEvidence/persistence/inspectionBuildA24.node.mjs
+index c4e8f685ed28ee77d0de81e8d7f56d0d52068ccb..4a34c8aa79ad3cccb9d48e82a8a24a1ee8be450d 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionBuildA24.node.mjs
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionBuildA24.node.mjs
+@@ -32,8 +32,8 @@ const artifacts=Object.fromEntries(Object.entries({
+   bundle:join(out,'worker.cjs'),guardian:join(out,'guardian'),support:join(out,'support.node'),lease:join(out,'lease.node'),
+   extension:join(root,'native-artifacts/a23/catalogCapture.so'),
+ }).map(([name,path])=>[name,artifact(path)]));
+-if(artifacts.runtime.sha256!=='0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b'||
+-  artifacts.atomic.sha256!=='39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621'||
++if(artifacts.runtime.sha256!=='adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0'||
++  artifacts.atomic.sha256!=='ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e62139'||
+   artifacts.extension.sha256!=='ad6acb28775cd81e7c6bff52c07d5153b7a5022ac36abccdca66303b9ec32bba')throw Error('A24_PIN_MISMATCH');
+ const builtins=[...new Set(Object.values(result.metafile.outputs).flatMap(v=>v.imports.filter(i=>i.external).map(i=>i.path)))];
+ if(builtins.some(v=>!v.startsWith('node:')))throw Error('A24_MUTABLE_RUNTIME_IMPORT');
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionFocusedA24.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionFocusedA24.node.ts
+index 8b5527a38abf075197b5a4cfce2687dbeea67f22..6438cc55c4f0c63887f5aed51df89e247c804c13 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionFocusedA24.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionFocusedA24.node.ts
+@@ -13,7 +13,7 @@ const json=(v:unknown)=>JSON.stringify(v,(_,x)=>typeof x==='bigint'?x.toString()
+ const sha=(path:string)=>createHash('sha256').update(readFileSync(path)).digest('hex');
+ async function main(){
+   assert.equal(process.version,'v26.13.0');
+-  assert.equal(sha('/proc/self/exe'),'0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b');
++  assert.equal(sha('/proc/self/exe'),'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0');
+   const name=process.argv[2]??'normal';
+   assert.ok(['normal','probes','nonzero','timeout','truncated','trailing','oom','supervisor-oom','lost-supervisor',
+     'artifact-mutation','artifact-replacement'].includes(name));
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionFocusedA25.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionFocusedA25.node.ts
+index 2fc0b6097651b9dd1ef52424ddcc1ce734ad26e8..b0730fbc980bda3433119d8550d1b2549313d2c2 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionFocusedA25.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionFocusedA25.node.ts
+@@ -72,7 +72,7 @@ async function run(mode:string){
+ }
+ async function main(){
+   mkdirSync(out,{recursive:true,mode:0o700});assert.equal(process.version,'v26.13.0');
+-  assert.equal(digest('/proc/self/exe'),'0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b');
++  assert.equal(digest('/proc/self/exe'),'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0');
+   const flags=['-std=c11','-O2','-Wall','-Wextra','-Werror'];
+   execFileSync('cc',[...flags,join(p,'inspectionChargeA25.node.c'),'-o',join(out,'charge-experiment')],{stdio:'inherit'});
+   assert.throws(()=>prepareA25U3Inspection(),/UNBOUND/);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+index a46987b31b6753d17338d474aeac74b1fbd7c57f..d73e260d749f78e6a10f42b6f75baeaf6495432a 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+@@ -126,9 +126,8 @@ static int engine_registry_write403(const void *,size_t);
+ #include "localPoolA405.node.h"
+ #include "storageTransitionA405.node.h"
+ #define R403_NATIVE_WORKSPACE_BYTES \
+- (sizeof(R403Bootstrap)+2*sizeof(R405LocalPool)+sizeof(r420_launches))
++ (sizeof(R403Bootstrap)+2*sizeof(R405LocalPool)+sizeof(r420_launches)+sizeof(R422MetadataPool))
+ #include "guardianSessionStateA417.node.h"
+-#include "sourcePolicyA40.node.h"
+ static R403Bootstrap bootstrap403;
+ /* Real journal/Scratch descriptors are retained here after their independently
+  * authorized provisioning. This is a finite native physical-object inventory,
+@@ -137,13 +136,15 @@ static R405LocalPool local_pool405;
+ /* Separate backing directory/namespace from the bootstrap journal pool.
+  * Borrowed descriptors remain Guardian-owned; no local/provider equivalence. */
+ static R405LocalPool scratch_pool413;
+-/* No local metadata allocator contract has been supplied. This private native
+- * boundary cannot be populated by an Owner RPC, N-API argument or JS flag. */
+-static const R403LocalAuthority metadata_authority403={0};
+ static R39Ledger engine39;
+ /* No provider control-plane authority has been supplied. Null verifier is an
+  * explicit boundary, never a production fixture or locally generated key. */
+ static R40Provider provider40;
++#include "localMetadataA422.node.h"
++static const R403LocalAuthority metadata_authority403={
++ .reserve=r422_metadata_reserve,.verify=r422_metadata_verify,
++ .consume=r422_metadata_consume,.settle=r422_metadata_settle};
++#include "sourcePolicyA40.node.h"
+ static uint64_t root_reservation39;
+ static R40Local local40;
+ static R40FilePlan file_plans40[10];
+@@ -237,8 +238,11 @@ static int engine_scratch403(const A27Message *m){
+   size_t parent_length=strnlen(state.stage,sizeof(state.stage)),leaf_length=strlen(bootstrap403.scratchLeaf);
+   if(parent_length>=sizeof(state.stage)||parent_length+1+leaf_length>=sizeof(m->path))return 0;
+   if(!r403_record_for(&bootstrap403,NULL,R403_BOOT_DIRECTORY_INTENT,R39_SCRATCH))return 0;
+-  if(mkdirat(bootstrap403.storage.fd,bootstrap403.scratchLeaf,0700))return r403_quarantine(&bootstrap403);
+-  int fd=openat(bootstrap403.storage.fd,bootstrap403.scratchLeaf,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
++  uint64_t object=0,reservation=0;int fd=-1;
++  if(bootstrap403.authority->consume(&bootstrap403.metadata,4,&object,&reservation,&fd)!=1||
++    object!=(UINT64_C(0xa403100000000000)^bootstrap403.namespaceId))
++    return r403_quarantine(&bootstrap403);
++  bootstrap403.directoryReservation=reservation;
+   if(fd<0||!r403_directory(fd,&bootstrap403.payload)||fsync(bootstrap403.storage.fd))
+     return r403_quarantine(&bootstrap403);
+   bootstrap403.phase=R403_BOOT_ROOT;
+@@ -620,7 +624,7 @@ int main(int argc,char **argv){
+      * Generic fork/clone policy is unchanged. The only new native launch is
+      * VM|PIDFD|INTO_CGROUP -> raw supervisor/trampoline -> pinned execveat. */
+     int runtime416=r416_seal_image_limit(argv[4],
+-      "0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b",256*1024*1024);
++      "adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0",256*1024*1024);
+     int channel416=fcntl(pair[1],F_DUPFD_CLOEXEC,25);
+     char owner_group[4096];
+     int owner_path_bytes416=snprintf(owner_group,sizeof(owner_group),"%s/owner",run);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionMappingA25.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionMappingA25.node.ts
+index 4a34ddd8ba5afa616b709b49cc23bb6bf86af080..c0d86da70e7be2d7df42612e5ea34c96556fe3a5 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionMappingA25.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionMappingA25.node.ts
+@@ -14,7 +14,7 @@ const json=(v:unknown)=>JSON.stringify(v,(_,x)=>typeof x==='bigint'?x.toString()
+ function hash(path:string){const fd=openSync(path,'r'),h=createHash('sha256'),b=Buffer.alloc(65536);
+   try{for(let at=0;;){const n=readSync(fd,b,0,b.length,at);if(!n)break;h.update(b.subarray(0,n));at+=n;}return h.digest('hex');}finally{closeSync(fd);}}
+ async function main(){
+-  assert.equal(process.version,'v26.13.0');assert.equal(hash('/proc/self/exe'),'0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b');
++  assert.equal(process.version,'v26.13.0');assert.equal(hash('/proc/self/exe'),'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0');
+   mkdirSync(out,{recursive:true,mode:0o700});
+   const m=JSON.parse(readFileSync(join(p,'native-artifacts/a24/build/manifest.json'),'utf8'))as any;
+   for(const file of [...Object.values(m.artifacts),...m.resolvedDependencyFiles] as any[])assert.equal(hash(file.path),file.sha256);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionPins.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionPins.node.ts
+index 40865782aa457ce32dada431f9c34fb124810e42..582d3567b24732004f8059825294e52fa4ab3c0c 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionPins.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionPins.node.ts
+@@ -3,8 +3,8 @@ import { insist } from './model.ts';
+  * Binary digests bind this build; a different build must be separately pinned,
+  * never accepted by computing its own digest and trusting that as its oracle. */
+ export const A22_NATIVE_PINS=Object.freeze({
+-  executable:'0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b',
+-  support:'39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621',
++  executable:'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0',
++  support:'ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e62139',
+   supportPath:'/nix/store/55byk2fn6548ni8ibgd2dyzpmk4z180w-gcc-12.2.0-lib/lib/libatomic.so.1',
+   extension:'dbf650d94d4d1f2a08513ef6ab249b16b9011b621243d7089b0c33ae9d4bfb71',
+   launcher:'307d5cf2b60223741ecd05479c4d3fac18f842c915890b8f3373186d660da45f',
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionRunA26.node.py b/artifacts/rahal/lib/rawEvidence/persistence/inspectionRunA26.node.py
+index 7b2b433092cb2b4d871ee35620f3cd59597e48ab..3c89a3c0ce3c1f752e3d324eb869edeba1149c0b 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionRunA26.node.py
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionRunA26.node.py
+@@ -15,7 +15,7 @@ NAME = sys.argv[1] if len(sys.argv) > 1 else "normal"
+ TRACE = len(sys.argv) > 2 and sys.argv[2] == "--trace"
+ assert NAME in ("normal", "nonzero", "timeout", "truncated", "trailing", "oom", "supervisor-oom", "lost-supervisor", "enospc", "writer-contention")
+ NODE = P / "native-artifacts/a24/runtime/approved-node"
+-assert hashlib.sha256(NODE.read_bytes()).hexdigest() == "0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b"
++assert hashlib.sha256(NODE.read_bytes()).hexdigest() == "adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0"
+ ROOT = pathlib.Path("/sys/fs/cgroup/user.slice/shell.slice") / ("rahal-a26-%d-%s" % (os.getpid(), NAME))
+ 
+ 
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionRunA27.node.py b/artifacts/rahal/lib/rawEvidence/persistence/inspectionRunA27.node.py
+index f9ca0a522e9628a207fe02b7e1863319530d4156..d11e3a55ddf153b9f6cf53d4d75b12398c055d33 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionRunA27.node.py
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionRunA27.node.py
+@@ -43,8 +43,8 @@ if "a29" in M:
+     if NAME not in ("normal", "checkpoint", "reader-after-copy", "writer-after-copy","oom","supervisor-oom","work-aggregate","owner-after-copy","owner-worker","guardian-main-copy","missing-sidecars","missing-shm","missing-sidecars-owner-loss") and not NAME.startswith(("catalog-","guardian-")) and not UNCERTAIN_FAULT:
+         raise RuntimeError("A29_TRACED_FAULT_DRIVER_NEEDS_ACTOR_AWARE_GROUP_STOP_AND_RECONCILIATION")
+ NODE = pathlib.Path(M["artifacts"]["runtime"]["path"])
+-assert M["artifacts"]["runtime"]["sha256"] == "0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b"
+-assert M["artifacts"]["atomic"]["sha256"] == "39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621"
++assert M["artifacts"]["runtime"]["sha256"] == "adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0"
++assert M["artifacts"]["atomic"]["sha256"] == "ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e62139"
+ assert hashlib.sha256(pathlib.Path(M["artifacts"]["atomic"]["path"]).read_bytes()).hexdigest() == M["artifacts"]["atomic"]["sha256"]
+ assert hashlib.sha256(NODE.read_bytes()).hexdigest() == M["artifacts"]["runtime"]["sha256"]
+ BROKER = pathlib.Path(M["a27"]["broker"]["path"])
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionSourceA25.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionSourceA25.node.ts
+index 30c8186f01e16679ed74d4c187f04bf5644f8845..0b293a871f8e63fff77b1b5fedda55b7afe51764 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionSourceA25.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionSourceA25.node.ts
+@@ -49,7 +49,7 @@ async function scratchWorker(){
+ }
+ async function main(){
+   assert.equal(process.version,'v26.13.0');const exe=openSync('/proc/self/exe','r');
+-  assert.equal(hash(exe),'0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b');closeSync(exe);
++  assert.equal(hash(exe),'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0');closeSync(exe);
+   if(process.argv[2]==='scratch-worker'){await scratchWorker();return;}
+   if(process.argv[2]==='lease-holder'){await leaseHolder();return;}
+   const helper=join(root,'native-artifacts/a24/build/lease.node'),hfd=openSync(helper,'r');
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionSupervisor.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionSupervisor.node.ts
+index b90ca72eaa3e8f7e4c4ddbda8f2377579ff0f8a6..60b40f88b7f8f4f64d24c0dddc6450ff8624be76 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionSupervisor.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionSupervisor.node.ts
+@@ -39,9 +39,9 @@ export async function probeV2HeapFixture(policy: Policy, requested: number): Pro
+   insist(process.version === 'v26.13.0' && process.platform === 'linux' && process.arch === 'x64',
+     'REFERENCE_RUNTIME_MISMATCH');
+   const chunk = Math.min(policy.inspectionCopyChunkBytes, 64 * 1024);
+-  insist(await digest(process.execPath, chunk) === '0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b',
++  insist(await digest(process.execPath, chunk) === 'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0',
+     'REFERENCE_EXECUTABLE_MISMATCH');
+-  insist(await digest(support, chunk) === '39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621',
++  insist(await digest(support, chunk) === 'ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e62139',
+     'REFERENCE_SUPPORT_LIBRARY_MISMATCH');
+   return withV2ScratchDirectory(async path => {
+     // execFile waits for child exit and pipe close, including after timeout or
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/qualification.node.test.ts b/artifacts/rahal/lib/rawEvidence/persistence/qualification.node.test.ts
+index 2151ebe13494b0a25762864b7f5c60a893f1abef..799ae49c79c316fdabf6e0f7600a129fa9874b8f 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/qualification.node.test.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/qualification.node.test.ts
+@@ -21,7 +21,7 @@ const lifecycleUrl = new URL('./lifecycle.ts', import.meta.url).href;
+ test('qualification uses the exact owner-approved Node binary and platform', () => {
+   assert.equal(process.version, 'v26.13.0'); assert.equal(process.platform, 'linux'); assert.equal(process.arch, 'x64');
+   assert.equal(createHash('sha256').update(readFileSync(process.execPath)).digest('hex'),
+-    '0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b');
++    'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0');
+ });
+ function child(source: string, expectedMarker?: string): Promise<{ code: number | null; signal: string | null; stdout: string; stderr: string }> {
+   return new Promise((resolve, reject) => {
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts
+index bae8bf3e4abe5173027a6cfb7a48e4ff5eb50525..9e637e818218f38946e89165dcefb62608bd3d53 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts
+@@ -5,8 +5,8 @@ import { MappingEvidence33,DescriptorEvidence35 } from './mappingEvidenceA33.nod
+ import { CausalTransportEvidence39 } from './causalTransportA39.node.ts';
+ import { RuntimeEvidence40 } from './runtimeEvidenceA40.node.ts';
+ export const APPROVED_RUNTIME28=Object.freeze({
+-  node:'0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b',
+-  support:'39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621',
++  node:'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0',
++  support:'ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e62139',
+   sqliteVersion:'3.54.0',sqliteSource:'2026-10-09 15:46:58 be8d059e9a49089ab2dce5ed26dd87aaf598fdc5fbe0b107c0dd758464bcd5e3',
+ });
+ type Event=Record<string,unknown>;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeScopeA30.node.py b/artifacts/rahal/lib/rawEvidence/persistence/runtimeScopeA30.node.py
+index 38d5c9ab6038f8cc4cdda705fa6db25cd04215bf..ff0ccda3490aa3e604e07acf406e2663bbe5df3e 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeScopeA30.node.py
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeScopeA30.node.py
+@@ -21,7 +21,7 @@ unknown = pathlib.Path(m["artifacts"]["runtime-scope-unknown"]["path"])
+ sha = lambda p: hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
+ for key in ("tracer", "runtime-scope-fixture", "runtime-scope-unknown"):
+     assert sha(m["artifacts"][key]["path"]) == m["artifacts"][key]["sha256"]
+-assert sha(m["exactNode"]["path"]) == "0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b"
++assert sha(m["exactNode"]["path"]) == "adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0"
+ env = {"PATH": os.environ["PATH"]}
+ sources = {f.name: sha(f) for f in P.iterdir() if f.is_file()}
+ cases = ("independent-guardian", "shared-mm", "shared-fd", "independent", "unshare",
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeTraceA28.node.c b/artifacts/rahal/lib/rawEvidence/persistence/runtimeTraceA28.node.c
+index cf0f3341d176930d2ad0d591302ecbb0b1db51c8..73e84e433679dd1ea79cf494c5a006bd1beb7e8d 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeTraceA28.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeTraceA28.node.c
+@@ -521,7 +521,7 @@ static void isolated_exec(Task *t){
+   }
+   if(t->approved_exec){
+     char hash[65];require(fcntl(held,F_GET_SEALS)==15&&!a27_digest(held,hash)&&
+-      !strcmp(hash,"0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b"),"EXACT_SEALED_NODE_AT_EXEC");
++      !strcmp(hash,"adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0"),"EXACT_SEALED_NODE_AT_EXEC");
+   }
+   emit("{\"event\":\"exec-fd-entry\",\"id\":%llu,\"tid\":%ld,\"fd\":%d,\"flags\":%llu}\n",
+     (unsigned long long)id,(long)t->tid,(int)t->args[0],(unsigned long long)t->args[4]);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/scratchCleanupA30.node.py b/artifacts/rahal/lib/rawEvidence/persistence/scratchCleanupA30.node.py
+index b39ab5df812e1d83e5d88e071500265149402c64..24a7060c673f947bdebbf6788114715c01875462 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/scratchCleanupA30.node.py
++++ b/artifacts/rahal/lib/rawEvidence/persistence/scratchCleanupA30.node.py
+@@ -20,9 +20,9 @@ target.mkdir(parents=True, exist_ok=False, mode=0o700)
+ m = json.loads((OUT / "build/manifest.json").read_text())
+ node = pathlib.Path(m["exactNode"]["path"])
+ sha = lambda p: hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
+-assert sha(node) == "0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b"
++assert sha(node) == "adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0"
+ support = pathlib.Path(m["exactSupport"]["path"])
+-assert sha(support) == "39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621"
++assert sha(support) == "ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e62139"
+ env = {"PATH": os.environ["PATH"], "LD_LIBRARY_PATH": str(support.parent)}
+ template = target / "template.db"
+ subprocess.run([str(node), "-e", "const {Database}=require('node:sqlite');const db=new Database(process.argv[1]);db.exec('CREATE TABLE cleanup_fixture(id INTEGER)');db.close();", str(template)],
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.test.ts b/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.test.ts
+index fafa8e4c9e95c9491ad36a3a95a12a8817c77725..6467f846d4d235de6179bd894ef848e7f1ca783b 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.test.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.test.ts
+@@ -1156,7 +1156,7 @@ if (resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
+   test('native: V2 refusal leaves fresh paths and existing main/WAL/SHM/journal sentinels untouched',
+     { skip: !(process.version === 'v26.13.0' && process.platform === 'linux' && process.arch === 'x64'
+       && createHash('sha256').update(readFileSync(process.execPath)).digest('hex')
+-        === '0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b') }, () => {
++        === 'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0') }, () => {
+       const dir = mkdtempSync(join(tmpdir(), 'p212-unit2-refusal-'));
+       const path = join(dir, 'existing.sqlite');
+       const files = ['', '-wal', '-shm', '-journal'].map(suffix => path + suffix);
+@@ -1394,7 +1394,7 @@ if (resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
+     assert.equal(process.platform, 'linux');
+     assert.equal(process.arch, 'x64');
+     assert.equal(createHash('sha256').update(readFileSync(process.execPath)).digest('hex'),
+-      '0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b');
++      'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0');
+     const { Database } = sqlite as unknown as { Database: new (path: string, options: object) => AdmissionMemoryDb };
+     return new Database(':memory:', { limits, allowExtension: false, enableDoubleQuotedStringLiterals: false });
+   }
+@@ -1489,7 +1489,7 @@ if (resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
+   // the engine/source identity is asserted on the private connection before DDL.
+   const admittedNative = process.version === 'v26.13.0' && process.platform === 'linux' && process.arch === 'x64'
+     && createHash('sha256').update(readFileSync(process.execPath)).digest('hex')
+-      === '0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b'
++      === 'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0'
+     && typeof nativeApi.Database === 'function' && typeof nativeApi.Statement === 'function';
+   function assertNativeEngine(db: PrivateCatalogReader) {
+     const row = db.prepare('SELECT sqlite_version() AS version,sqlite_source_id() AS sourceId').get()!;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.ts
+index a3efe98464ed7212a85eabc3c799ccf780422fe7..1e6a2d1ba4a2057c22260a81f3a9e0f5b63a9e9d 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.ts
+@@ -1366,7 +1366,7 @@ export class SqliteStore implements Store {
+     insist(process.version === 'v26.13.0' && process.platform === 'linux' && process.arch === 'x64',
+       'REFERENCE_RUNTIME_MISMATCH');
+     insist(createHash('sha256').update(readFileSync('/proc/self/exe')).digest('hex')
+-      === '0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b',
++      === 'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0',
+     'REFERENCE_EXECUTABLE_MISMATCH');
+     insist(typeof api.Database === 'function' && typeof api.Statement === 'function', 'REQUIRED_SQLITE_API_UNAVAILABLE');
+     insist(path !== ':memory:', 'FILE_BACKED_STORE_REQUIRED');
+diff --git a/scripts/p212/allocation-inventory-a402.mjs b/scripts/p212/allocation-inventory-a402.mjs
+index 43b68a57b3ea39f3b3d118f43080a31467392955..0c7b50994c4f6af97f60eff74760cb780cb7f165 100644
+--- a/scripts/p212/allocation-inventory-a402.mjs
++++ b/scripts/p212/allocation-inventory-a402.mjs
+@@ -18,6 +18,10 @@ const cClasses={
+   fork:'ACTOR_FORK',vfork:'ACTOR_FORK',clone:'ACTOR_CLONE',pthread_create:'ACTOR_THREAD',
+   open:'KERNEL_FD',openat:'KERNEL_FD',memfd_create:'KERNEL_FD',socket:'KERNEL_FD',
+   socketpair:'KERNEL_FD',pipe:'KERNEL_FD',pipe2:'KERNEL_FD',dup:'KERNEL_FD',
++  mkdir:'FILESYSTEM_METADATA',mkdirat:'FILESYSTEM_METADATA',
++  fallocate:'FILESYSTEM_EXTENT',ftruncate:'FILESYSTEM_RESIZE',truncate:'FILESYSTEM_RESIZE',
++  linkat:'FILESYSTEM_METADATA',renameat2:'FILESYSTEM_METADATA',
++  syscall:'KERNEL_SYSCALL_REQUIRES_SEMANTIC_DISPOSITION',
+   dup2:'KERNEL_FD',dup3:'KERNEL_FD',fcntl:'KERNEL_FD_OR_CONTROL',fdopendir:'LIBC_DIRECTORY',
+   fopen:'LIBC_STREAM',fdopen:'LIBC_STREAM',napi_create_buffer_copy:'NAPI_BUFFER_AND_COPY',
+   napi_create_object:'NAPI_OBJECT',napi_create_array_with_length:'NAPI_ARRAY',

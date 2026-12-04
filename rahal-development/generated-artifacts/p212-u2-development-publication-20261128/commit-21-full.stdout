@@ -1,0 +1,192 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h b/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h
+index 9e32ae2..1e12e17 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h
+@@ -283,6 +283,21 @@ static inline int r403_record_for(R403Bootstrap *b,R40Local *l,unsigned phase,un
+   return r418_reference_commit(b)&&b->authority->settle&&
+     b->authority->settle(&b->metadata,b->sequence,im->sha,phase)==1;
+ }
++/* Receipt categories retain external ceilings, not local reservation claims.
++ * Validate bootstrap needs without discarding future-category capacity.
++ * This pure predicate grants no hold: reserve/verify/consume and the separate
++ * authenticated provider and physical checks remain mandatory below. */
++static inline int r403_bootstrap_quantities(const R40ProviderQuantity required[10],
++  const R403LocalReceipt *metadata){
++  if(!required||!metadata)return 0;
++  for(unsigned c=0;c<10;c++){
++    const R40ProviderQuantity *q=&metadata->categories[c];
++    if(q->bytes<required[c].bytes||q->inodes<required[c].inodes||q->entries<required[c].entries)
++      return 0;
++  }
++  return metadata->categories[R39_CLEANUP_JOURNAL].metadata&&
++    metadata->categories[R39_SCRATCH].metadata;
++}
+ /* Plan before effects. Native metadata authority and real provider proof are
+  * independent prerequisites. No missing service is replaced by fixture data. */
+ static inline int r403_bootstrap_provision(R403Bootstrap *b,R39Ledger *issuer,int storage,
+@@ -316,15 +331,7 @@ static inline int r403_bootstrap_provision(R403Bootstrap *b,R39Ledger *issuer,in
+    * allocator. Quantities above derive only payload/objects, not FS metadata. */
+   if(authority->reserve(storage,required,epoch,namespaceId,generation,&b->metadata)!=1||
+     !r403_metadata_valid(b))return r403_quarantine(b);
+-  for(unsigned c=0;c<10;c++){
+-    const R40ProviderQuantity *q=&b->metadata.categories[c];
+-    if(q->bytes<required[c].bytes||q->inodes<required[c].inodes||q->entries<required[c].entries)
+-      return r403_quarantine(b);
+-    if(c!=R39_CLEANUP_JOURNAL&&c!=R39_REGISTRY&&c!=R39_SCRATCH&&
+-      (q->bytes||q->metadata||q->inodes||q->entries))return r403_quarantine(b);
+-  }
+-  if(!b->metadata.categories[R39_CLEANUP_JOURNAL].metadata||
+-    !b->metadata.categories[R39_SCRATCH].metadata)return r403_quarantine(b);
++  if(!r403_bootstrap_quantities(required,&b->metadata))return r403_quarantine(b);
+   /* Reserve all bytes in R39 before the first O_CREAT/mkdirat. The registry
+    * occupies an independently bounded region inside each native journal
+    * image; its bytes are subtracted from the cleanup-journal data charge. */
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.test.c b/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.test.c
+index 43f4dd0..8921c50 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.test.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.test.c
+@@ -92,6 +92,93 @@ static int reserve_model(unsigned category,uint64_t object,int anonymous,uint64_
+  uint64_t q[2][10]={{0}};q[1][category]=68;if(anonymous)q[0][category]=68;
+  return r39_reserve(&engine39,object,17,q,id);
+ }
++static unsigned f01_auth_calls;
++static int f01_reject_verifier(R40SignedBytes a,R40SignedBytes b,const char *key,
++ const R40ProviderBody *body,char hash[65]){
++ f01_auth_calls++;return verifier_NOT_AUTHORITY(a,b,key,body,hash);
++}
++/* Pure quantity and issuer regressions. No bootstrap provision, physical
++ * effect or real provider acceptance is executed or claimed by these cases. */
++static void f01_quantity_contract(void){
++ unsigned start=selected,oldpassed=passed;
++ reset_model();R39Ledger before=engine39;
++ R40ProviderQuantity required[10]={{0}},out[10];
++ R403LocalReceipt receipt={0};R40ProviderBody ceilings={0};
++ uint64_t baseRounded,referenceRounded;
++ CHECK(r39_round(sizeof(R403NamespaceImage),4096,&baseRounded)&&
++  r39_round(sizeof(R418ReferenceImage),4096,&referenceRounded));
++ required[R39_CLEANUP_JOURNAL]=(R40ProviderQuantity){
++  2*(baseRounded-R403_REGISTRY_BYTES)+2*referenceRounded,0,4,4};
++ required[R39_REGISTRY].bytes=2*R403_REGISTRY_BYTES;
++ required[R39_SCRATCH]=(R40ProviderQuantity){0,0,1,1};
++ for(unsigned c=0;c<10;c++)ceilings.categories[c]=(R40ProviderQuantity){
++  required[c].bytes+8192,4096,required[c].inodes+8,required[c].entries+8};
++ CHECK(r422_metadata_quantities(required,&ceilings,out));
++ CHECK(!memcmp(out,ceilings.categories,sizeof(out)));
++ memcpy(receipt.categories,out,sizeof(out));R403LocalReceipt original=receipt;
++ CHECK(r403_bootstrap_quantities(required,&receipt));
++ CHECK(!memcmp(&original,&receipt,sizeof(receipt)));
++ CHECK(!memcmp(&before,&engine39,sizeof(before))); /* ceilings issue no holds */
++ CHECK(!r403_bootstrap_quantities(NULL,&receipt));
++ CHECK(!r403_bootstrap_quantities(required,NULL));
++ for(unsigned c=0;c<10;c++){
++  R40ProviderBody shortfall=ceilings;
++  shortfall.categories[c].bytes=UINT64_MAX;
++  CHECK(!r422_metadata_quantities(required,&shortfall,out)); /* sum overflow */
++  if(c!=R39_CLEANUP_JOURNAL&&c!=R39_REGISTRY&&c!=R39_SCRATCH)
++   CHECK(!required[c].bytes&&!required[c].metadata&&!required[c].inodes&&!required[c].entries);
++  for(unsigned d=0;d<4;d++){
++   R40ProviderQuantity *q=&shortfall.categories[c];shortfall=ceilings;
++   uint64_t *value=d==0?&q->bytes:d==1?&q->metadata:d==2?&q->inodes:&q->entries;
++   uint64_t need=d==0?required[c].bytes:d==1?required[c].metadata:
++    d==2?required[c].inodes:required[c].entries;
++   if(!need)continue;
++   *value=need-1;CHECK(!r422_metadata_quantities(required,&shortfall,out));
++   receipt=original;receipt.categories[c]=*q;
++   CHECK(!r403_bootstrap_quantities(required,&receipt));
++  }
++ }
++ for(unsigned i=0;i<2;i++){
++  unsigned c=i?R39_SCRATCH:R39_CLEANUP_JOURNAL;
++  ceilings.categories[c].metadata=0;
++  CHECK(!r422_metadata_quantities(required,&ceilings,out));
++  receipt=original;receipt.categories[c].metadata=0;
++  CHECK(!r403_bootstrap_quantities(required,&receipt));
++  ceilings.categories[c]=original.categories[c];
++ }
++ CHECK(!r422_metadata_quantities(NULL,&ceilings,out));
++ CHECK(!r422_metadata_quantities(required,NULL,out));
++ CHECK(!r422_metadata_quantities(required,&ceilings,NULL));
++ for(unsigned c=0;c<10;c++){
++  reset_model();before=engine39;uint64_t id=0;
++  CHECK(reserve_model(c,41,0,&id)==R39_CAPACITY_UNKNOWN&&id==0);
++  CHECK(!memcmp(&before,&engine39,sizeof(before))); /* ceiling without intent */
++  intent(c,41,0);CHECK(reserve_model(c,41,0,&id)==R39_OK&&id==1);
++  CHECK(engine39.charged[R39_STORAGE]==68&&engine39.live[R39_STORAGE]==1);
++  for(unsigned other=0;other<10;other++)
++   CHECK(engine39.byCategory[R39_STORAGE][other]==(other==c?68U:0U));
++  CHECK(r39_quarantine(&engine39,id)==R39_OK);
++  CHECK(r39_destroyed(&engine39,id)==R39_BAD_STATE&&engine39.charged[R39_STORAGE]==68);
++ }
++ /* Reject verifier/missing verifier/expiry/shape before any authority can be
++  * installed. These deliberately invalid fixtures are not provider receipts. */
++ reset_model();before=engine39;R40ProviderBody body=provider40.reservation;
++ memcpy(body.categories,ceilings.categories,sizeof(body.categories));body.kind=1;
++ uint64_t now=(uint64_t)time(NULL);body.issued=now-1;body.expires=now+60;
++ R40Provider p={.provider="model",.workspace="model",.volume="mock-volume",
++  .lease="model",.pinnedKey="model",.verify=f01_reject_verifier};
++ static const unsigned char invalid[]="NOT AUTHENTIC PROVIDER BYTES";
++ R40SignedBytes bytes={invalid,sizeof(invalid)-1};f01_auth_calls=0;
++ CHECK(!r40_provider_reserve(&p,&body,required,1,1,now,bytes,bytes)&&f01_auth_calls==1);
++ p.verify=NULL;CHECK(!r40_provider_reserve(&p,&body,required,1,1,now,bytes,bytes));
++ p.verify=f01_reject_verifier;body.expires=now;
++ CHECK(!r40_provider_reserve(&p,&body,required,1,1,now,bytes,bytes)&&f01_auth_calls==1);
++ body.expires=now+60;memset(body.provider,'x',sizeof(body.provider));
++ CHECK(!r40_provider_reserve(&p,&body,required,1,1,now,bytes,bytes)&&f01_auth_calls==1);
++ CHECK(p.state==R40_PROVIDER_UNKNOWN&&!memcmp(&before,&engine39,sizeof(before)));
++ printf("f01 selected=%u passed=%u failed=%u skipped=0 cancelled=0\n",
++  selected-start,passed-oldpassed,(selected-start)-(passed-oldpassed));
++}
+ #ifndef RAHAL_PURE_MODEL_ENTRY
+ #define RAHAL_PURE_MODEL_ENTRY main
+ #endif
+@@ -159,6 +246,7 @@ int RAHAL_PURE_MODEL_ENTRY(void){
+  required[R39_MAIN].inodes=0;ceilings.categories[R39_MAIN].bytes=UINT64_MAX;
+  CHECK(!r422_metadata_quantities(required,&ceilings,quantities));
+ 
++ f01_quantity_contract();
+  for(unsigned dimension=0;dimension<4;dimension++){
+   reset_model();intent(R39_MAIN,41,0);
+   R40ProviderQuantity *q=&metadata_pool422.receipt.categories[R39_MAIN];
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/metadataWiringWave2.node.test.ts b/artifacts/rahal/lib/rawEvidence/persistence/metadataWiringWave2.node.test.ts
+index 5868517..1eeccbb 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/metadataWiringWave2.node.test.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/metadataWiringWave2.node.test.ts
+@@ -192,3 +192,38 @@ console.log('STATIC_WIRING_INPUT_SHA256',createHash('sha256')
+  .update(guardian).update(ledger).update(shm).update(local).update(metadata).update(envelope)
+  .update(accepted).update(marker).update(base).update(broker)
+  .update(controller).update(prelease).update(recoveryHandoff).update(lease).digest('hex'));
++test('F01 actual bootstrap consumer separates ceilings from physical authority',()=>{
++ const provision=base.slice(base.indexOf('static inline int r403_bootstrap_provision('),
++  base.indexOf('static inline int r403_namespace_commit('));
++ order(provision,'authority->reserve(storage,required','!r403_metadata_valid(b)',
++  '!r403_bootstrap_quantities(required,&b->metadata)','authority->consume(',
++  '!r403_provider_valid(b)','p->bytes<q->bytes','fcntl(storage,F_DUPFD_CLOEXEC');
++ const quantities=base.slice(base.indexOf('static inline int r403_bootstrap_quantities('),
++  base.indexOf('/* Plan before effects.'));
++ assert.ok(quantities.includes('c<10')&&quantities.includes('q->bytes<required[c].bytes')&&
++  quantities.includes('q->inodes<required[c].inodes')&&quantities.includes('q->entries<required[c].entries'));
++ assert.ok(!quantities.includes('r39_reserve(')&&!quantities.includes('openat('));
++ assert.ok(!quantities.includes('c!=R39_CLEANUP_JOURNAL'));
++ assert.ok(quantities.includes('R39_CLEANUP_JOURNAL].metadata')&&
++  quantities.includes('R39_SCRATCH].metadata'));
++});
++test('F01 actual bootstrap objects and pre-effect reservation bounds are unchanged',()=>{
++ const allocator=load('localMetadataA422.node.h');
++ const reserve=allocator.slice(allocator.indexOf('static int r422_metadata_reserve('),
++  allocator.indexOf('static int r422_metadata_consume('));
++ order(reserve,'!r422_provider_ready(epoch)','r422_metadata_quantities(required',
++  'for(unsigned i=0;i<5;i++)','s->inodes=1;s->entries=1',
++  'r39_reserve(&engine39','p->state=R422_META_RESERVED','for(unsigned i=0;i<4;i++)',
++  's->fd=openat(');
++ assert.ok(reserve.includes('s->category=i==4?R39_SCRATCH:R39_CLEANUP_JOURNAL'));
++ assert.ok(reserve.includes('request[R39_STORAGE][R39_REGISTRY]=R403_REGISTRY_BYTES'));
++ assert.ok(reserve.includes('p->receipt.categories[R39_SCRATCH].metadata'));
++ const plan=base.slice(base.indexOf('R40ProviderQuantity required[10]={{0}}'),
++  base.indexOf('if(authority->reserve(storage,required'));
++ const assignments=[...plan.slice(plan.indexOf(';')+1)
++  .matchAll(/required\[([^\]]+)\](?:\.bytes)?=/g)].map(m=>m[1]);
++ assert.deepEqual(assignments,['R39_CLEANUP_JOURNAL','R39_REGISTRY','R39_SCRATCH']);
++ assert.ok(plan.includes('.inodes=4,.entries=4')&&plan.includes('.inodes=1,.entries=1'));
++ assert.ok(plan.includes('2*(rounded-R403_REGISTRY_BYTES)+2*referenceRounded'));
++ assert.ok(plan.includes('UINT64_MAX-2*referenceRounded'));
++});

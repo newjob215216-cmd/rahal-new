@@ -1,0 +1,83 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/catalogAcquireA28.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/catalogAcquireA28.node.ts
+index f6556c1..f35f72b 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/catalogAcquireA28.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/catalogAcquireA28.node.ts
+@@ -9,14 +9,18 @@ import { requireDiskReservation35 } from './resourceProofA34.node.ts';
+ import { U2_CATALOG_PHASE28,assertU2Phase28 } from './catalogPhaseA28.node.ts';
+ import { constructA22Observation } from './catalogBinary.node.ts';
+ import { CATALOG_BOUNDS28 } from './inspectionLimitsA33.node.ts';
++import { withInspectionCleanup } from './inspectionCleanup.node.ts';
+ export { CATALOG_BOUNDS28 } from './inspectionLimitsA33.node.ts';
+ const nativeWire28=new WeakMap<BoundedV2PhysicalObservation,Uint8Array>();
+ export interface RowStatement28 {get():Record<string,unknown>|undefined;close():void}
+ export interface PrivateRowReader28 {prepare(sql:string):RowStatement28}
+ const scalar=(db:PrivateRowReader28,sql:string)=>{
+   const statement=db.prepare(sql);
+-  try{const row=statement.get();insist(row&&Object.keys(row).length===1&&Object.hasOwn(row,'v'),'A28_SCALAR_SHAPE');return row.v;}
+-  finally{statement.close();}
++  return withInspectionCleanup(()=>{
++    const row=statement.get();
++    insist(row&&Object.keys(row).length===1&&Object.hasOwn(row,'v'),'A28_SCALAR_SHAPE');
++    return row.v;
++  },()=>statement.close());
+ };
+ /** Bounded binary path for an already-owned private Scratch worker. Raw reader
+  * possession is NOT authority, source ownership, or maximum-live admission.
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionProcessA24.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionProcessA24.node.ts
+index def0946..2d60c17 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionProcessA24.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionProcessA24.node.ts
+@@ -9,6 +9,7 @@ import { A24FrameReceiver,a24Header } from './inspectionProtocolA24.node.ts';
+ import { A24_SQL_LIMITS,A24_U2_ENVELOPE } from './inspectionEnvelopeA24.node.ts';
+ import { compareBoundedV2 } from './boundedComparator.node.ts';
+ import { runA24WorkerProbes } from './inspectionProbesA24.node.ts';
++import { withInspectionCleanup } from './inspectionCleanup.node.ts';
+ import type { A23NativeSupport } from './inspectionAddressSpace.node.ts';
+ const json=(v:unknown)=>JSON.stringify(v,(_,x)=>typeof x==='bigint'?x.toString():x);
+ const hash=(v:Uint8Array)=>createHash('sha256').update(v).digest('hex');
+@@ -75,7 +76,8 @@ function install(n:Support,role:'supervisor'|'worker'){
+   return {role,pid:process.pid,membership,effective,maps,before,address};
+ }
+ const scalar=(db:DB,sql:string,...args:(string|number)[])=>{
+-  const s=db.prepare(sql);try{return s.get(...args.map(x=>typeof x==='number'?BigInt(x):x));}finally{s.close();}
++  const s=db.prepare(sql);
++  return withInspectionCleanup(()=>s.get(...args.map(x=>typeof x==='number'?BigInt(x):x)),()=>s.close());
+ };
+ async function worker(){
+   const n=native();
+@@ -90,8 +92,8 @@ async function worker(){
+   if(c.fault==='nonzero')process.exit(71);
+   if(c.fault==='timeout'){n.waitByte(0);process.exit(72);}
+   const db=new Database(':memory:',{allowExtension:true,defensive:true});
+-  let captured:Uint8Array,sqliteIdentity:unknown,shm:unknown;
+-  try{
++  let captured:Uint8Array|undefined,sqliteIdentity:unknown,shm:unknown;
++  withInspectionCleanup(()=>{
+     const identity=scalar(db,'SELECT sqlite_version() AS version,sqlite_source_id() AS sourceId');
+     sqliteIdentity=identity;
+     insist(identity?.version==='3.54.0'&&identity.sourceId==='2026-10-09 15:46:58 be8d059e9a49089ab2dce5ed26dd87aaf598fdc5fbe0b107c0dd758464bcd5e3','A24_EMBEDDED_IDENTITY');
+@@ -120,7 +122,8 @@ async function worker(){
+       shm={bytes:s.size,device:s.dev,inode:s.ino,header:header.toString('hex'),walFrames:header.readUInt32LE(16)};
+     }finally{closeSync(fd);}
+     db.exec('ROLLBACK');
+-  }finally{db.close();}
++  },()=>db.close());
++  insist(captured,'A24_INCOMPLETE_CAPTURE');
+   // Immutable worker code reaches this only after every statement and DB close.
+   const probes=c.fault==='probes'?runA24WorkerProbes(captured):undefined;
+   const boundary=c.fault==='probes'?n.probe():undefined;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/workerTransformA29.node.mjs b/artifacts/rahal/lib/rawEvidence/persistence/workerTransformA29.node.mjs
+index b6f5b55..28b6a7d 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/workerTransformA29.node.mjs
++++ b/artifacts/rahal/lib/rawEvidence/persistence/workerTransformA29.node.mjs
+@@ -32,8 +32,8 @@ export function integratedWorkerSource29(root,version='a29',extensionSha256){
+     "if(c.fault==='timeout'){n.waitByte(0);process.exit(72);}");
+   // Native profile/authorizer installation precedes the first SQL prepare.
+   // The sole memory-only registration anchor has already been disabled/closed.
+-  change("  try{\n    const identity=scalar(db,'SELECT sqlite_version() AS version,sqlite_source_id() AS sourceId');",
+-    "  try{\n"+
++  change("  withInspectionCleanup(()=>{\n    const identity=scalar(db,'SELECT sqlite_version() AS version,sqlite_source_id() AS sourceId');",
++    "  withInspectionCleanup(()=>{\n"+
+     "    db.loadExtension('/proc/self/fd/22','sqlite3_catalog28_init');\n"+
+     "    insist(scalar(db,'SELECT a421_catalog_profile() AS n')?.n===1,'A421_INSPECTOR_PROFILE_READBACK');\n"+
+     "    const identity=scalar(db,'SELECT sqlite_version() AS version,sqlite_source_id() AS sourceId');");

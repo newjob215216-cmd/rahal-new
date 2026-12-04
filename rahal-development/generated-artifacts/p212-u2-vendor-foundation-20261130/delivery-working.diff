@@ -1,0 +1,309 @@
+diff --git a/.github/workflows/rahal-p212-validation.yml b/.github/workflows/rahal-p212-validation.yml
+index 07f4d0b..ca1bebf 100644
+--- a/.github/workflows/rahal-p212-validation.yml
++++ b/.github/workflows/rahal-p212-validation.yml
+@@ -81,3 +81,4 @@ jobs:
+           path: generated-artifacts/p212-hosted-evidence/aggregate.json
+           if-no-files-found: error
+           retention-days: 7
++          include-hidden-files: false
+diff --git a/artifacts/api-server/src/lib/objectStorage.ts b/artifacts/api-server/src/lib/objectStorage.ts
+index 2f6659b..8be8487 100644
+--- a/artifacts/api-server/src/lib/objectStorage.ts
++++ b/artifacts/api-server/src/lib/objectStorage.ts
+@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
+ import { ReplitObjectStorageAdapter } from "./storage/replitAdapter";
+ import { R2ObjectStorageAdapter } from "./storage/r2Adapter";
+ import type { ObjectStorageAdapter, StoredObject } from "./storage/types";
++import { currentObjectPort, type ObjectStoragePort } from "./infrastructure/objectPort";
+ /**
+  * Application object references are deliberately narrower than the provider's
+  * object-name grammar.  Keeping this check at the storage boundary prevents
+@@ -30,9 +31,13 @@ function configuredAdapter(): ObjectStorageAdapter {
+ 
+ export class ObjectStorageService {
+   private readonly adapter: ObjectStorageAdapter;
++  /** Capability-explicit view over the SAME configured adapter; no new registry,
++   * provider selection, credentials, domain IDs or cleanup semantics. */
++  readonly portable: ObjectStoragePort;
+ 
+   constructor(adapter: ObjectStorageAdapter = configuredAdapter()) {
+     this.adapter = adapter;
++    this.portable = currentObjectPort(adapter);
+   }
+ 
+   uploadUrl() {
+diff --git a/artifacts/api-server/src/lib/storage/replitAdapter.ts b/artifacts/api-server/src/lib/storage/replitAdapter.ts
+index c730285..7266e2b 100644
+--- a/artifacts/api-server/src/lib/storage/replitAdapter.ts
++++ b/artifacts/api-server/src/lib/storage/replitAdapter.ts
+@@ -122,4 +122,14 @@ export class ReplitObjectStorageAdapter implements ObjectStorageAdapter {
+     if (!metadata.generation) throw new Error("Object generation missing");
+     await file.delete({ ignoreNotFound: true, ifGenerationMatch: metadata.generation });
+   }
++
++  async deleteVersioned(objectPath: string, generation: string): Promise<void> {
++    if (!/^[1-9][0-9]*$/.test(generation)) throw new Error("Invalid object version");
++    const { bucket, name } = this.providerPath(objectPath);
++    try {
++      await this.client.bucket(bucket).file(name).delete({
++        ifGenerationMatch: generation, ignoreNotFound: true,
++      });
++    } catch { throw new Error("Conditional object deletion unconfirmed"); }
++  }
+ }
+\ No newline at end of file
+diff --git a/artifacts/api-server/src/lib/storage/types.ts b/artifacts/api-server/src/lib/storage/types.ts
+index 44a584e..b67723c 100644
+--- a/artifacts/api-server/src/lib/storage/types.ts
++++ b/artifacts/api-server/src/lib/storage/types.ts
+@@ -15,6 +15,9 @@ export interface StoredObject {
+ }
+ 
+ export interface ObjectStorageAdapter {
++  /** Exact observed generation precondition; never implemented as an
++   * unconditional delete after a separate metadata check. */
++  deleteVersioned?(objectPath: string, generation: string): Promise<void>;
+   /** Only providers explicitly lacking usable generation identity opt out. */
+   scannerGenerationRequired?: boolean;
+   prepareScannerWrite?(signal: AbortSignal): Promise<NonNullable<ObjectStorageAdapter["writeScannerObject"]>>;
+diff --git a/docs/authority/RAHAL_P2_12_OWNER_AUTHORITY_SUCCESSOR_v1.0.md b/docs/authority/RAHAL_P2_12_OWNER_AUTHORITY_SUCCESSOR_v1.0.md
+index 652d06b..2ccd1c5 100644
+--- a/docs/authority/RAHAL_P2_12_OWNER_AUTHORITY_SUCCESSOR_v1.0.md
++++ b/docs/authority/RAHAL_P2_12_OWNER_AUTHORITY_SUCCESSOR_v1.0.md
+@@ -9,6 +9,11 @@ Historical documents, source bytes, hashes and receipts remain unchanged.
+ 
+ ## Current authority and permitted operations
+ 
++Later explicit design approval: [Root Settlement design addendum](ROOT_SETTLEMENT_DESIGN_ADDENDUM_v1.md)
++records the Owner's approval of local version-one settlement construction and
++vendor-independent ports. It grants no production activation, operational Guard
++approval or physical/provider authority and does not alter historical decisions.
++
+ Current Owner authorization:
+ `attached_assets/Pasted-PROJECT-OWNER-AUTHORIZATION-The-Owner-has-explicitly-ap_1795872776175.txt`.
+ Its sections 4–6 authorize this successor, the consolidated Guard review
+diff --git a/lib/db/src/index.ts b/lib/db/src/index.ts
+index f3128ab..543ef6b 100644
+--- a/lib/db/src/index.ts
++++ b/lib/db/src/index.ts
+@@ -5,6 +5,7 @@ import * as schema from "./schema";
+ import { createD1TransactionExecutor } from "./transactionDisposition";
+ import { createHealthTransactionExecutor } from "./healthTransactionDisposition";
+ import { resolveDatabaseConfig } from "./databaseConfig";
++import { createPostgresPort } from "./relationalPort";
+ 
+ const { Pool } = pg;
+ 
+@@ -45,6 +46,20 @@ function onSharedPoolIdleError(): void {
+ // Persistent through release/end; native client and pool listeners are intact.
+ pool.on("error", onSharedPoolIdleError);
+ 
++// Reuse the existing pool and transport. No new role/configuration or Health
++// executor changes. UNKNOWN deliberately refuses session/prepared/migration
++// requirements until an adapter's actual connection mode is documented.
++export const applicationDatabasePort = createPostgresPort({
++  async connect() {
++    const client = await pool.connect();
++    return {
++      query: (sql, values) => client.query(sql, values ? [...values] : undefined),
++      release: discard => client.release(discard),
++    };
++  },
++}, "UNKNOWN");
++export { createPostgresPort, postgresCapabilities } from "./relationalPort";
++
+ export const poolIdleErrorDiagnostics = Object.freeze({
+   get observedPoolErrors() { return observedPoolErrors; },
+   get diagnosticWriteFailures() { return diagnosticWriteFailures; },
+diff --git a/scripts/ci/validate.mjs b/scripts/ci/validate.mjs
+index 996fdee..ab25b59 100644
+--- a/scripts/ci/validate.mjs
++++ b/scripts/ci/validate.mjs
+@@ -2,6 +2,7 @@
+ import fs from "node:fs";
+ import path from "node:path";
+ import { createRequire } from "node:module";
++import { validateP212Workflow } from "./p212_workflow.mjs";
+ const require = createRequire(import.meta.url);
+ const yamlDir = fs.readdirSync("node_modules/.pnpm").find(p => /^yaml@2\./.test(p));
+ if (!yamlDir) throw Error("Dependency Failure: existing YAML 2 parser unavailable");
+@@ -40,12 +41,16 @@ const files = fs.readdirSync(".github/workflows").filter(n => n.startsWith("raha
+ const reusable = ["fast", "component", "integration"];
+ const orchestrator = "rahal-post-push.yml";
+ const expectedWorkflows = [...reusable.map(name => `rahal-${name}.yml`),
+-  orchestrator, "rahal-regression.yml", "rahal-u2-qualification.yml"].sort();
++  orchestrator, "rahal-regression.yml", "rahal-u2-qualification.yml", "rahal-p212-validation.yml"].sort();
+ assert(JSON.stringify(files.sort()) === JSON.stringify(expectedWorkflows), "Unexpected RAHAL workflow inventory");
+ let pushCount = 0;
+ for (const name of files) {
+   const file = `.github/workflows/${name}`;
+   const doc = readYaml(file);
++  if (name === "rahal-p212-validation.yml") {
++    validateP212Workflow(doc);
++    continue; // Separate dedicated validation branch, not a second Development trigger.
++  }
+   assert(doc.permissions?.contents === "read" && Object.keys(doc.permissions).length === 1, `${file}: permissions`);
+   const called = reusable.some(phase => name === `rahal-${phase}.yml`);
+   assert(doc.on && Object.keys(doc.on).every(e => ["push", "workflow_dispatch", "schedule", "workflow_call"].includes(e)), `${file}: event`);
+diff --git a/scripts/p212/verification/run.py b/scripts/p212/verification/run.py
+index 6201607..3e413ec 100644
+--- a/scripts/p212/verification/run.py
++++ b/scripts/p212/verification/run.py
+@@ -18,7 +18,8 @@ NATIVE={
+  "provider":[("provider-file-journal.test.c",True),("cold-provider-integration.test.c",True)],
+ }
+ NODE={
+- "node":["observer-pre-effect-budget.test.mjs","producer-resource-scopes.test.mjs","receipt-custody.test.mjs"],
++ "node":["observer-pre-effect-budget.test.mjs","producer-resource-scopes.test.mjs","receipt-custody.test.mjs",
++         "root-settlement.test.ts"],
+  "mapping":["mapping-ownership-joins.test.mjs","native-loader-failure.test.mjs"],
+ }
+ 
+@@ -51,13 +52,32 @@ def execute(group,out,node,sdk,napi,cache=None):
+         dynamic=[p for p in P.iterdir() if p.suffix in {".ts",".c",".h"}]
+         e.run("node-tests",[node,"--experimental-strip-types","--test",*files],
+               [*common,*dependencies(files),*dynamic],timeout=240,
+-              reuse=group not in ("sqlite","r5","storage"))
++              reuse=group not in ("sqlite","r5","storage","node"))
+     if group=="source":
+         e.run("diff-integrity",["git","--no-optional-locks","-c","core.fsmonitor=false",
+               "-c","core.untrackedCache=false","diff","--check",
+               *(["HEAD^","HEAD"] if os.environ.get("GITHUB_ACTIONS")=="true" else [])],common)
+         e.run("verification-engine-regressions",[sys.executable,"-B","-m","unittest",
+               "scripts.p212.verification.test_engine"],[*common,*Path(__file__).parent.glob("*.py")],timeout=180)
++        e.run("workflow-and-lock-policy-regressions",[node,"--test",ROOT/"scripts/ci/p212-workflow.test.mjs",
++              ROOT/"scripts/security/lock-integrity.test.mjs"],
++              [*common,*ROOT.glob("scripts/ci/*.mjs"),*ROOT.glob("scripts/security/*.mjs"),
++               *ROOT.glob(".github/workflows/*.yml")],reuse=False)
++        e.run("current-ci-static-validation",[node,ROOT/"scripts/ci/validate.mjs"],
++              [*common,*ROOT.glob("scripts/ci/*.mjs"),*ROOT.glob(".github/workflows/*.yml")],reuse=False)
++        e.run("lockfile-metadata-integrity",[node,ROOT/"scripts/security/lock-integrity.mjs"],
++              [*common,*ROOT.glob("artifacts/*/package.json"),*ROOT.glob("lib/*/package.json"),
++               ROOT/"package.json",ROOT/"scripts/package.json",ROOT/"scripts/security/lock-integrity.mjs"],reuse=False)
++        e.run("dependency-audit",["pnpm","audit","--json"],common,timeout=180,reuse=False)
++        snapshot=Path(__file__).with_name("source_snapshot.py")
++        e.run("credential-excluding-source-snapshot",[sys.executable,"-B",snapshot,e.out/"security-source"],
++              [*common,snapshot,ROOT/"scripts/rahal_source_manifest.py"],timeout=180,reuse=False)
++        if (e.out/"security-source/source").is_dir():
++            security=[*ROOT.glob("scripts/security/*")]
++            e.run("source-secret-scan",[node,ROOT/"scripts/security/secret-preflight.mjs",
++                  "--artifact",e.out/"security-source/source","--report",e.out/"secret-scan.json"],
++                  [*common,*security,*ROOT.glob("artifacts/*/package.json"),e.out/"security-source/inventory.json"],
++                  timeout=240,reuse=False)
+     elif group in ("guardian","reader"):
+         e.compile(group,P/("inspectionGuardianA27.node.c" if group=="guardian" else "catalogCombinedA28.node.c"),
+                   sdk,napi,binding,shared=group=="reader")
+@@ -81,6 +101,14 @@ def execute(group,out,node,sdk,napi,cache=None):
+         if scan["disposition"]=="PASSED":
+             actual=json.loads((e.out/"typescript-dependencies.json").read_text())["files"]
+             e.run("strict-typescript",[node,script],[*common,*map(Path,actual),script],timeout=180)
++        app=[*common,*ROOT.glob("artifacts/api-server/src/**/*.ts"),*ROOT.glob("lib/db/src/**/*.ts"),
++             ROOT/"artifacts/api-server/scripts/typecheck.mjs",ROOT/"artifacts/api-server/tsconfig.json",
++             ROOT/"lib/db/tsconfig.json",ROOT/"tsconfig.base.json"]
++        e.run("application-port-types",["pnpm","--filter","@workspace/api-server","run","typecheck:application"],
++              app,timeout=180,reuse=False)
++        e.run("application-port-conformance",["pnpm","--filter","@workspace/api-server","exec","vitest","run",
++              "--no-cache","src/lib/infrastructure/ports.test.ts","src/lib/storage/replitVersionedDelete.test.ts"],
++              app,timeout=180,reuse=False)
+     elif group in NODE:node_tests(NODE[group])
+     elif group in ("sqlite","r5"):
+         extension=e.compile("supported-sqlite",S/"supported-sqlite-lifecycle.fixture.c",
+diff --git a/scripts/p212/verification/typecheck.mjs b/scripts/p212/verification/typecheck.mjs
+index 75c2c7d..13e1ec7 100644
+--- a/scripts/p212/verification/typecheck.mjs
++++ b/scripts/p212/verification/typecheck.mjs
+@@ -4,7 +4,9 @@ import fs from 'node:fs';
+ import path from 'node:path';
+ import crypto from 'node:crypto';
+ const p='artifacts/rahal/lib/rawEvidence/persistence/';
+-const roots=['runtimeReceiptA29.node.ts','runtimeAllocationProof.node.ts','resourceProofA34.node.ts','privateConnectionA29.node.ts'].map(x=>p+x);
++const roots=['runtimeReceiptA29.node.ts','runtimeAllocationProof.node.ts','resourceProofA34.node.ts',
++ 'privateConnectionA29.node.ts','rootSettlementRecovery.node.ts'].map(x=>p+x);
++roots.push('scripts/p212/root-settlement.test.ts');
+ const options={target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,
+  lib:['lib.es2022.d.ts'],strict:true,noEmit:true,skipLibCheck:true,esModuleInterop:true,allowImportingTsExtensions:true,
+  types:['node'],typeRoots:[path.resolve('artifacts/rahal/node_modules/@types')]};
+diff --git a/scripts/security/metadata.tmpl b/scripts/security/metadata.tmpl
+index f55c422..448b9bf 100644
+--- a/scripts/security/metadata.tmpl
++++ b/scripts/security/metadata.tmpl
+@@ -1 +1 @@
+-[{{range $i, $f := .}}{{if $i}},{{end}}{"rule":{{printf "%q" $f.RuleID}},"file":{{printf "%q" $f.File}},"line":{{$f.StartLine}},"fingerprint":{{printf "%q" $f.Fingerprint}},"commit":{{printf "%q" $f.Commit}}}{{end}}]
++[{{range $i, $f := .}}{{if $i}},{{end}}{"rule":{{printf "%q" $f.RuleID}},"file":{{printf "%q" $f.File}},"line":{{$f.StartLine}},"endLine":{{$f.EndLine}},"startColumn":{{$f.StartColumn}},"endColumn":{{$f.EndColumn}},"fingerprint":{{printf "%q" $f.Fingerprint}},"commit":{{printf "%q" $f.Commit}}}{{end}}]
+diff --git a/scripts/security/policy.mjs b/scripts/security/policy.mjs
+index afd319a..bcf837b 100644
+--- a/scripts/security/policy.mjs
++++ b/scripts/security/policy.mjs
+@@ -3,7 +3,7 @@ export const digest=text=>createHash("sha256").update(text).digest("hex");
+ // Do not allow all hex API keys. Only filename-keyed SHA-256 manifest entries
+ // and explicitly named integrity digest fields are non-credentials.
+ export function normalizeIntegrityMetadata(line){
+- return line.replace(/"[^"\r\n]+\.(?:tsx?|[mc]?js|sql|json|ya?ml|md|toml|lock|sh|map|txt|html|pem|key)"\s*:\s*"[a-f0-9]{64}"/g,'"file": "0"')
++ return line.replace(/"[^"\r\n]+\.(?:[cm]?tsx?|[mc]?js|sql|json|ya?ml|md|toml|lock|sh|map|txt|html|pem|key)"\s*:\s*"[a-f0-9]{64}"/g,'"file": "0"')
+   .replace(/"(?:sha256|sha256Before|sha256After|fileSha256|sourceSha256|beforeSha256|afterSha256|checksum|inputFingerprint|input_fingerprint|requestHash|request_hash|operationHash|sourceHash|bundleSha256)"\s*:\s*"[a-f0-9]{64}"/g,'"hash": "0"');
+ }
+ export function forbiddenCredentialPath(file){
+diff --git a/scripts/security/secret-preflight.mjs b/scripts/security/secret-preflight.mjs
+index b0d80e9..cee1a88 100644
+--- a/scripts/security/secret-preflight.mjs
++++ b/scripts/security/secret-preflight.mjs
+@@ -38,15 +38,24 @@ export function reviewFindings(bin,findings,work,entries=[],base=root){
+   const approved=entries.find(e=>e.file===f.file&&e.rule===f.rule&&e.lineSha256===digest(line)&&e.reason);
+   if(approved){classified.push({...f,classification:"FALSE_POSITIVE",reason:approved.reason});continue;}
+   if(f.rule!=="generic-api-key"){pending.push({...f,classification:"UNREVIEWED"});continue;}
+-  const normalized=normalizeIntegrityMetadata(line);
+-  if(normalized===line){pending.push({...f,classification:"UNREVIEWED"});continue;}
++  // The generic rule can span multiple source lines. StartLine alone can point
++  // at "key" prose while the actual candidate digest is on the next line.
++  // Preserve range metadata; do not guess a match from unrelated neighboring
++  // lines or discard an actual adjacent token while normalizing known hashes.
++  const end=f.endLine??f.line;
++  if(!Number.isSafeInteger(end)||end<f.line||end-f.line>128){
++   pending.push({...f,classification:"UNREVIEWED_RANGE"});continue;
++  }
++  const span=cache.get(id).slice(f.line-1,end).join("\n");
++  const normalized=normalizeIntegrityMetadata(span);
++  if(normalized===span){pending.push({...f,classification:"UNREVIEWED"});continue;}
+   // Never treat long/minified source or stdin chunk offsets as proof of safety.
+   // One bounded residual line per native call, no coordinate translation.
+   if(normalized.length>8192){pending.push({...f,classification:"UNREVIEWED"});continue;}
+   const k=digest(normalized);
+   if(!residuals.has(k))residuals.set(k,scan(bin,"stdin",null,work,{input:normalized+"\n"}).rows.length>0);
+   if(residuals.get(k))pending.push({...f,classification:"UNREVIEWED"});
+-  else classified.push({...f,classification:"FALSE_POSITIVE",reason:"filename-keyed SHA-256 / named integrity metadata; bounded residual line rescanned"});
++  else classified.push({...f,classification:"FALSE_POSITIVE",reason:"filename-keyed SHA-256 / named integrity metadata; bounded complete matched-line range rescanned"});
+  }
+  return{classified,pending};
+ }
+diff --git a/scripts/security/security.test.mjs b/scripts/security/security.test.mjs
+index dd1f69f..bc43f2c 100644
+--- a/scripts/security/security.test.mjs
++++ b/scripts/security/security.test.mjs
+@@ -34,6 +34,26 @@ test("native scanner stdin line contract is pinned",()=>fixture(dir=>{
+  const rows=scan(bin,"stdin",null,dir,{input:'"file":"0"\n"file":"0"\n'+`api_key="${fake}"\n`}).rows;
+  assert.ok(rows.length);assert.equal(rows[0].line,2);
+ }));
++test("native scanner retains match ranges without exposing detected values",()=>fixture(dir=>{
++ writeFileSync(join(dir,"fixture.txt"),`api_key="${fake}"\n`);
++ const rows=scan(bin,"dir",dir,dir).rows;
++ assert.ok(rows.length);
++ for(const r of rows){
++  assert.ok(Number.isInteger(r.line)&&Number.isInteger(r.endLine)&&r.endLine>=r.line);
++  assert.ok(Number.isInteger(r.startColumn)&&Number.isInteger(r.endColumn));
++  assert.equal(JSON.stringify(r).includes(fake),false);
++ }
++}));
++test("multi-line generic match normalizes only known integrity metadata and rescans adjacent candidates",()=>fixture(dir=>{
++ const line='"key": "case-fixture",\n"sourceHash": "'+"a".repeat(64)+'"\n';
++ writeFileSync(join(dir,"fixture.json"),line);
++ const rows=scan(bin,"dir",dir,dir).rows;
++ const reviewed=reviewFindings(bin,rows,dir,[],dir);
++ assert.equal(reviewed.pending.length,0);
++ writeFileSync(join(dir,"fixture.json"),line+`api_key="${fake}"\n`);
++ const unsafe=reviewFindings(bin,scan(bin,"dir",dir,dir).rows,dir,[],dir);
++ assert.ok(unsafe.pending.length>0);
++}));
+ test("integrity manifests can be adjudicated without suppressing adjacent leaks",()=>fixture(dir=>{
+  const line=`"artifacts/api-server/key.ts":"${"a".repeat(64)}"`;
+  writeFileSync(join(dir,"fixture.json"),line+"\n");

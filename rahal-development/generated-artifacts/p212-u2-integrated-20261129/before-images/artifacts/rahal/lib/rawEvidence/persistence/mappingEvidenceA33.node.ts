@@ -1,0 +1,327 @@
+/** Validate retained native entry -> pin -> successful exit -> VMA sequence.
+ * This is a receipt validator, not a native observer or runtime closure proof.
+ * Descriptor/VMA identity mismatches are retained explicitly, never waived. */
+import {insist} from './model.ts';
+type Event33=Record<string,unknown>;
+type Mapping33={entry:Event33;exit?:Event33;vma?:Event33};
+type Segment34={id:number;mmspace:number;start:bigint;end:bigint;fileOffset:bigint;
+  fdtable:number|null;epoch:number|null;inheritedFromMM?:number;requestedProtection:number|null;
+  sharingMode:'private'|'shared';cowPages:'UNKNOWN';backingDev:string;backingInode:number;backingSHA256:unknown};
+const uint=(n:unknown)=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0;
+const positive=(n:unknown)=>uint(n)&&Number(n)>0;
+export class MappingEvidence33{
+  private pins=new Map<number,Event33>();
+  private mappings=new Map<number,Mapping33>();
+  private unresolved=new Set<string>();
+  private segments:Segment34[]=[];
+  private lifetimeEvents:Event33[]=[];
+  private lastExit34:number|null=null;
+  private active35=new Map<number,number>();
+  private invalidations35:Event33[]=[];
+  private slice35(s:Segment34,start:bigint,end:bigint):Segment34{
+    return {...s,start,end,fileOffset:s.fileOffset+start-s.start};
+  }
+  private normalize35(){
+    this.segments.sort((a,b)=>a.mmspace-b.mmspace||(a.start<b.start?-1:a.start>b.start?1:0));
+    const out:Segment34[]=[];
+    for(const s of this.segments){
+      const p=out.at(-1);
+      insist(!p||p.mmspace!==s.mmspace||p.end<=s.start,'A35_OVERLAPPING_TRUSTED_VMA');
+      if(p&&p.id===s.id&&p.mmspace===s.mmspace&&p.end===s.start&&p.fdtable===s.fdtable&&
+        p.epoch===s.epoch&&p.inheritedFromMM===s.inheritedFromMM&&p.requestedProtection===s.requestedProtection&&p.fileOffset+p.end-p.start===s.fileOffset)p.end=s.end;
+      else out.push({...s});
+    }
+    insist(out.length<=100000,'A34_LIVE_MAPPING_SEGMENT_BOUND');this.segments=out;
+  }
+  private invalidate35(mm:unknown,reason:string){
+    this.unresolved.add(reason);
+    if(!positive(mm))return;
+    this.invalidations35.push({mmspace:mm,reason,removedFromTrustedLedgerNotPhysicallyReleased:true});
+    this.segments=this.segments.filter(s=>s.mmspace!==mm);
+  }
+  private remap35(entry:Event33,result:number,id:number){
+    const a=entry.args as number[],mm=Number(entry.mmspace),flags=a[3];
+    if(!positive(a[2])){
+      this.invalidate35(mm,`MREMAP_RESULT_AND_SOURCE_LIFETIME_UNPROVED:${id}`);return;
+    }
+    if(!uint(flags)||flags>7||!positive(a[1])||(flags&4)){
+      this.invalidate35(mm,`MREMAP_DUPLICATE_OR_DONTUNMAP_UNPROVED:${id}`);return;
+    }
+    const old=this.range34(a[0],a[1]),dest=this.range34(result,a[2]);
+    insist((flags&1)!==0||dest.start===old.start,'A35_MREMAP_MOVE_WITHOUT_MAYMOVE');
+    if(flags&2)insist((flags&1)!==0&&uint(a[4])&&BigInt(a[4])===dest.start,'A35_MREMAP_FIXED_DESTINATION');
+    insist(dest.start===old.start||dest.end<=old.start||dest.start>=old.end,'A35_MREMAP_OVERLAP');
+    const pieces=this.segments.filter(s=>s.mmspace===mm&&s.start<old.end&&s.end>old.start)
+      .map(s=>this.slice35(s,s.start<old.start?old.start:s.start,s.end>old.end?old.end:s.end));
+    if(!pieces.length||pieces[0].start!==old.start||pieces.at(-1)!.end!==old.end||
+      pieces.some((s,i)=>s.id!==pieces[0].id||s.requestedProtection!==pieces[0].requestedProtection||
+        (i>0&&(pieces[i-1].end!==s.start||pieces[i-1].fileOffset+pieces[i-1].end-pieces[i-1].start!==s.fileOffset)))){
+      this.invalidate35(mm,`MREMAP_SOURCE_COVERAGE_UNPROVED:${id}`);return;
+    }
+    const moved:Segment34[]=[];
+    for(const s of pieces){
+      const start=dest.start+s.start-old.start;if(start>=dest.end)break;
+      const end=dest.start+s.end-old.start;
+      moved.push({...s,start,end:end>dest.end?dest.end:end});
+    }
+    if(dest.end-dest.start>old.end-old.start){
+      const tail=pieces.at(-1)!,start=dest.start+old.end-old.start;
+      moved.push({...tail,start,end:dest.end,fileOffset:tail.fileOffset+tail.end-tail.start});
+    }
+    this.affect34(mm,old.start,old.end,true,null,id);
+    if(flags&2)this.affect34(mm,dest.start,dest.end,true,null,id);
+    else if(this.segments.some(s=>s.mmspace===mm&&s.start<dest.end&&s.end>dest.start)){
+      this.invalidate35(mm,`MREMAP_DESTINATION_EVENT_LOSS:${id}`);return;
+    }
+    this.segments.push(...moved);this.normalize35();
+    this.lifetimeEvents.push({id,operation:'mremap-move-resize',oldStart:old.start.toString(),oldEnd:old.end.toString(),
+      newStart:dest.start.toString(),newEnd:dest.end.toString(),sourceIds:pieces.map(s=>s.id),
+      physicalBackingReleased:false,postVmaRevalidated:false});
+    this.unresolved.add(`POST_MREMAP_VMA_REVALIDATION:${id}`);
+  }
+  private range34(start:unknown,length:unknown){
+    insist(uint(start)&&positive(length),'A34_MAPPING_RANGE');
+    const a=BigInt(start as number),bytes=(BigInt(length as number)+4095n)&~4095n;
+    insist(a%4096n===0n&&a+bytes<=0xffffffffffffffffn,'A34_MAPPING_ALIGNMENT_OR_OVERFLOW');
+    return {start:a,end:a+bytes};
+  }
+  private affect34(mmspace:number,start:bigint,end:bigint,remove:boolean,protection:number|null,id:number){
+    const next:Segment34[]=[];
+    for(const segment of this.segments){
+      if(segment.mmspace!==mmspace||segment.end<=start||segment.start>=end){next.push(segment);continue;}
+      if(segment.start<start)next.push(this.slice35(segment,segment.start,start));
+      if(!remove)next.push({...this.slice35(segment,segment.start>start?segment.start:start,
+        segment.end<end?segment.end:end),requestedProtection:protection});
+      if(segment.end>end)next.push(this.slice35(segment,end,segment.end));
+    }
+    insist(next.length<=100000,'A34_LIVE_MAPPING_SEGMENT_BOUND');
+    this.segments=next;
+    this.normalize35();
+    this.lifetimeEvents.push({id,mmspace,start:start.toString(),end:end.toString(),
+      operation:remove?'successful-unmap-or-fixed-replacement':'successful-protection-request',
+      actualPermissionsRevalidated:false});
+  }
+  observe(e:Event33){
+    if(e.event==='mmspace-lineage'){
+      insist(positive(e.mmspace)&&positive(e.parentMM)&&uint(e.flags),'A35_MM_LINEAGE');
+      const child=Number(e.mmspace),parent=Number(e.parentMM);
+      if(Number(e.flags)&0x100)insist(child===parent,'A35_SHARED_MM_IDENTITY');
+      else{
+        insist(child!==parent&&!this.segments.some(s=>s.mmspace===child),'A35_COPIED_MM_IDENTITY');
+        this.segments.push(...this.segments.filter(s=>s.mmspace===parent)
+          .map(s=>({...s,mmspace:child,inheritedFromMM:parent})));
+        this.normalize35();
+      }
+    }
+    const id=Number(e.id);
+    if(e.event==='mapping-abandoned'){
+      this.invalidate35(this.mappings.get(id)?.entry.mmspace,`MAPPING_ABANDONED:${id}`);
+    }
+    if(e.event==='kernel-pin')this.pins.set(id,e);
+    if(e.event==='memory-entry'){
+      this.lastExit34=null;
+      const prior=this.active35.get(Number(e.tid));
+      if(prior!==undefined&&!this.mappings.get(prior)?.exit)
+        this.invalidate35(this.mappings.get(prior)?.entry.mmspace,`MAPPING_ENTRY_WITHOUT_EXIT:${prior}`);
+      insist(positive(e.id)&&positive(e.tid)&&positive(e.tgid)&&positive(e.scope)&&
+        positive(e.syscall)&&Array.isArray(e.args)&&e.args.length===6,'A33_MAPPING_ENTRY');
+      insist(!this.mappings.has(id),'A33_DUPLICATE_MAPPING_ENTRY');
+      const args=e.args as unknown[];
+      if(e.syscall===9){
+        insist(positive(args[1])&&uint(args[2])&&uint(args[3])&&uint(args[5]),'A33_MMAP_ARGUMENTS');
+        if((BigInt(args[3] as number)&32n)===0n){
+          const pin=this.pins.get(id);
+          insist(pin&&pin.tid===e.tid&&pin.tgid===e.tgid&&pin.scope===e.scope&&
+            uint(args[4])&&pin.fd===args[4],'A33_MAPPING_DESCRIPTOR_BINDING');
+        }
+      }
+      this.mappings.set(id,{entry:e});
+      this.active35.set(Number(e.tid),id);
+    }
+    if(e.event==='memory-exit'){
+      const mapping=this.mappings.get(id);
+      insist(mapping&&!mapping.exit&&mapping.entry.tid===e.tid&&typeof e.failed==='boolean'&&
+        typeof e.result==='number'&&Number.isSafeInteger(e.result),'A33_MAPPING_EXIT');
+      insist(e.failed===true||Number(e.result)>=0,'A33_SUCCESSFUL_MAPPING_RESULT');
+      mapping.exit=e;
+      this.lastExit34=id;
+      if(e.failed===false){
+        const args=mapping.entry.args as number[],mm=mapping.entry.mmspace,nr=mapping.entry.syscall;
+        if(!positive(mm))this.unresolved.add(`MAPPING_MMSPACE_UNBOUND:${id}`);
+        else if(nr===11||nr===10||nr===329){
+          const range=this.range34(args[0],args[1]);
+          if(nr!==11)insist(uint(args[2]),'A34_PROTECTION_ARGUMENT');
+          this.affect34(Number(mm),range.start,range.end,nr===11,nr===11?null:args[2],id);
+          if(nr!==11)this.unresolved.add(`POST_PROTECTION_VMA_REVALIDATION:${id}`);
+        }else if(nr===9&&(BigInt(args[3])&32n)!==0n){
+          if((BigInt(args[3])&16n)!==0n){
+            const range=this.range34(e.result,args[1]);
+            this.affect34(Number(mm),range.start,range.end,true,null,id);
+          }
+          this.unresolved.add(`ANONYMOUS_MAPPING_ALLOCATION_LIFETIME_UNPROVED:${id}`);
+        }else if(nr===28||nr===26){
+          // Successful madvise/msync does not establish COW, persistence or
+          // physical release. Retire trusted associations until post-images
+          // and descriptor/mount identity have been revalidated.
+          this.invalidate35(mm,`MAPPING_ADVICE_OR_SYNC_POST_STATE_UNPROVED:${id}`);
+        }else if(nr===25){
+          // mremap DONTUNMAP, shared mappings and kernel VMA splitting require
+          // exact post-event images. Never manufacture a release from result.
+          this.remap35(mapping.entry,Number(e.result),id);
+        }
+      }
+    }
+    if(e.event==='causal-vma'){
+      const mapping=this.mappings.get(id),pin=this.pins.get(id);
+      insist(mapping&&pin&&mapping.exit?.failed===false&&!mapping.vma&&mapping.entry.syscall===9&&this.lastExit34===id,
+        'A33_VMA_WITHOUT_SUCCESSFUL_MAPPING');
+      const args=mapping.entry.args as number[];
+      insist(uint(e.address)&&positive(e.start)&&positive(e.end)&&uint(e.offset)&&
+        e.address===mapping.exit.result&&Number(e.start)<=Number(e.address)&&
+        typeof e.permissions==='string'&&/^[r-][w-][x-][ps]$/.test(e.permissions)&&
+        typeof e.dev==='string'&&/^[a-f0-9]+:[a-f0-9]+$/i.test(e.dev)&&positive(e.inode),
+        'A33_VMA_IDENTITY');
+      const address=BigInt(e.address as number),start=BigInt(e.start as number),end=BigInt(e.end as number);
+      const length=BigInt(args[1]),rounded=(length+4095n)&~4095n;
+      insist(end>=address+rounded&&BigInt(e.offset as number)+address-start===BigInt(args[5]),
+        'A33_VMA_RANGE_OR_OFFSET');
+      // Permissions cannot be replaced by a pathname or equal-byte digest.
+      // PROT_NONE means no rwx; Linux may add READ to WRITE on this architecture,
+      // so an exact permissions relationship remains an explicit open proof.
+      mapping.vma=e;
+      const mm=mapping.entry.mmspace;
+      if((BigInt(args[3])&0x40100n)!==0n){
+        this.unresolved.add(`GROWSDOWN_OR_HUGEPAGE_LIFETIME_UNPROVED:${id}`);
+      }else if(positive(mm)){
+        const mapped=this.range34(e.address,args[1]);
+        if((BigInt(args[3])&16n)!==0n)this.affect34(Number(mm),mapped.start,mapped.end,true,null,id);
+        this.segments.push({id,mmspace:Number(mm),...mapped,fileOffset:BigInt(args[5]),
+          fdtable:positive(mapping.entry.fdtable)?Number(mapping.entry.fdtable):null,
+          epoch:uint(mapping.entry.epoch)?Number(mapping.entry.epoch):null,requestedProtection:args[2],
+          sharingMode:(args[3]&2)?'private':'shared',cowPages:'UNKNOWN',backingDev:String(pin.dev),
+          backingInode:Number(pin.inode),backingSHA256:pin.sha256});
+        this.normalize35();
+        insist(this.segments.length<=100000,'A34_LIVE_MAPPING_SEGMENT_BOUND');
+      }else this.unresolved.add(`MAPPING_MMSPACE_UNBOUND:${id}`);
+      if(pin.dev!==e.dev||pin.inode!==e.inode)
+        this.unresolved.add(`DESCRIPTOR_VMA_IDENTITY_TRANSLATION_UNPROVED:${id}:${String(pin.dev)}:${String(pin.inode)}:${e.dev}:${String(e.inode)}`);
+      this.unresolved.add(`VMA_PROTECTION_COW_AND_LIFETIME_UNPROVED:${id}`);
+    }
+  }
+  finish(){
+    for(const [id,mapping]of this.mappings){
+      if(!mapping.exit)this.unresolved.add(`MAPPING_WITHOUT_EXIT:${id}`);
+      const args=mapping.entry.args as number[];
+      if(mapping.entry.syscall===9&&(BigInt(args[3])&32n)===0n&&mapping.exit?.failed===false&&!mapping.vma)
+        this.unresolved.add(`SUCCESSFUL_FILE_MAPPING_WITHOUT_VMA:${id}`);
+    }
+    return {relationships:[...this.mappings].map(([id,m])=>({id,entry:m.entry,exit:m.exit??null,vma:m.vma??null,
+      descriptor:this.pins.get(id)??null})),unresolved:[...this.unresolved],
+      mappingLifetimes:{trackedDomain:'file-backed mappings with causal snapshots, not all anonymous allocations',
+        live:this.segments.map(s=>({...s,start:s.start.toString(),end:s.end.toString(),fileOffset:s.fileOffset.toString()})),
+        events:this.lifetimeEvents,invalidations:this.invalidations35,complete:false},runtimeClosureComplete:false as const};
+  }
+}
+
+/** Consumes actual native syscall receipts, not a replacement syscall tracer.
+ * Initial/inherited descriptors, SCM sender/OFD and unknown lineage stay open. */
+export class DescriptorEvidence35{
+  private pending=new Map<number,Event33>();
+  private tables=new Map<number,Map<number,{generation:number;origin:string;cloexec:boolean|null}>>();
+  private generations=new Map<string,number>();
+  private actorTables=new Map<number,number>();
+  private splitEffects=new Map<number,{first:number;last:number;cloexec:boolean}>();
+  private unresolved=new Set<string>(['INITIAL_INHERITED_FD_INVENTORY_UNPROVED','SCM_RIGHTS_OFD_TRANSFER_UNPROVED']);
+  private table(id:number){let t=this.tables.get(id);if(!t){t=new Map();this.tables.set(id,t);}return t;}
+  private put(table:number,fd:number,origin:string,cloexec:boolean|null){
+    insist(uint(fd),'A35_DESCRIPTOR_RESULT');
+    const key=`${table}:${fd}`,generation=(this.generations.get(key)??0)+1;
+    // This is a logical receipt-history cap, NOT a kernel/allocator budget.
+    // Refuse a new key before creating its table, binding or generation entry.
+    insist(this.generations.has(key)||this.generations.size<100000,'A35_DESCRIPTOR_LEDGER_BOUND');
+    insist(Number.isSafeInteger(generation),'A35_DESCRIPTOR_GENERATION_BOUND');
+    this.generations.set(key,generation);this.table(table).set(fd,{generation,origin,cloexec});
+  }
+  observe(e:Event33){
+    if(e.event==='initial-resource-lineage'){
+      if(positive(e.tid)&&positive(e.fdtable))this.actorTables.set(Number(e.tid),Number(e.fdtable));
+    }else if(e.event==='mmspace-lineage'||e.event==='fd-table-split'){
+      if(e.event==='mmspace-lineage'&&!uint(e.flags)){this.unresolved.add('FD_CLONE_FLAGS_UNBOUND');return;}
+      const child=e.event==='mmspace-lineage'?Number(e.fdtable):Number(e.table);
+      const parent=e.event==='mmspace-lineage'?Number(e.parentTable):this.actorTables.get(Number(e.tid));
+      if(!positive(child)||typeof parent!=='number'||!positive(parent)){this.unresolved.add('FD_TABLE_LINEAGE_UNBOUND');return;}
+      const shared=e.event==='mmspace-lineage'&&uint(e.flags)&&!!(Number(e.flags)&0x400);
+      if(shared)insist(child===parent,'A35_SHARED_FD_TABLE_IDENTITY');
+      else{
+        insist(child!==parent,'A35_COPIED_FD_TABLE_IDENTITY');
+        insist(this.generations.size+this.table(parent).size<=100000,'A35_DESCRIPTOR_LEDGER_BOUND');
+        const copy=new Map([...this.table(parent)].map(([fd,binding])=>[fd,{...binding}] as const));
+        this.tables.set(child,copy);
+        for(const [fd,binding]of copy)this.generations.set(`${child}:${fd}`,binding.generation);
+        const effect=this.splitEffects.get(Number(e.tid));
+        if(effect){
+          for(const fd of copy.keys())if(fd>=effect.first&&fd<=effect.last){
+            if(effect.cloexec)copy.set(fd,{...copy.get(fd)!,cloexec:true});else copy.delete(fd);
+          }
+          this.splitEffects.delete(Number(e.tid));
+        }
+      }
+      this.actorTables.set(Number(e.event==='mmspace-lineage'?e.child:e.tid),child);
+    }else if(e.event==='task-exit')this.actorTables.delete(Number(e.tid));
+    if(e.event==='syscall-entry'){
+      if(!positive(e.tid)||!positive(e.fdtable)||!uint(e.epoch)||!positive(e.operation35))return;
+      const tid=Number(e.tid),old=this.pending.get(tid);
+      if(old){this.unresolved.add(`FD_MISSING_EXIT:${old.operation35}`);this.tables.delete(Number(old.fdtable));}
+      this.pending.set(tid,e);
+      this.actorTables.set(tid,Number(e.fdtable));
+    }else if(e.event==='syscall-exit'){
+      const tid=Number(e.tid),entry=this.pending.get(tid);
+      if(!entry||entry.operation35!==e.operation35||entry.nr!==e.nr||entry.epoch!==e.epoch){
+        this.unresolved.add(`FD_UNCORRELATED_EXIT:${String(e.operation35)}`);return;
+      }
+      this.pending.delete(tid);
+      insist(typeof e.result==='number'&&Number.isSafeInteger(e.result),'A35_FD_RESULT');
+      if(e.result<0)return; // failed syscalls never mutate descriptor state
+      const nr=Number(entry.nr),a=entry.args as number[],result=e.result,table=Number(entry.fdtable),t=this.table(table);
+      if(nr===3)t.delete(a[0]);
+      else if(nr===436){
+        if(a[2]&2){
+          this.splitEffects.set(tid,{first:a[0],last:a[1],cloexec:!!(a[2]&4)});return;
+        }
+        for(const fd of t.keys())if(fd>=a[0]&&fd<=a[1]){
+          if(a[2]&4)t.set(fd,{...t.get(fd)!,cloexec:true});else t.delete(fd);
+        }
+      }else if(nr===32||nr===33||nr===292||nr===72&&(a[1]===0||a[1]===1030)){
+        if(nr===33&&a[0]===result)return;
+        const donor=t.get(a[0]);
+        if(!donor)this.unresolved.add(`DUP_DONOR_IDENTITY_UNPROVED:${table}:${a[0]}`);
+        this.put(table,result,donor?.origin??'UNKNOWN_DUP_DONOR',nr===292?!!(a[2]&0x80000):nr===72&&a[1]===1030);
+      }else if(nr===72&&a[1]===2){
+        const item=t.get(a[0]);if(item)t.set(a[0],{...item,cloexec:!!(a[2]&1)});
+        else this.unresolved.add('F_SETFD_UNKNOWN_DESCRIPTOR');
+      }else if([2,85,257,437,41,43,288,319,434,438,283,284,290,291,294,323].includes(nr)){
+        const flags=nr===2?a[1]:nr===257?a[2]:nr===85?0:nr===319?(a[1]&1?0x80000:0):null;
+        this.put(table,result,`syscall:${nr}:operation:${entry.operation35}`,flags===null?null:!!(flags&0x80000));
+        if(nr===437||nr===438)this.unresolved.add(`FD_POINTER_OR_PIDFD_PROVENANCE_UNPROVED:${entry.operation35}`);
+      }
+    }else if(e.event==='exec-resource-lineage'){
+      const old=this.tables.get(Number(e.oldTable)),next=new Map<number,{generation:number;origin:string;cloexec:boolean|null}>();
+      if(old)for(const [fd,binding]of old){
+        if(binding.cloexec===false)next.set(fd,{...binding});
+        else if(binding.cloexec===null)this.unresolved.add(`EXEC_CLOEXEC_UNKNOWN:${e.oldTable}:${fd}`);
+      }
+      this.tables.set(Number(e.fdtable),next);
+      this.actorTables.set(Number(e.tid),Number(e.fdtable));
+      this.pending.delete(Number(e.tid));
+    }else if(e.event==='scm-rights-observed'){
+      if(positive(e.fdtable)&&uint(e.fd))this.put(Number(e.fdtable),Number(e.fd),'SCM_RIGHTS_UNBOUND_SENDER',null);
+      this.unresolved.add('SCM_RIGHTS_REQUIRES_FRESH_OFD_PIN');
+    }
+  }
+  finish(){
+    for(const e of this.pending.values())this.unresolved.add(`FD_PENDING_OPERATION:${e.operation35}`);
+    for(const tid of this.splitEffects.keys())this.unresolved.add(`FD_SPLIT_EFFECT_PENDING:${tid}`);
+    return {tables:[...this.tables].map(([id,fds])=>({id,bindings:[...fds].map(([fd,binding])=>({fd,...binding}))})),
+      unresolved:[...this.unresolved],descriptorClosureComplete:false,physicalResourcesReleased:false};
+  }
+}

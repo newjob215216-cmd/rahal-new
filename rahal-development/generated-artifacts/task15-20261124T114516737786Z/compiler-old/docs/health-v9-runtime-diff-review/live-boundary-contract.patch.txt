@@ -1,0 +1,241 @@
+*** Begin Patch
+*** Add File: artifacts/api-server/src/lib/healthBoundaryContract.ts
++// Proposed contract only. No production pool, timeout or proof factory.
++export type HealthPhase = "capture" | "current";
++export type TimestampOrigin =
++  | "sql-timestamptz-text"
++  | "postgres-json-timestamptz"
++  | "synthetic-summary-iso"
++  | "decoded-date-fixture"
++  | "absent";
++
++export type OriginEntry = Readonly<{
++  projectionPath: string;
++  producer: "ownership-select" | "service-select" |
++    "numeric-anchor-json" | "legacy-anchor-json" | "no-anchor-summary";
++  origin: TimestampOrigin;
++  // Producer identity is established by a closed collector, not by this type.
++  original: string | number | null;
++}>;
++
++export interface HealthPhasePort {
++  readonly phase: HealthPhase;
++  readonly identity: object;
++  // The implementation must close this capability when its transaction ends.
++  assertActive(): void;
++  // No pool/connect/transaction method is exposed.
++  query(statement: string, parameters: readonly unknown[]): Promise<unknown>;
++}
++
++export interface QualifiedHealthOwner {
++  // Implementation owns acquisition/settings/protection/commit/rollback.
++  // This interface does not establish that any implementation is qualified.
++  run<T>(phase: HealthPhase, body: (port: HealthPhasePort) => Promise<T>): Promise<T>;
++}
++
++export function requirePhase(port: HealthPhasePort, phase: HealthPhase, identity: object): void {
++  port.assertActive();
++  if (port.phase !== phase || port.identity !== identity) {
++    throw Object.assign(new Error("Health connection/phase escaped"), {
++      code: "HEALTH_CONNECTION_ESCAPE",
++    });
++  }
++}
+*** Add File: artifacts/api-server/src/lib/healthDetachedCapture.ts
++// Comparison primitive; does not establish source admission/native protection.
++export type CaptureScope = Readonly<{ principal: string; epoch: string; instant: number }>;
++
++function validScope(scope: CaptureScope): void {
++  if (typeof scope.principal !== "string" || !scope.principal ||
++      typeof scope.epoch !== "string" || !scope.epoch || !Number.isSafeInteger(scope.instant) ||
++      !Number.isFinite(new Date(scope.instant).getTime())) {
++    throw new Error("Invalid Health scope");
++  }
++}
++
++export function sealHealthCapture<T>(
++  canonicalBytes: Uint8Array, numericalInput: T, scope: CaptureScope,
++) {
++  validScope(scope);
++  const bytes = Buffer.from(canonicalBytes);
++  const input = structuredClone(numericalInput);
++  const principal = scope.principal;
++  const epoch = scope.epoch;
++  const instant = scope.instant;
++  return Object.freeze({
++    // Returning copies avoids Date internal-slot and nested-object mutation.
++    calculatorInput(): T { return structuredClone(input); },
++    evaluationDate(): Date { return new Date(instant); },
++    assertCurrent(current: Uint8Array, next: CaptureScope): void {
++      validScope(next);
++      if (next.principal !== principal || next.epoch !== epoch ||
++          next.instant !== instant || !bytes.equals(Buffer.from(current))) {
++        throw Object.assign(new Error("Health input changed"), {
++          code: "HEALTH_INPUT_CHANGED",
++        });
++      }
++    },
++  });
++}
+*** Add File: artifacts/api-server/src/lib/healthBoundaryContract.test.ts
++import { describe, expect, it } from "vitest";
++import { requirePhase, type HealthPhasePort } from "./healthBoundaryContract";
++import { sealHealthCapture } from "./healthDetachedCapture";
++
++describe("proposed Health boundary primitives", () => {
++  it("detaches bytes, nested numerical input, scope and Date state", () => {
++    const bytes = Buffer.from("original");
++    const input = { evidence: [{ health: 80 }], asOf: new Date(0) };
++    const scope = { principal: "owner", epoch: "epoch", instant: 0 };
++    const capture = sealHealthCapture(bytes, input, scope);
++    bytes.fill(0); input.evidence[0].health = 0; input.asOf.setTime(100);
++    scope.epoch = "changed";
++    const returned = capture.calculatorInput();
++    returned.evidence[0].health = 1; returned.asOf.setTime(200);
++    capture.evaluationDate().setTime(300);
++    expect(capture.calculatorInput()).toEqual({
++      evidence: [{ health: 80 }], asOf: new Date(0),
++    });
++    expect(capture.evaluationDate().getTime()).toBe(0);
++    expect(() => capture.assertCurrent(Buffer.from("original"), {
++      principal: "owner", epoch: "epoch", instant: 0,
++    })).not.toThrow();
++  });
++
++  it.each(["principal", "epoch", "instant"] as const)(
++    "rejects changed scope %s before any caller persistence", key => {
++      const scope = { principal: "owner", epoch: "epoch", instant: 0 };
++      const capture = sealHealthCapture(Buffer.from("input"), {}, scope);
++      const changed = { ...scope };
++      if (key === "instant") changed.instant = 1;
++      else changed[key] = "changed";
++      expect(() => capture.assertCurrent(Buffer.from("input"), changed))
++        .toThrow("Health input changed");
++    },
++  );
++
++  it("compares exact bytes, not numerical output or revision", () => {
++    const scope = { principal: "owner", epoch: "epoch", instant: 0 };
++    const capture = sealHealthCapture(Buffer.from("a"), { score: 80 }, scope);
++    expect(() => capture.assertCurrent(Buffer.from("b"), scope))
++      .toThrow("Health input changed");
++  });
++
++  it("rejects a different client capability and a closed phase", () => {
++    const identity = {};
++    let active = true;
++    const port: HealthPhasePort = {
++      identity, phase: "capture",
++      assertActive() { if (!active) throw new Error("closed"); },
++      async query() { throw new Error("not a native driver fixture"); },
++    };
++    expect(() => requirePhase(port, "capture", identity)).not.toThrow();
++    expect(() => requirePhase(port, "current", identity)).toThrow();
++    expect(() => requirePhase(port, "capture", {})).toThrow();
++    active = false;
++    expect(() => requirePhase(port, "capture", identity)).toThrow("closed");
++  });
++});
+*** Add File: artifacts/api-server/src/lib/healthTimestampCell.ts
++import { validSourceDate } from "./canonicalHealthIdentitySchema";
++
++type Producer = "ownership-select" | "service-select" |
++  "numeric-anchor-json" | "legacy-anchor-json" |
++  "no-anchor-summary" | "decoded-fixture";
++type Origin = "sql-timestamptz-text" | "postgres-json-timestamptz" |
++  "synthetic-summary-iso" | "decoded-date-fixture";
++const origins: Record<Producer, Origin> = {
++  "ownership-select": "sql-timestamptz-text",
++  "service-select": "sql-timestamptz-text",
++  "numeric-anchor-json": "postgres-json-timestamptz",
++  "legacy-anchor-json": "postgres-json-timestamptz",
++  "no-anchor-summary": "synthetic-summary-iso",
++  "decoded-fixture": "decoded-date-fixture",
++};
++
++function rawTimestamp(value: string): boolean {
++  const match = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?([+-]\d{2})(?::(\d{2}))?$/.exec(value);
++  if (!match) return false;
++  const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number);
++  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
++  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
++  return year >= 1 && month >= 1 && month <= 12 &&
++    day >= 1 && day <= days[month - 1] &&
++    hour < 24 && minute < 60 && second < 60 &&
++    Math.abs(Number(match[7])) < 24 && Number(match[8] ?? "0") < 60 &&
++    Number.isFinite(Date.parse(value));
++}
++
++// Representation validation only. The CLOSED collector must establish producer
++// provenance; accepting a caller's enum is not an admission certificate.
++// These proposed exceptional-value domains are NOT approved or qualified.
++export function captureTimestampCell(producer: Producer, origin: Origin, value: unknown) {
++  if (!Object.hasOwn(origins, producer) || origins[producer] !== origin) {
++    throw new Error("Timestamp producer mismatch");
++  }
++  let original: string | number;
++  if (origin === "decoded-date-fixture") {
++    try { original = Date.prototype.getTime.call(value); }
++    catch { throw new Error("Unsupported timestamp"); }
++    if (!Number.isFinite(original)) throw new Error("Unsupported timestamp");
++  } else {
++    if (typeof value !== "string") throw new Error("Unsupported timestamp");
++    const accepted = origin === "sql-timestamptz-text" ? rawTimestamp(value)
++      : origin === "postgres-json-timestamptz" ? validSourceDate(value, true)
++      : value === "1970-01-01T00:00:00.000Z";
++    if (!accepted) throw new Error("Unsupported timestamp");
++    original = value;
++  }
++  return Object.freeze({
++    producer, origin, original,
++    numericalValue(): string | Date {
++      return typeof original === "number" ? new Date(original) : original;
++    },
++  });
++}
+*** Add File: artifacts/api-server/src/lib/healthTimestampCell.test.ts
++import { describe, expect, it } from "vitest";
++import { captureTimestampCell } from "./healthTimestampCell";
++
++describe("proposed producer-specific representation domains", () => {
++  it("preserves raw query microseconds without creating a Date", () => {
++    const original = "2026-10-05 00:36:49.123456+00";
++    const cell = captureTimestampCell("service-select", "sql-timestamptz-text", original);
++    expect(cell.original).toBe(original);
++    expect(cell.numericalValue()).toBe(original);
++  });
++  it.each(["numeric-anchor-json", "legacy-anchor-json"] as const)(
++    "preserves the JSON producer %s", producer => {
++      const original = "2026-10-05T00:36:49.123456+00:00";
++      const cell = captureTimestampCell(producer, "postgres-json-timestamptz", original);
++      expect(cell.original).toBe(original);
++      expect(cell.numericalValue()).toBe(original);
++    },
++  );
++  it("keeps synthetic and genuine JSON origins distinct for identical text", () => {
++    const original = "1970-01-01T00:00:00.000Z";
++    const synthetic = captureTimestampCell("no-anchor-summary", "synthetic-summary-iso", original);
++    const json = captureTimestampCell("legacy-anchor-json", "postgres-json-timestamptz", original);
++    expect(synthetic.origin).not.toBe(json.origin);
++    expect(synthetic.original).toBe(json.original);
++  });
++  it("detaches a real decoded fixture Date without relabeling a string", () => {
++    const date = new Date(0);
++    const cell = captureTimestampCell("decoded-fixture", "decoded-date-fixture", date);
++    date.setTime(100);
++    expect((cell.numericalValue() as Date).getTime()).toBe(0);
++    expect(() => captureTimestampCell("decoded-fixture", "decoded-date-fixture",
++      "1970-01-01T00:00:00.000Z")).toThrow();
++  });
++  it("rejects source relabeling and unsupported values", () => {
++    expect(() => captureTimestampCell("numeric-anchor-json", "sql-timestamptz-text",
++      "2026-10-05 00:36:49+00")).toThrow("Timestamp producer mismatch");
++    for (const value of ["infinity", "2026-02-30 00:00:00+00", "05/10/2026"]) {
++      expect(() => captureTimestampCell("service-select", "sql-timestamptz-text", value))
++        .toThrow("Unsupported timestamp");
++    }
++    expect(() => captureTimestampCell("no-anchor-summary", "synthetic-summary-iso",
++      "1970-01-01T00:00:01.000Z")).toThrow();
++  });
++});
+*** End Patch

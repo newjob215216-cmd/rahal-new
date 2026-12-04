@@ -1,0 +1,231 @@
+diff --git a/artifacts/api-server/src/test/phase9.integration.test.ts b/artifacts/api-server/src/test/phase9.integration.test.ts
+index 7cb1676..a36f562 100644
+--- a/artifacts/api-server/src/test/phase9.integration.test.ts
++++ b/artifacts/api-server/src/test/phase9.integration.test.ts
+@@ -1,4 +1,4 @@
+-import { afterAll, beforeAll, describe, expect, it } from "vitest";
++import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+ import type { Server } from "node:http";
+ import { createHash, randomUUID } from "node:crypto";
+ import { catalogMotorcycle, createPhase1Database } from "./phase1Harness";
+@@ -137,6 +137,87 @@ describe("Phase 9 real PostgreSQL motorcycle health intelligence A–AN", () =>
+     [randomUUID(), bikeId, verification, factId, ruleKey, `${ruleKey}:occurrence:1`]);
+   }
+ 
++  async function publicationState(motorcycleId: string) {
++    return {
++      snapshots: await sql("select * from health_snapshots where motorcycle_id=$1 order by id", [motorcycleId]),
++      categories: await sql(`select c.* from health_category_results c
++        join health_snapshots s on s.id=c.snapshot_id where s.motorcycle_id=$1
++        order by c.snapshot_id,c.category_id`, [motorcycleId]),
++      ownerships: await sql("select * from motorcycle_ownerships where motorcycle_id=$1 order by id", [motorcycleId]),
++      owner: await sql("select * from sync_owner_state where owner_id=$1", ["phase9-owner-a"]),
++      history: await sql("select * from motorcycle_history_events where motorcycle_id=$1 order by id", [motorcycleId]),
++      maintenance: await sql("select * from maintenance_records where motorcycle_id=$1 order by id", [motorcycleId]),
++      facts: await sql("select * from manufacturer_facts order by id"),
++    };
++  }
++
++  function postgresState(error: unknown): string | undefined {
++    const seen = new Set<unknown>();
++    while (error && typeof error === "object" && !seen.has(error)) {
++      seen.add(error);
++      if ("code" in error && typeof error.code === "string") return error.code;
++      error = "cause" in error ? error.cause : undefined;
++    }
++    return undefined;
++  }
++
++  // Owner-approved maintained-test correction: observe the real function and
++  // database, never replace the lock, transaction executor, route or response.
++  async function witnessedContention(motorcycleId: string, requests: number, context = "") {
++    const before = await publicationState(motorcycleId);
++    const { pool } = await import("@workspace/db");
++    const lockModule = await import("../lib/healthPublicationOwner");
++    const holder = await pool.connect();
++    const lock = vi.spyOn(lockModule, "lockExistingHealthOwner");
++    try {
++      await holder.query("begin");
++      const held = await holder.query(
++        "select owner_id,pg_backend_pid() as pid from sync_owner_state where owner_id=$1 for update",
++        ["phase9-owner-a"],
++      );
++      expect(held.rows).toHaveLength(1);
++      expect(held.rows[0].owner_id).toBe("phase9-owner-a");
++      const responses = await Promise.all(Array.from({ length: requests }, () =>
++        call("POST", `/motorcycles/${motorcycleId}/health/recalculate${context}`, {})));
++      // The spy is pass-through. These are the actual production function's
++      // settled promises, including the PostgreSQL error wrapped by Drizzle.
++      const outcomes = await Promise.allSettled(lock.mock.results.map((result) => {
++        expect(result.type).toBe("return");
++        return result.value;
++      }));
++      expect(outcomes.length).toBeGreaterThan(0);
++      expect(lock.mock.calls.every(([, ownerId]) => ownerId === "phase9-owner-a")).toBe(true);
++      for (const outcome of outcomes) {
++        expect(outcome.status).toBe("rejected");
++        if (outcome.status === "rejected") expect(postgresState(outcome.reason)).toBe("55P03");
++      }
++      for (const response of responses) {
++        expect(response).toMatchObject({
++          status: 503, body: { error: "Health unavailable", code: "HEALTH_UNAVAILABLE" },
++        });
++        expect(Object.keys(response.body).sort()).toEqual(["code", "error"]);
++      }
++      expect(await publicationState(motorcycleId)).toEqual(before);
++      expect(await sql(`select pid,state from pg_stat_activity
++        where datname=current_database() and pid<>$1 and state like 'idle in transaction%'`,
++      [held.rows[0].pid])).toEqual([]);
++      console.info(JSON.stringify({
++        event: "HEALTH_CONTENTION_WITNESS", requests, httpStatus: 503,
++        observedLockFailures: outcomes.length, sqlState: "55P03",
++        publicationUnchanged: true, abandonedTransactions: 0,
++      }));
++    } finally {
++      try {
++        await holder.query("rollback");
++      } finally {
++        holder.release();
++        lock.mockRestore();
++      }
++    }
++    expect(await publicationState(motorcycleId)).toEqual(before);
++    return before;
++  }
++
+   it("A–C, M: calculates deterministic overall/category values, exact rounding, thresholds, and insufficient evidence", () => {
+     const entries = [
+       evidence("maintenance", "DOCUMENT_VERIFIED", 80),
+@@ -350,11 +431,34 @@ describe("Phase 9 real PostgreSQL motorcycle health intelligence A–AN", () =>
+   it("AB–AC: duplicate and concurrent recalculation converge to one immutable snapshot", async () => {
+     const target = await bike();
+     for (const [key, label] of [["brake", "Brake inspection"], ["tire", "Tire inspection"], ["chain", "Chain inspection"], ["oil", "Oil service"]]) await fact(target.id, key, label, 1_000);
+-    const responses = await Promise.all(Array.from({ length: 5 }, () => call("POST", `/motorcycles/${target.id}/health/recalculate`, {})));
++    const before = await witnessedContention(target.id, 5);
++    expect(before.snapshots).toEqual([]);
++    // A fresh authorized calculation after release succeeds. Use GET so this
++    // assertion does not assume how many rate slots a fail-fast burst shared.
++    const first = await call("GET", `/motorcycles/${target.id}/health`);
++    const replay = await call("GET", `/motorcycles/${target.id}/health`);
++    const responses = [first, replay];
+     expect(responses.every((response) => response.status === 200)).toBe(true);
+     expect(responses.every((response) => !Object.prototype.hasOwnProperty.call(response.body, "id"))).toBe(true);
+     expect(new Set(responses.map((response) => response.body.calculatedAt)).size).toBe(1);
+-    expect((await sql("select count(*)::int as n from health_snapshots where motorcycle_id=$1", [target.id]))[0].n).toBe(1);
++    expect(replay.body).toEqual(first.body);
++    const after = await publicationState(target.id);
++    expect(after.snapshots).toHaveLength(1);
++    expect(after.categories).toHaveLength(HEALTH_CATEGORIES.length);
++    expect(after.categories.map((row) => row.category_id).sort()).toEqual([...HEALTH_CATEGORIES].sort());
++    expect(after.snapshots[0]).toMatchObject({
++      calculation_version: HEALTH_CALCULATION_VERSION,
++      ownership_epoch: before.ownerships.find((row) => row.status === "CURRENT").id,
++    });
++    for (const key of ["ownerships", "owner", "history", "maintenance", "facts"] as const) {
++      expect(after[key]).toEqual(before[key]);
++    }
++    await expect(sql("update health_snapshots set overall_status=overall_status where id=$1", [after.snapshots[0].id])).rejects.toThrow(/immutable/);
++    await expect(sql("update health_category_results set score=score where snapshot_id=$1", [after.snapshots[0].id])).rejects.toThrow(/immutable/);
++    expect(await publicationState(target.id)).toEqual(after);
++    expect((await call("POST", `/motorcycles/${target.id}/health/recalculate`, {}, "phase9-owner-b")).status).toBe(404);
++    expect((await call("POST", `/motorcycles/${target.id}/health/recalculate`, {}, "")).status).toBe(401);
++    expect(await publicationState(target.id)).toEqual(after);
+   });
+ 
+   it("AD–AF: denies cross-owner access, keeps transfer history private, and exposes no public endpoint", async () => {
+@@ -550,16 +654,21 @@ describe("Phase 9 real PostgreSQL motorcycle health intelligence A–AN", () =>
+     expect(history.body.snapshots[0]).not.toHaveProperty("language");
+     expect(history.body.snapshots[0]).not.toHaveProperty("severeUseConditions");
+     expect(GetMotorcycleHealthHistoryResponse.safeParse(history.body).success).toBe(true);
+-    const concurrent = await Promise.all(Array.from({ length: 6 }, () =>
+-      call("POST", `/motorcycles/${target.id}/health/recalculate${context}`, {})));
+-    expect(concurrent.every((response) => response.status === 200)).toBe(true);
++    // One witnessed failure consumes exactly one explicit rate slot. An
++    // uncontrolled six-request burst must not assume a scheduler/coalescer
++    // ordering in order to infer that only one slot was consumed.
++    const before = await witnessedContention(target.id, 1, context);
+     for (let index = 0; index < 4; index += 1) {
+-      expect((await call("POST", `/motorcycles/${target.id}/health/recalculate${context}`, {})).status).toBe(200);
++      const recovered = await call("POST", `/motorcycles/${target.id}/health/recalculate${context}`, {});
++      expect(recovered.status).toBe(200);
++      expect(recovered.body).toEqual(first.body);
+     }
+     const limited = await call("POST", `/motorcycles/${target.id}/health/recalculate${context}`, {});
+     expect(limited.status).toBe(429);
+     expect(limited.body.code).toBe("HEALTH_RECALCULATION_RATE_LIMITED");
+     expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
+     expect((await call("GET", `/motorcycles/${target.id}/health${context}`)).status).toBe(200);
++    expect(await publicationState(target.id)).toEqual(before);
++    expect((await call("GET", `/motorcycles/${target.id}/health/history${context}`)).body).toEqual(history.body);
+   });
+ });
+\ No newline at end of file
+diff --git a/docs/engineering/HEALTH_CONCURRENCY_OWNER_DECISION_MEMO.md b/docs/engineering/HEALTH_CONCURRENCY_OWNER_DECISION_MEMO.md
+index cc23683..9d6d30e 100644
+--- a/docs/engineering/HEALTH_CONCURRENCY_OWNER_DECISION_MEMO.md
++++ b/docs/engineering/HEALTH_CONCURRENCY_OWNER_DECISION_MEMO.md
+@@ -1,6 +1,11 @@
+-# Health concurrency — specific Owner decision requested
++# Health concurrency — approved narrow contract correction
+ 
+-**Status: PROPOSAL, NOT AN ACCEPTED OWNER DECISION. No protected code/test edit.**
++**Status: alternative A approved by the Owner in this conversation on
++2026-11-25. Implementation and validation are separately evidenced.**
++
++Sections 1–8 retain the pre-decision investigation and proposal as context;
++section 9 records the explicit disposition. The original delivered memo and
++all historical failure receipts remain unchanged in their evidence packages.
+ 
+ ## 1. Authority and existing behavior
+ 
+@@ -93,3 +98,38 @@ any edit. No implicit permission to rewrite historical evidence is requested.
+ maintained test locations. Until then, the two findings remain BLOCKED / FAIL.
+ No retry, lock, timeout, serialization, source calculation, frozen assertion,
+ OpenAPI response or authoritative history change has been made by this memo.
++
++## 9. Accepted Owner disposition and exact implementation boundary
++
++The Owner selected **“Approve narrow correction (recommended)”** in response
++to **“Approve the narrow Health contract correction?”**. No additional comment
++or broader redesign authority was supplied.
++
++The approved current source locations are:
++
++- `lib/api-spec/openapi.yaml`, the `recalculateMotorcycleHealth` response:
++  document existing 503 / `HEALTH_UNAVAILABLE`, including but not exclusively
++  fail-fast owner-row contention. Do not add a new production response.
++- `artifacts/api-server/src/test/phase9.integration.test.ts`, the AB–AC
++  duplicate/concurrent test and the context/rate-limit test previously at
++  lines 354 and 555, plus their local fixture helpers.
++
++The tests hold a real existing owner row through a checked-out PostgreSQL
++connection. A pass-through observation of the unchanged production lock
++function must witness actual `55P03` errors before the tests accept the exact
++503 body. Publication, categories, ownership, owner state, history,
++maintenance and facts must remain unchanged during rejection and after
++rollback. Abandoned transactions are rejected. After release, fresh
++authorized requests must succeed; immutable publication, complete categories,
++epoch binding, access denial, view isolation and rate limiting remain checked.
++
++The rate test uses one controlled failed explicit request followed by four
++successful ones, then requires 429 and Retry-After. This avoids depending on
++how an uncontrolled six-request burst happens to share rate slots. The other
++test retains five concurrent contenders under the witnessed owner lock.
++
++Production NOWAIT, no-automatic-retry behavior, calculations, authoritative
++history and frozen historical source/tests are outside the edit boundary.
++Original failing evidence is retained. Alternatives B/C remain unapproved.
++This disposition does not authorize production operations, qualification,
++U2 closure, Git publication before supported access restoration, or U3/U4.
+diff --git a/lib/api-spec/openapi.yaml b/lib/api-spec/openapi.yaml
+index cfbecaa..a8879d9 100644
+--- a/lib/api-spec/openapi.yaml
++++ b/lib/api-spec/openapi.yaml
+@@ -2022,6 +2022,7 @@ paths:
+         "400": { description: Invalid or unsupported Phase 7 applicability context }
+         "401": { description: Authentication required }
+         "404": { description: Motorcycle not found }
++        "503": { description: 'Health unavailable (HEALTH_UNAVAILABLE), including fail-fast owner-row lock contention. No automatic server-side retry. Other calculation failures can produce the same response.' }
+         "429":
+           description: Recalculation rate limited; response includes Retry-After
+           headers:

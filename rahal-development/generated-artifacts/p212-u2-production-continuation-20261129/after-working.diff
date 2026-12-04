@@ -1,0 +1,712 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.ts
+index b6359b6..ef97b56 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.ts
+@@ -16,7 +16,7 @@ export const CATALOG_ALLOCATION_BINDINGS = Object.freeze({
+   'workerTransformA28.node.mjs':'66d91e7d4d502a6f7b5d0fab460acaed003e608f101d28502fe8dd5a23b48486',
+   'workerTransformA29.node.mjs':'0d5baa2ecc2ec0add6ee1f942deb723f2922823b2623636ec76228503b020bc8',
+   'inspectionAdmissionA29.node.ts':'e49af79cda3fdc90753d985b62630418b208353186288c8420ab353aeaee6c1d',
+-  'privateConnectionA29.node.ts':'d0811ba3d4b9335c0752f41e068a2f92bbe23ac68f96b5f980301ee81b21edba',
++  'privateConnectionA29.node.ts':'7c0a91c733f6b6dd65b4ea180e83b8569cbfbbbd18c4d6cc7cd315fa83dcea9e',
+   'productionInspectionSession.node.ts':'a147e191c26489769d49a0948b0658d4f6da42462c8b6ff3f597f5ee1ba97bf6',
+   'inspectionCleanup.node.ts':'985033bfbe4e00828c6a44e36726af3b5813935023c1b0c97c281697576ba83f',
+ } as const);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c b/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c
+index e46b13c..2ec5d4a 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c
+@@ -182,7 +182,10 @@ static napi_value authorize(napi_env env,napi_callback_info info){
+     if(yes&&h->phase==PREPARE29&&h->seen<256){Action29 *x=&h->observed[h->seen++];x->code=code;x->nulls=nulls;memcpy(x->fields,f,sizeof(f));}
+     else if(yes&&h->phase==PREPARE29)yes=0;
+   }
+-  napi_value result;napi_create_int32(env,yes?0:1,&result);return result; /* no SQLITE_IGNORE */
++  napi_value result;
++  if(napi_create_int32(env,yes?0:1,&result)!=napi_ok)
++    return refusal(env,"AUTHORIZATION_RESULT_UNCERTAIN");
++  return result; /* no SQLITE_IGNORE, never an uninitialized N-API value */
+ }
+ static napi_value prepare(napi_env env,napi_callback_info info){
+   size_t n=8;napi_value a[8];
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianAnchorA413.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/guardianAnchorA413.node.ts
+index 5f4bc83..dd6b2fb 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianAnchorA413.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianAnchorA413.node.ts
+@@ -17,7 +17,13 @@ let state:AnchorState='unused';
+ let installed:Readonly<{path:string;digest:string}>|undefined;
+ let retained:RegistrationAnchor413|undefined;
+ export function registerGuardianAnchor413(path:string,digest:string):void{
+-  if(state==='closed'&&installed?.path===path&&installed.digest===digest)return;
++  if(state==='closed'&&installed?.path===path&&installed.digest===digest){
++    // A cached registration is not continued image/backing evidence. Recheck
++    // the retained inherited pin without creating a second SQLite anchor.
++    try{verifyPin415(pinImage415('/proc/self/fd/22',digest));}
++    catch(error){state='quarantined';throw error;}
++    return;
++  }
+   if(state!=='unused')throw new Error('A413_SINGLE_REGISTRATION_ANCHOR_OR_QUARANTINE');
+   const image=pinImage415('/proc/self/fd/22',digest);
+   state='loading';
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h
+index 278efde..1bb0c6b 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h
+@@ -305,6 +305,11 @@ static int r420_delete_physical(R415Reference *r,const R415Frame *q){
+   return SQLITE_IOERR_DELETE;
+  }
+  pool->fd=-1;pool->state=R405_POOL_QUARANTINED; /* held until aggregate release */
++ if(!r422_retired(&local40,o)){
++  o->state=R39_QUARANTINED;(void)r39_quarantine(&engine39,o->reservation);
++  if(local40.durable)(void)local40.durable(&local40,o,R402_QUARANTINED);
++  return SQLITE_IOERR_DELETE;
++ }
+  r->closed=1;r->lock=SQLITE_LOCK_NONE;
+  /* Local release always synchronizes its pinned directory, which is a
+   * stronger durability operation than syncDir=0. No remote release claim. */
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianSharedA420.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianSharedA420.node.h
+index 9673e9c..639cf18 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianSharedA420.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianSharedA420.node.h
+@@ -12,6 +12,8 @@ _Static_assert(SQLITE_SHM_NLOCK==8,"frozen SQLite WAL lock cardinality");
+  * A later WAL lifetime may allocate a separately charged fresh object; it
+  * must never resurrect the consumed descriptor or erase the tombstone. */
+ static R420NativeShared *r420_shared_for(R40LocalObject *main){
++ if(!main||main->category!=R39_MAIN||main->state!=R39_HELD||
++   !main->reservation||!main->generation)return NULL;
+  R420NativeShared *found=NULL;
+  for(unsigned i=0;i<R420_SHARED_OBJECTS;i++){
+   R420SharedObjectRecord *o=&r420_shared_objects[i].record;
+@@ -24,8 +26,10 @@ static R420NativeShared *r420_shared_for(R40LocalObject *main){
+  return found;
+ }
+ static int r421_shared_graph(R420NativeShared *b,int requireTerminal){
++ if(!b||(requireTerminal!=0&&requireTerminal!=1))return 0;
+  const R420SharedObjectRecord *o=&b->record;
+- if(!o->live||o->quarantined)return 0;
++ if(!o->live||o->quarantined||!o->reservation||!o->generation||!o->epoch||
++   !o->namespaceId||!o->namespaceGeneration||!o->mainReservation||!o->mainGeneration)return 0;
+  for(unsigned s=0;s<R417_SESSIONS;s++)for(unsigned n=0;n<R415_REFS;n++){
+   const R415Reference *r=&r417_services[s].refs[n];
+   const R420SharedReferenceRecord *m=&r->shared;
+@@ -47,16 +51,26 @@ static int r421_shared_graph(R420NativeShared *b,int requireTerminal){
+  }
+  return 1;
+ }
++static int r421_shared_parent(const R40LocalObject *main,const R420SharedObjectRecord *o){
++ return main&&o&&main->category==R39_MAIN&&main->state==R39_HELD&&
++  main->reservation&&main->generation&&main->epoch==local40.namespaceEpoch&&
++  o->mainReservation==main->reservation&&o->mainGeneration==main->generation&&
++  o->epoch==main->epoch&&o->namespaceId==local40.namespaceId&&
++  o->namespaceGeneration==local40.namespaceGeneration;
++}
+ /* A consumed descriptor is not evidence that an old page offer was revoked.
+  * Retired generations must have a completely terminal reference graph before
+  * a *new slot and reservation* may be created for the same MAIN. Old slots,
+  * generations and charges remain inventoried until actual release authority. */
+ static int r421_shared_main_graph(R40LocalObject *main){
++ if(!main||main->category!=R39_MAIN||main->state!=R39_HELD||
++   !main->reservation||!main->generation||main->epoch!=local40.namespaceEpoch)return 0;
+  unsigned active=0;
+  for(unsigned i=0;i<R420_SHARED_OBJECTS;i++){
+   R420NativeShared *b=&r420_shared_objects[i];R420SharedObjectRecord *o=&b->record;
+   if(!o->live||o->mainReservation!=main->reservation||
+     o->mainGeneration!=main->generation)continue;
++  if(!r421_shared_parent(main,o))return 0;
+   if(o->descriptorClosed){
+    if(b->fd!=-1||!o->deleteRequested||!o->cleanup||!r421_shared_graph(b,1))return 0;
+   }else if(++active>1||!r421_shared_graph(b,0))return 0;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+index a292619..a26356e 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+@@ -282,7 +282,26 @@ static int engine_root_held39(void){
+   R39Obligation *o=r39_find(&engine39,root_reservation39);
+   return o&&o->state==R39_HELD&&o->actorEpoch==state.ownerStart&&o->object==state.rootIno;
+ }
++/* Both actual named and temporary SQLite producers complete exactly this
++ * physical/custody sequence before a pointer or FD is offered to a caller.
++ * A failed checkpoint/adoption is local AND canonical quarantine, never a
++ * still-HELD local object pointing at a quarantined ledger obligation. */
++static int engine_created402(R40LocalObject *o){
++  if(!o)return R39_BAD_STATE;
++  if(o->state!=R39_HELD||o->fd<0||!local40.durable||
++    !local40.durable(&local40,o,R402_MATERIALIZED)||
++    fsync(o->fd)||!r40_local_identity(&local40,o)||
++    !local40.durable(&local40,o,R402_SYNC_COMMITTED)||
++    !r405_pool_adopt_object413(&scratch_pool413,&local40,o)){
++    o->state=R39_QUARANTINED;
++    (void)r39_quarantine(&engine39,o->reservation);
++    if(local40.durable)(void)local40.durable(&local40,o,R402_QUARANTINED);
++    return R39_BAD_STATE;
++  }
++  return R39_OK;
++}
+ static int engine_native_create402(const A27Message *m,R40LocalObject **out){
++  if(!m||!out)return R39_BAD_STATE;
+   if(!engine_root_held39()||provider40.state!=R40_PROVIDER_RESERVED||
+     !local40.initialized||!local40.journalReady||local40.journalContext!=&bootstrap403||
+     bootstrap403.phase!=R403_BOOT_BOUND||scratch<0||
+@@ -300,20 +319,12 @@ static int engine_native_create402(const A27Message *m,R40LocalObject **out){
+   int rc=r422_plan(&local40,m->index,local40.sequence+1,
+     file_plans40[m->index].maximumBytes,0);
+   if(rc)return rc;
+-  rc=r40_local_create(&local40,m->index,m->offset34,state.ownerStart,out);
++  R40LocalObject *created=NULL;
++  rc=r40_local_create(&local40,m->index,m->offset34,state.ownerStart,&created);
+   r422_cancel_unissued();
+   if(rc)return rc;
+-  if(!local40.durable(&local40,*out,R402_MATERIALIZED)||
+-    fsync((*out)->fd)||!r40_local_identity(&local40,*out)||
+-    !local40.durable(&local40,*out,R402_SYNC_COMMITTED)){
+-    (void)r39_quarantine(&engine39,(*out)->reservation);return R39_BAD_STATE;
+-  }
+-  if(!r405_pool_adopt_object413(&scratch_pool413,&local40,*out)){
+-    (*out)->state=R39_QUARANTINED;
+-    (void)r39_quarantine(&engine39,(*out)->reservation);
+-    (void)local40.durable(&local40,*out,R402_QUARANTINED);
+-    return R39_BAD_STATE;
+-  }
++  rc=engine_created402(created);if(rc)return rc;
++  *out=created;
+   return R39_OK;
+ }
+ /* NULL-name SQLite files are issued by Guardian, not named in Owner memory.
+@@ -332,19 +343,13 @@ static int engine_native_temp420(unsigned kind,R40LocalObject **out){
+  int rc=r422_plan(&local40,R39_SQLITE_TEMP,local40.sequence+1,
+   file_plans40[R39_SQLITE_TEMP].maximumBytes,0);
+  if(rc)return rc;
++ R40LocalObject *created=NULL;
+  rc=r420_local_create_kind(&local40,R39_SQLITE_TEMP,
+-  file_plans40[R39_SQLITE_TEMP].sourceToken,state.ownerStart,out,kind);
++  file_plans40[R39_SQLITE_TEMP].sourceToken,state.ownerStart,&created,kind);
+  r422_cancel_unissued();
+  if(rc)return rc;
+- if(!local40.durable(&local40,*out,R402_MATERIALIZED)||fsync((*out)->fd)||
+-   !r40_local_identity(&local40,*out)||
+-   !local40.durable(&local40,*out,R402_SYNC_COMMITTED)||
+-   !r405_pool_adopt_object413(&scratch_pool413,&local40,*out)){
+-  (*out)->state=R39_QUARANTINED;
+-  (void)r39_quarantine(&engine39,(*out)->reservation);
+-  (void)local40.durable(&local40,*out,R402_QUARANTINED);
+-  return R39_BAD_STATE;
+- }
++ rc=engine_created402(created);if(rc)return rc;
++ *out=created;
+  return R39_OK;
+ }
+ static R39Extent file_extents39[A30_OBJECTS];
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.h b/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.h
+index 7fca5e2..acfb1ce 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.h
+@@ -261,11 +261,21 @@ static int r422_object_physical(R40Local *l,R40LocalObject *o){
+  s->dev=o->dev;s->ino=o->ino;s->mount=o->mount;s->fd=o->fd;
+  memcpy(s->leaf,o->name,sizeof(o->name));s->state=R422_META_PHYSICAL;return 1;
+ }
++/* Reservation equality alone cannot authorize a checkpoint for a substituted
++ * physical inode/descriptor. The release transition consumes only the local
++ * FD; the recorded backing identity remains charged after unlink/close. */
++static int r422_physical_relation(const R422MetadataSlot *s,
++ const R40LocalObject *o,unsigned phase){
++ if(!s||!o)return 0;
++ if(phase==R402_INTENT||phase==R402_OBJECT_CREATED||phase==R402_QUARANTINED)return 1;
++ return s->dev==o->dev&&s->ino&&s->ino==o->ino&&s->mount&&s->mount==o->mount&&
++  (phase==R402_LOCAL_RELEASED?o->fd==-1:s->fd==o->fd);
++}
+ static int r422_checkpoint_with(R40Local *l,R40LocalObject *o,unsigned phase,
+  int (*durable)(R40Local *,R40LocalObject *,unsigned)){
+  if(!l||!o||!durable)return 0;
+  R422MetadataSlot *s=r422_dynamic_slot(l->issuer,o->reservation);
+- if(!r422_object_matches(s,l,o)||
++ if(!r422_object_matches(s,l,o)||!r422_physical_relation(s,o,phase)||
+   (s->state==R422_META_QUARANTINED&&phase!=R402_QUARANTINED)||
+   s->state==R422_META_RELEASED)return 0;
+  if(r424_refusal_metadata(s)&&phase>=R402_CLEANUP_INTENT&&
+@@ -371,18 +381,27 @@ static int r422_recover_inventory(const R403NamespaceImage *im){
+   if(s->accepted.sequence==im->sequence&&r40_hash(im->sha)&&
+     !strcmp(s->accepted.baseHash,im->sha)&&s->accepted.index<R40_LOCAL_SLOTS&&
+     s->accepted.epoch==im->epoch&&s->accepted.namespaceId==im->namespaceId&&
+-    s->accepted.generation==im->generation){
++    s->accepted.generation==im->generation&&s->accepted.reservation==s->reservation&&
++    s->accepted.object==s->object&&s->accepted.serial&&s->accepted.context&&
++    s->accepted.referenceSequence){
+    const R40LocalObject *object=&im->objects[s->accepted.index];
+    char hash[65];r423_object_hash(object,hash);
+-   if(s->category<10&&object->reservation==s->reservation&&object->generation==s->object&&
++   if(s->category<10&&s->anonymous<=1&&object->reservation==s->reservation&&object->generation==s->object&&
+      object->sourceToken==s->sourceToken&&object->category==s->category&&
++     object->epoch==s->epoch&&s->sourceToken==r403_sites[s->category].token&&
++     object->dev==s->dev&&object->ino==s->ino&&object->mount==s->mount&&
+      !strcmp(hash,s->accepted.objectHash)&&
+      im->phases[s->accepted.index]==s->accepted.phase&&
+      s->dimensionEvidence==R40_ALL){
+     uint64_t total;
+     if(object->maximum==s->bytes&&object->rounded==s->rounded)known|=1;
+-    if(r40_add(s->rounded,s->metadata,&total)&&
+-      o->bytes[R39_STORAGE][s->category]==total)known|=2;
++    unsigned charges=1;
++    if(!r40_add(s->rounded,s->metadata,&total)||!s->rounded||!s->metadata||
++      total!=s->chargedStorage)charges=0;
++    else for(unsigned c=0;c<10;c++)
++      if(o->bytes[R39_STORAGE][c]!=(c==s->category?total:0)||
++        o->bytes[R39_MEMORY][c]!=(c==s->category?s->memory:0))charges=0;
++    if(charges)known|=2;
+     if(s->inodes)known|=4;
+     if(s->entries||s->anonymous)known|=8;
+    }
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
+index 370223a..59faad8 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
+@@ -32,9 +32,13 @@ export interface PrivateConnection29 {
+ const hash=(text:string)=>createHash('sha256').update(text).digest('hex');
+ let installedNative29:Readonly<{path:string;digest:string;host:NativeObjectHost29}>|undefined;
+ let guardianExtension413:Readonly<{path:string;digest:string}>|undefined;
++let nativeLoadPhase29:'unused'|'loading'|'loaded'|'quarantined'='unused';
+ /** Native artifact loader does not open a database. */
+ export function loadNativeHost29(path:string,digest:string,
+   extension?:Readonly<{path:string;digest:string}>):NativeObjectHost29{
++  // dlopen can have effects before throwing or publishing exports. Never
++  // retry a partially initialized DSO or re-enter through a module initializer.
++  insist(nativeLoadPhase29==='unused'||nativeLoadPhase29==='loaded','A29_NATIVE_LOAD_UNCERTAIN_RETAINED');
+   const image=pinImage415('/proc/self/fd/21',digest);
+   if(extension){
+     if(guardianExtension413)insist(guardianExtension413.path===extension.path&&
+@@ -49,11 +53,24 @@ export function loadNativeHost29(path:string,digest:string,
+   // Use the documented process.dlopen boundary so the pinned path reaches
+   // the native loader without that path replacement window.
+   const module={exports:{}} as NodeJS.Module;
+-  process.dlopen(module,image.loaderPath);
+-  verifyPin415(image);
+-  const host=module.exports as NativeObjectHost29;
+-  insist(typeof host.quarantine==='function','A412_NATIVE_QUARANTINE_REQUIRED');
+-  installedNative29=Object.freeze({path,digest,host});return host;
++  nativeLoadPhase29='loading';
++  try{
++    process.dlopen(module,image.loaderPath);
++    verifyPin415(image);
++    const host=module.exports as NativeObjectHost29;
++    // A single quarantine method is not the private host contract. Validate
++    // every actual caller before installation, without invoking export getters.
++    for(const key of ['create','begin','control','controlDone','authorize','prepare',
++      'seal','bindStatement','consume','postRead','invalidate','quarantine'] as const){
++      const descriptor=Object.getOwnPropertyDescriptor(host,key);
++      insist(descriptor&&'value'in descriptor&&typeof descriptor.value==='function',
++        'A29_NATIVE_HOST_EXPORT:'+key);
++    }
++    installedNative29=Object.freeze({path,digest,host});
++    nativeLoadPhase29='loaded';return host;
++  }catch(error){
++    nativeLoadPhase29='quarantined';throw error;
++  }
+ }
+ /** Called by the actual Store before its still-required trusted inspection
+  * handoff. The anchor authenticates/registers natively or fails; it cannot
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts
+index dcfceea..198a6be 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts
+@@ -62,7 +62,7 @@ export function resourceProof34(catalogSources?:CatalogPayloadSources34,allocati
+     ['DescriptorLedger35','mappingEvidenceA33.node.ts#DescriptorEvidence35',null,'100000 generation-key bound; global instance count, JS Map/object and copy overhead unproved'],
+     ['VmaIntervals35','mappingEvidenceA33.node.ts#MappingEvidence33',null,'100000 trusted interval bound; split/coalescing transient arrays and global actor count unproved'],
+     ['TraceWireArenas35','runtimeClosureA28.node.ts#collectCurrentRuntime28',131071,'65536-byte read arena + 65535-byte raw event arena per observer; decoder/string/global multiplicity unproved'],
+-    ['PostTraceReceiptGraph','runtimeReceiptA29.node.ts#emitRuntimeReceipt29',null,'Explicit validated receipt policy before I/O, bounded read/parse and streaming output; actual CLI lacks approved policy and refuses; graphs still overlap outside observed trace'],
++    ['PostTraceReceiptGraph','runtimeReceiptA29.node.ts#emitRuntimeReceipt29',null,'Explicit validated receipt policy before I/O, bounded read/parse and two-pass digest-checked streaming output; pinned parent/stage/payload FDs, crypto state, retained quarantine and successful staging hardlinks overlap every retry; no global artifact bound or Guardian reservation. Actual CLI lacks approved policy and refuses; graphs still overlap outside observed trace'],
+     ['ObserverFinishSnapshots','runtimeClosureA28.node.ts#collectCurrentRuntime28',null,'Private per-observer event/encoded-byte budgets and cached immutable revisions; owned input copies and escaped old results coexist until actual physical reclaim'],
+     ['SupervisorChildAndPipes','inspectionSupervisor.node.ts#probeV2HeapFixture',null,'Dedicated fixture supervisor/child, stream/execFile/pipe/output buffers; fixture limit is not admitted Worker/global bound'],
+     ['TraceDescriptorKernelState','runtimeClosureA28.node.ts#collectCurrentRuntime28',null,'One trace FD per collector; kernel/OFD/libc backing, concurrent collectors and actual close destruction unproved'],
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts
+index 1cb6c02..40eaf26 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts
+@@ -11,21 +11,31 @@ export const RUNTIME_ALLOCATION_BINDINGS=Object.freeze({
+   'runtimeEvidenceA40.node.ts':'81527e6612c5e5c87839e72d450a11e754685de01e8b8ce88a9dfac9e15a80df',
+   'inspectionSupervisor.node.ts':'f9be84427daaf8ff0b6aee2792dbad8d3a2f7b2815e5c8eb68985af2d3571c7d',
+   'runtimeReceiptA29.node.ts':'ef05b045f8937afa4f4c7477c7105aff4348954e1c8cc5191d0361d61d5e4a7e',
+-  'runtimeReceiptIO.node.ts':'d7e61eabf65d8c5ec7c7086fc051f6aae43e4abfac5f0979ff6bed788b858d26',
+-  'runtimeObserverBudget.node.ts':'3a51df4c483083bdf603e17ef0689f2053e5c47508bc2add8668eeb676960e67',
++  'runtimeReceiptIO.node.ts':'6875157fe78a03b5841dfa566e8314fc68e4432266eeb75ab9373a017c106cf0',
++  'runtimeReceiptCustody.node.ts':'3a20775adc9c37269d78acdc3c4c32ef3064eb9e132e2319d2e8724aa5d44d78',
++  'runtimeObserverBudget.node.ts':'6e57c612ede86e3a29612007a78181b9fc1a331de17c7686e1c6e9038430fc8e',
+   'readinessEvidenceA24.node.ts':'73372d5f2b7cfc51f9302aa55bfa476900ac47150d1f92c4fa5a3f81ec06c926',
+   'jsonParser.ts':'61a85ff0387eccbc056fcc1ae1c11f9271b509a0b62beb8689ebefc8fc8e9375',
+   'runtimeTraceA28.node.c':'734abc6a63858d18623c36e4539e922ef8898b2e6badf26dacdf5622e2ab26ec',
+   'inspectionMemory.node.ts':'087b3592568bc94bcfc41f3fc1dea83a6255735ac22a2a188b82d0ad6606cba3',
++  'connectionHostA29.node.c':'95edebae621eb09ce9aa26720cbce5ea5270d382db515fb4b6ed5d0cbd36e939',
++  'guardianServiceA415.node.h':'f2372f58351cc2c5ce2814c7dfeb5d85ad06815422ccf7fd756032e75f161587',
++  'guardianSharedA420.node.h':'42196aae05215f42a7a5d42282dfc9c266ef3bd23941c942a70d69ac8137e7c2',
++  'localStorageA40.node.h':'c28893c816b210fbfbc8a697074250396127c979d096184ddc6c6e224a90f380',
++  'privateConnectionA29.node.ts':'7c0a91c733f6b6dd65b4ea180e83b8569cbfbbbd18c4d6cc7cd315fa83dcea9e',
++  'pinnedImageA415.node.ts':'49af46fef6fd15335869b1befc2efe4b9e90fb6385d0014d9d261885bf60535d',
+ } as const);
+ type File=keyof typeof RUNTIME_ALLOCATION_BINDINGS;
+ export type RuntimeAllocationSources=Readonly<Record<File,string>>;
+-type Family='READ_ARENA'|'EVENT_ARENA'|'POLICY_BUFFER'|'FD'|'CONTAINER'|'OBSERVER'|'DECODER'|'PARSE'|'STREAM'|'SQLITE'|'SERIALIZE';
++type Family='READ_ARENA'|'EVENT_ARENA'|'POLICY_BUFFER'|'FD'|'CONTAINER'|'OBSERVER'|'DECODER'|'PARSE'|'STREAM'|'SQLITE'|'SERIALIZE'|'FILESYSTEM'|'HASH'|'NAPI'|'KERNEL_QUERY'|'LOADER';
+ type Spec=readonly [File,string,string,number,string,string,Family,string];
+ const trace='runtimeClosureA28.node.ts',mapping='mappingEvidenceA33.node.ts',
+   transport='causalTransportA39.node.ts',native='runtimeEvidenceA40.node.ts',
+   supervisor='inspectionSupervisor.node.ts',receipt='runtimeReceiptA29.node.ts',
+-  budget='runtimeObserverBudget.node.ts',io='runtimeReceiptIO.node.ts';
++  budget='runtimeObserverBudget.node.ts',io='runtimeReceiptIO.node.ts',custody='runtimeReceiptCustody.node.ts',
++  host='connectionHostA29.node.c',service='guardianServiceA415.node.h',
++  shared='guardianSharedA420.node.h',local='localStorageA40.node.h',
++  connection='privateConnectionA29.node.ts',pin='pinnedImageA415.node.ts';
+ 
+ // Each row is a manually examined producer, not a creator-name auto-approval.
+ // Scanner lexical names for class field initializers are <module>; semantic
+@@ -85,7 +95,47 @@ const SPECS:readonly Spec[]=[
+   [io,'readRuntimeReceipt','Buffer.alloc',2,'probe=Buffer.alloc(1)','Buffer.alloc','POLICY_BUFFER','one-byte EOF probe, exact descriptor close; allocator cost unknown'],
+   [io,'encodeRuntimeReceipt','Buffer.alloc',1,'const chunk=Buffer.alloc(Math.min(','Buffer.alloc','POLICY_BUFFER','one policy-bounded reusable streaming chunk; no whole-output intermediate string'],
+   [io,'emit','Buffer.from',1,'for(const byte of Buffer.from(s))','Buffer.from','POLICY_BUFFER','only bounded JSON scalar/codepoint fragments; parent graph and reusable chunk coexist'],
+-  [io,'writeRuntimeReceipt','openSync',1,'const fd=openSync(path,constants.O_WRONLY','openSync','FD','exclusive output after preflight; fsync/close; failed partial output retained, no provider authority'],
++  [io,'writeRuntimeReceipt','createHash',1,"before=createHash('sha256')",'createHash','HASH','first-pass incremental digest, no full JSON string; native crypto allocator/V8 overhead UNKNOWN'],
++  [io,'writeRuntimeReceipt','createHash',2,"const after=createHash('sha256')",'createHash','HASH','second pass exact-byte validation overlaps source graph, bounded chunk, stage and first-pass digest'],
++  [custody,'publishRuntimeReceipt','fs.openSync',1,'parent=fs.openSync(dirname(target)','fs.openSync','FD','pinned output parent through every publication/failure; numeric descriptor consumed once on close'],
++  [custody,'publishRuntimeReceipt','fs.openSync',2,'dir=fs.openSync(created','fs.openSync','FD','private 0700 staging directory pinned against parent-name replacement; FD close not storage release'],
++  [custody,'publishRuntimeReceipt','fs.openSync',3,'payload=fs.openSync(pinned','fs.openSync','FD','exclusive stage file; complete/fdatasync-equivalent fsync/close before publication; ambiguous close never retried'],
++  [custody,'publishRuntimeReceipt','fs.mkdtempSync',1,'const created=fs.mkdtempSync(','fs.mkdtempSync','FILESYSTEM','private staging directory retained on failure AND success; retry cumulatively overlaps previous quarantines, global bound UNKNOWN'],
++  [custody,'publishRuntimeReceipt','fs.linkSync',1,'fs.linkSync(pinned,parentPath','fs.linkSync','FILESYSTEM','exclusive destination hardlink; no copy or overwrite; source retained, replacement/identity failure never unlinks any pathname'],
++  [custody,'publishRuntimeReceipt','Error',1,"throw new Error('EEXIST: receipt destination')",'new Error','CONTAINER','pre-staging existing-destination error; retains no newly owned file; parent close remains exact'],
++  [custody,'publishRuntimeReceipt','RuntimeReceiptCustodyError',1,'throw new RuntimeReceiptCustodyError(failure,custody(false))','new RuntimeReceiptCustodyError','CONTAINER','immutable path/dev/inode custody + primary cause; retained quarantine and error graph remain charged, not Guardian authority'],
++  [custody,'inspectRuntimeReceiptQuarantine','fs.openSync',1,'parent=fs.openSync(dirname(c.destination)','fs.openSync','FD','read-only policy-gated recovery parent identity; no close retry, release, delete or overwrite capability'],
++  [custody,'inspectRuntimeReceiptQuarantine','fs.openSync',2,"dir=fs.openSync('/proc/self/fd/'+parent",'fs.openSync','FD','read-only recovery staging FD compared to retained exact identity; mismatch never unlinks replacement'],
++  [host,'create','napi_create_reference',1,'napi_create_reference(env,a[0],1,&h->database)','napi_create_reference','NAPI','per HOST_CONTEXTS29 slot; slot charged before acquisition; ambiguous reference keeps UNKNOWN context and DB retainer'],
++  [host,'create','napi_create_external',1,'napi_create_external(env,h,finalize,NULL,&value)','napi_create_external','NAPI','overlaps DB reference/native host/module; failed external is never manually finalized or recycled'],
++  [host,'begin','napi_create_double',1,'napi_create_double(env,(double)h->transaction,&v)','napi_create_double','NAPI','transaction scalar returned to V8; native/V8 allocator and escaped value lifetime unknown; failure expires context'],
++  [host,'authorize','napi_create_int32',1,'napi_create_int32(env,yes?0:1,&result)','napi_create_int32','NAPI','authorizer scalar per callback; construction failure now refuses rather than returning uninitialized napi_value'],
++  [host,'bind_statement','napi_create_reference',1,'napi_create_reference(env,a[1],1,&h->statement)','napi_create_reference','NAPI','one statement/context, overlaps DB/authorizer/context; uncertain acquisition retains slot and reference'],
++  [service,'r415_fd_valid','syscall',1,'syscall(SYS_statx,r->fd,','syscall','KERNEL_QUERY','statx is identity observation, not an FD creator; kernel lookup/transient cost still unknown'],
++  [service,'r415_physical','openat',1,'r->fd=openat(local40.root,o->name,','openat','FD','independently owned OFD per authenticated reference; sequence charged before open; ticket/journal/pool retain through failure'],
++  [service,'r415_physical','ftruncate',1,'ftruncate(r->fd,q->length)','ftruncate','FILESYSTEM','length checked against exact reserved object maximum; allocation/COW/pagecache/metadata global costs unknown'],
++  [service,'r415_physical','fcntl',1,'fcntl(r->fd,F_OFD_GETLK,&l)','fcntl','KERNEL_QUERY','GETLK observes locks, not descriptor duplication; OFD and kernel lock lifecycle remain independently charged'],
++  [shared,'r420_shared_identity','fcntl',1,'fcntl(b->fd,F_GET_SEALS)','fcntl','KERNEL_QUERY','seal readback only; not memfd capacity reservation or descriptor creator'],
++  [shared,'r420_shared_identity','syscall',1,'syscall(SYS_statx,b->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)&&','syscall','KERNEL_QUERY','SHM backing identity observation; device/mount facts cannot be replaced by pathname equality'],
++  [shared,'r420_shared_create','syscall',1,'syscall(SYS_memfd_create,"rahal-guardian-shm"','syscall','FD','after R39 reserve and durable intent; memfd/descriptor/reference graph retained/quarantined on every ambiguous effect'],
++  [shared,'r420_shared_create','ftruncate',1,'ftruncate(b->fd,R420_SHM_CAPACITY)','ftruncate','FILESYSTEM','fixed backing capacity is local extent only; anonymous SHM metadata and pagecache not whole-engine proven'],
++  [shared,'r420_shared_create','fallocate',1,'fallocate(b->fd,0,0,R420_SHM_CAPACITY)','fallocate','FILESYSTEM','preallocation after same reservation, overlaps host copies/mappings/Guardian backing; not provider release'],
++  [shared,'r420_shared_create','fcntl',1,'fcntl(b->fd,F_ADD_SEALS,','fcntl','KERNEL_QUERY','seal mutation, not FD duplicate; cannot release backing or attest all-holder closure'],
++  [shared,'r420_shared_create','syscall',2,'syscall(SYS_statx,b->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)||','syscall','KERNEL_QUERY','after creation exact backing mount check; seal/size/blocks checked before durable anonymous settlement'],
++  [local,'r40_local_init','syscall',1,'syscall(SYS_statx,dir,','syscall','KERNEL_QUERY','namespace mount identity read before owned directory FD duplication; no allocation authority from readback'],
++  [local,'r40_local_init','fcntl',1,'fcntl(dir,F_DUPFD_CLOEXEC,3)','fcntl','FD','single local root retainer for initialized namespace, one-shot init prevents forgetting existing FD/ledger'],
++  [local,'r40_local_identity','syscall',1,'syscall(SYS_statx,o->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)&&','syscall','KERNEL_QUERY','object mount read; does not create or release capacity'],
++  [local,'r40_local_identity','syscall',2,'syscall(SYS_statx,l->root,','syscall','KERNEL_QUERY','parent mount/inode observation; retained parent FD lifetime overlaps every object and recovery'],
++  [local,'r420_local_create_kind','openat',1,'o->fd=openat(l->root,o->name,','openat','FD','actual category/token/hash, dimensional plan, canonical reservation and durable intent precede exclusive creation'],
++  [local,'r420_local_create_kind','syscall',1,'syscall(SYS_statx,o->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)||','syscall','KERNEL_QUERY','created object mount validation; failure quarantines reservation, no rollback/reuse invented'],
++  [local,'r420_local_create_kind','fallocate',1,'fallocate(o->fd,FALLOC_FL_KEEP_SIZE,','fallocate','FILESYSTEM','reserved rounded extent plus metadata checked before allocation; local RESERVED is not external capacity'],
++  [local,'r420_local_release_ticket','fallocate',1,'fallocate(o->fd,FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE,','fallocate','FILESYSTEM','requires exact DELETE ticket and reference authority; hole punch/unlink/close not terminal provider release; charge remains held'],
++  [connection,'loadNativeHost29','process.dlopen',1,'process.dlopen(module,image.loaderPath)','process.dlopen','LOADER','one private load attempt, all exports checked before install; failure/reentry quarantined, loaded DSO not unloaded or capacity-released'],
++  [pin,'<module>','Map',1,'const pins=new Map<string,Pin>()','new Map','CONTAINER','four process-lifetime pin slots; immutable image/BigIntStats+FD retained on load failure; process multiplicity/backing unknown'],
++  [pin,'pinImage415','openSync',1,'fd=openSync(path,constants.O_RDONLY','openSync','FD','owned file open only canonical noninherited path; inherited21..24 borrowed not reopened/closed; failed owned close retains occupied slot'],
++  [pin,'pinImage415','Buffer.allocUnsafeSlow',1,'const block=Buffer.allocUnsafeSlow(Math.min(BLOCK415,Number(a.size)))','Buffer.allocUnsafeSlow','POLICY_BUFFER','<=65536 byte hashing block after image size/type/owner check; native/V8 allocation/alignment and GC unknown'],
++  [pin,'pinImage415','createHash',1,"const hash=createHash('sha256')",'createHash','HASH','incremental bounded-block image hash; crypto native state overlaps pin identity and descriptor through validation'],
++  [pin,'bindInheritedLease415','process.dlopen',1,'process.dlopen(module,image.loaderPath)','process.dlopen','LOADER','actual inherited lease image loads after loading-state retention; ambiguous initializer retained/quarantined until process teardown, not lease/provider authority'],
+   [receipt,'emitRuntimeReceipt29','Error',1,"throw new Error('A29_RUNTIME_RECEIPT_ARGUMENTS')",'new Error','CONTAINER','bounded diagnostic string; stack/V8 overhead/global exception retention unknown'],
+   [receipt,'emitRuntimeReceipt29','Error',2,"throw new Error('A30_RUNTIME_RECEIPT_KIND')",'new Error','CONTAINER','pre-effect operation refusal diagnostic'],
+   [receipt,'emitRuntimeReceipt29','Error',3,"throw new Error('A29_OWNER_RECEIPT_SHAPE')",'new Error','CONTAINER','bounded Owner shape diagnostic; input graph still retained'],
+@@ -115,33 +165,43 @@ export function runtimeAllocationProof(sources:RuntimeAllocationSources){
+     const classes=[...sources[file].slice(0,offset).matchAll(/export class (\w+)/g)];
+     const symbol=lexical==='<module>'&&classes.length?classes.at(-1)![1]+'.<instance-field>':lexical;
+     const category=family==='READ_ARENA'||family==='EVENT_ARENA'||family==='POLICY_BUFFER'?3:
+-      family==='SQLITE'?2:family==='DECODER'||family==='PARSE'||family==='CONTAINER'?4:
++      family==='SQLITE'?2:family==='DECODER'||family==='PARSE'||family==='CONTAINER'||family==='NAPI'?4:
+       family==='SERIALIZE'?5:0;
+     return {
+       site:`${prefix+file}:${lexical}:${creator}:${ordinal}`,
+       producer:{path:prefix+file,symbol,scannerLexicalSymbol:lexical,semanticAnchor:text,
+         sha256:RUNTIME_ALLOCATION_BINDINGS[file],line:sources[file].slice(0,callOffset).split('\n').length,offset:callOffset},
+-      resource:family==='FD'?['DESCRIPTOR','KERNEL_OBJECT',...(fixture?['DISK_FILE','FILESYSTEM_METADATA']:[])]:
++      resource:family==='LOADER'?['MEMORY','MAPPING','DESCRIPTOR','KERNEL_OBJECT']:
++        family==='KERNEL_QUERY'?['KERNEL_OBJECT','MEMORY']:
++        family==='FILESYSTEM'?['DISK_FILE','FILESYSTEM_METADATA','KERNEL_OBJECT']:
++        family==='FD'?['DESCRIPTOR','KERNEL_OBJECT',...(fixture||file===custody?['DISK_FILE','FILESYSTEM_METADATA']:[])]:
+         family==='STREAM'?['DESCRIPTOR','KERNEL_OBJECT','MEMORY']:family==='SQLITE'?['MEMORY','DISK','DESCRIPTOR','MAPPING']:['MEMORY'],
+-      owningActor:fixture?'QUALIFICATION_SUPERVISOR_OR_FIXTURE_CHILD':'POST_TRACE_RECEIPT_OBSERVER',
++      owningActor:fixture?'QUALIFICATION_SUPERVISOR_OR_FIXTURE_CHILD':
++        [host,connection,pin].includes(file)?'OWNER_NATIVE_HOST_OR_INHERITED_LEASE_ACTOR':
++        [service,shared,local].includes(file)?'GUARDIAN_NATIVE':'POST_TRACE_RECEIPT_OBSERVER',
+       owningImage:'Pinned Node/V8 and dependent native images required; no actual image/actor attestation in source review',
+       reachability:fixture?'Dedicated qualification path, NOT admitted Store/Worker; scope retained conservatively':
++        [host,connection,pin].includes(file)?'Actual private loader/N-API/inherited lease chain; exact pin/image checks remain required and production capability issuer remains disabled':
++        [service,shared,local].includes(file)?'Actual Guardian physical/metadata/SHM dispatch and cleanup chain; provider/admission remain independently refused':
+         'runtimeReceiptA29 requires explicit policy -> collectCurrentRuntime28 -> private-budget observer constructor/observe/finish; CLI without policy REFUSED',
+-      family,a22Category:category,a22Categories:family==='SQLITE'?[0,1,2]:
++      family,a22Category:category,a22Categories:family==='NAPI'||family==='HASH'?[0,4]:family==='SQLITE'?[0,1,2]:
+         family==='READ_ARENA'||family==='EVENT_ARENA'?[0,3]:[category],
+-      maximumPayloadBytes:family==='READ_ARENA'?65536:family==='EVENT_ARENA'?65535:null,
++      maximumPayloadBytes:family==='READ_ARENA'||file===pin&&creator==='Buffer.allocUnsafeSlow'?65536:family==='EVENT_ARENA'?65535:null,
+       maximumInstancesPerProducerInvocation:family==='PARSE'||family==='SERIALIZE'?null:1,
+       globalMaximumInstances:null,allocatorMetadataBytes:null,alignmentBytes:null,maximumLiveBytes:null,
+       lifetime:{allocation:'at the exact source call; constructor fields allocate per constructed observer, not once per module',
+         end:retainer,physicalReleaseProved:false},
+       overlap:'All collector arenas, parsed strings/events, observers, fork/exec table copies, finish snapshots, Supervisor/Worker/Owner and teardown conservatively overlap',
+-      preventiveAdmission:file===io?'Explicit validated policy before I/O, size before decode/parse, two-pass bounded streaming output; no whole-engine authority':
++      preventiveAdmission:file===io||file===custody?'Explicit validated policy before I/O, bounded streaming with exact two-pass byte digests, staged exclusive publication; retained quarantines and global multiplicity UNKNOWN; no Guardian/provider authority':
+         file===budget?'Native EVENTS/LOGMAX ceilings and bounded evidence encode/owned clone before observer mutation':
+         family==='READ_ARENA'||family==='EVENT_ARENA'?
+         'Literal per-invocation Buffer payload only; no whole-engine allocation budget before construction':
+         family==='PARSE'&&file===trace?'65535 raw-byte line bound before decode/parse; graph/internal allocation maximum UNKNOWN':
+         'Local shape/count/fixture checks are not whole-engine preventive admission; no finite global maximum proved',
+       cleanupRetainers:{known:[retainer],complete:false},
++      terminalDisposition:file===custody?'Retained stage/quarantine and optional destination; no unlink, no physical reclamation or provider release proved':
++        [service,shared,local].includes(file)?'Local close/retirement/checkpoint cannot erase the R39 hold; authenticated all-holder and provider terminal evidence remains mandatory':
++        'No complete physical release or global retainer proof; conservative overlap remains',
+       disposition:'SEMANTICALLY_REVIEWED_UNBOUNDED',inventoryApproval:false,admissible:false,
+     };
+   });
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeObserverBudget.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/runtimeObserverBudget.node.ts
+index 30593e5..3a75954 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeObserverBudget.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeObserverBudget.node.ts
+@@ -5,48 +5,48 @@ import {boundedReadinessEvidence24} from './readinessEvidenceA24.node.ts';
+ import {freezeData} from '../serialization.ts';
+ export const TRACE_OBSERVER_LIMITS=Object.freeze({events:100000,bytes:268435456,eventBytes:65535});
+ export class RuntimeObserverBudget {
+-  private events=0;
+-  private bytes=0;
+-  private snapshots=0;
+-  private revision=0;
+-  private cachedRevision=-1;
+-  private cached:unknown;
+-  private closed=false;
+-  private limits:typeof TRACE_OBSERVER_LIMITS;
++  #events=0;
++  #bytes=0;
++  #snapshots=0;
++  #revision=0;
++  #cachedRevision=-1;
++  #cached:unknown;
++  #closed=false;
++  #limits:typeof TRACE_OBSERVER_LIMITS;
+   constructor(limits:Readonly<{events:number;bytes:number;eventBytes:number}>=TRACE_OBSERVER_LIMITS){
+     for(const key of ['events','bytes','eventBytes'] as const)
+       if(!Number.isSafeInteger(limits[key])||limits[key]<=0||limits[key]>TRACE_OBSERVER_LIMITS[key])
+         throw Error('RUNTIME_OBSERVER_LIMITS');
+-    this.limits=Object.freeze({...limits}) as typeof TRACE_OBSERVER_LIMITS;
++    this.#limits=Object.freeze({...limits}) as typeof TRACE_OBSERVER_LIMITS;
+   }
+   capture(event:Record<string,unknown>):Record<string,unknown>{
+-    if(this.closed||this.events>=this.limits.events)throw Error('RUNTIME_OBSERVER_EVENT_LIMIT');
++    if(this.#closed||this.#events>=this.#limits.events)throw Error('RUNTIME_OBSERVER_EVENT_LIMIT');
+     // Reuse the existing callback-free bounded encoder BEFORE retaining any
+     // supplied object. Its 64KiB arena/parser/GC overhead is still UNKNOWN.
+     const encoded=boundedReadinessEvidence24(event);
+-    if(encoded.length>this.limits.eventBytes||encoded.length>this.limits.bytes-this.bytes)
++    if(encoded.length>this.#limits.eventBytes||encoded.length>this.#limits.bytes-this.#bytes)
+       throw Error('RUNTIME_OBSERVER_BYTE_LIMIT');
+     const owned=freezeData(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(encoded)));
+-    this.events++;this.bytes+=encoded.length;this.revision++;
+-    this.cached=undefined;this.cachedRevision=-1;
++    this.#events++;this.#bytes+=encoded.length;this.#revision++;
++    this.#cached=undefined;this.#cachedRevision=-1;
+     return owned;
+   }
+   snapshot<T>(build:()=>T):T{
+-    if(this.closed)throw Error('RUNTIME_OBSERVER_CLOSED');
+-    if(this.cachedRevision===this.revision)return this.cached as T;
+-    if(this.snapshots>=this.limits.events)throw Error('RUNTIME_OBSERVER_SNAPSHOT_LIMIT');
++    if(this.#closed)throw Error('RUNTIME_OBSERVER_CLOSED');
++    if(this.#cachedRevision===this.#revision)return this.#cached as T;
++    if(this.#snapshots>=this.#limits.events)throw Error('RUNTIME_OBSERVER_SNAPSHOT_LIMIT');
+     // Count BEFORE arrays/objects are built; repeated finish at one revision
+     // reuses one immutable graph. Old escaped revisions remain charged/unknown.
+-    this.snapshots++;
+-    const result=freezeData(build());this.cached=result;this.cachedRevision=this.revision;
++    this.#snapshots++;
++    const result=freezeData(build());this.#cached=result;this.#cachedRevision=this.#revision;
+     return result;
+   }
+   close():void{
+     // End this observer's authority to grow, not a GC/physical-release claim.
+-    this.closed=true;
++    this.#closed=true;
+   }
+   accounting(){
+-    return Object.freeze({events:this.events,encodedBytes:this.bytes,snapshots:this.snapshots,
+-      closed:this.closed,globalInstances:null,maximumPhysicalBytes:null,physicalReleaseProved:false});
++    return Object.freeze({events:this.#events,encodedBytes:this.#bytes,snapshots:this.#snapshots,
++      closed:this.#closed,globalInstances:null,maximumPhysicalBytes:null,physicalReleaseProved:false});
+   }
+ }
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeReceiptIO.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/runtimeReceiptIO.node.ts
+index 88859b1..308afd4 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeReceiptIO.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeReceiptIO.node.ts
+@@ -1,9 +1,11 @@
+ /** Bounded post-trace evidence I/O, not a Store opener or capacity credential.
+  * No fixture/default policy is accepted on behalf of the retained launcher. */
+-import {openSync,closeSync,fstatSync,readSync,writeSync,fsyncSync,constants} from 'node:fs';
++import {openSync,closeSync,fstatSync,readSync,constants} from 'node:fs';
+ import {types} from 'node:util';
++import {createHash} from 'node:crypto';
+ import {validatePolicy,insist,type Policy} from './model.ts';
+ import {parseJson} from './jsonParser.ts';
++import {publishRuntimeReceipt} from './runtimeReceiptCustody.node.ts';
+ export function requireRuntimeReceiptPolicy(policy?:Policy):Policy{
+   insist(policy!==undefined,'RUNTIME_RECEIPT_APPROVED_POLICY_REQUIRED');
+   validatePolicy(policy);
+@@ -117,16 +119,12 @@ export function encodeRuntimeReceipt(value:unknown,policy:Policy,
+   return total;
+ }
+ export function writeRuntimeReceipt(path:string,value:unknown,policy?:Policy):number{
+-  const p=requireRuntimeReceiptPolicy(policy),expected=encodeRuntimeReceipt(value,p);
+-  const fd=openSync(path,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|
+-    constants.O_NOFOLLOW,0o600);
+-  try{
+-    const actual=encodeRuntimeReceipt(value,p,chunk=>{
+-      let at=0;while(at<chunk.length){
+-        const n=writeSync(fd,chunk,at,chunk.length-at);
+-        insist(n>0,'RUNTIME_RECEIPT_SHORT_WRITE');at+=n;
+-      }
+-    });
+-    insist(actual===expected,'RUNTIME_RECEIPT_OUTPUT_CHANGED');fsyncSync(fd);return actual;
+-  }finally{closeSync(fd);}
++  const p=requireRuntimeReceiptPolicy(policy),before=createHash('sha256');
++  const expected=encodeRuntimeReceipt(value,p,chunk=>{before.update(chunk);}),digest=before.digest('hex');
++  return publishRuntimeReceipt(path,expected,sink=>{
++    const after=createHash('sha256');
++    const actual=encodeRuntimeReceipt(value,p,chunk=>{after.update(chunk);sink(chunk);});
++    insist(after.digest('hex')===digest,'RUNTIME_RECEIPT_OUTPUT_CHANGED');
++    return actual;
++  },p);
+ }
+diff --git a/scripts/p212/allocation-inventory-a402.mjs b/scripts/p212/allocation-inventory-a402.mjs
+index 87eaa6a..a418624 100644
+--- a/scripts/p212/allocation-inventory-a402.mjs
++++ b/scripts/p212/allocation-inventory-a402.mjs
+@@ -83,7 +83,7 @@ export function jsSites(source,file){
+       const s=node.expression.getText(ast);
+       if(/^(Buffer|ArrayBuffer|SharedArrayBuffer)\.(alloc|allocUnsafe|allocUnsafeSlow|from|concat)$/.test(s)){
+         creator=s;allocator='V8_EXTERNAL_BUFFER';
+-      }else if(/(^|\.)(JSON\.(parse|stringify)|openSync|createReadStream|createWriteStream|fork|spawn|spawnSync|execFile|createPrivateKey|serialize|deserialize)$/.test(s)){
++      }else if(/(^|\.)(JSON\.(parse|stringify)|openSync|mkdtempSync|mkdirSync|linkSync|createHash|createReadStream|createWriteStream|fork|spawn|spawnSync|execFile|dlopen|createPrivateKey|serialize|deserialize)$/.test(s)){
+         creator=s;allocator='JS_OR_NATIVE_CREATOR';
+       }
+     }
+diff --git a/scripts/p212/allocation-reachability.mjs b/scripts/p212/allocation-reachability.mjs
+index b2f5632..b204b07 100644
+--- a/scripts/p212/allocation-reachability.mjs
++++ b/scripts/p212/allocation-reachability.mjs
+@@ -5,6 +5,16 @@ import path from 'node:path';
+ import {createRequire} from 'node:module';
+ const require=createRequire(import.meta.url),ts=require('typescript');
+ const P='artifacts/rahal/lib/rawEvidence/persistence/';
++// Individually read callsites, not a rule that approves arbitrary imports.
++// These exact expressions load the build tool only, not a .node runtime image.
++// Package/runtime trust is still a separate unproved input.
++const buildImport="import(pathToFileURL(resolve('node_modules/.pnpm/esbuild@0.27.3/node_modules/esbuild/lib/main.js')).href)";
++const REVIEWED_DYNAMIC_BUILD_EDGES=Object.freeze({
++ [P+'buildA28.node.mjs']:buildImport,
++ [P+'buildA29.node.mjs']:buildImport,
++ [P+'inspectionBuildA24.node.mjs']:buildImport,
++ [P+'inspectionMappingA25.node.ts']:buildImport,
++});
+ export const ALLOCATION_ROOTS=Object.freeze({
+   OWNER_SOURCE:[P+'privateConnectionA29.node.ts',P+'productionInspectionSession.node.ts',P+'sqlite.node.ts'],
+   GUARDIAN_NATIVE:[P+'inspectionGuardianA27.node.c'],
+@@ -38,7 +48,18 @@ export function allocationReachability(files,read){
+           edge(n.moduleSpecifier.text,n.getStart(ast),(n.isTypeOnly||n.importClause?.isTypeOnly)?'TYPE_ONLY':'MODULE_IMPORT');
+         if(ts.isCallExpression(n)&&n.expression.kind===ts.SyntaxKind.ImportKeyword){
+           if(n.arguments.length===1&&ts.isStringLiteral(n.arguments[0]))edge(n.arguments[0].text,n.getStart(ast),'LITERAL_DYNAMIC_IMPORT');
+-          else unresolved.push({file,offset:n.getStart(ast),kind:'DYNAMIC_IMPORT',reason:'NON_LITERAL_TARGET'});
++          else{
++            const expression=n.getText(ast),review=REVIEWED_DYNAMIC_BUILD_EDGES[file];
++            unresolved.push({file,offset:n.getStart(ast),kind:'DYNAMIC_IMPORT',reason:'NON_LITERAL_TARGET',
++              sha256:files[file],expression,
++              semanticReview:review===expression?{
++                disposition:'REVIEWED_FIXED_BUILD_DEPENDENCY_NOT_RUNTIME_ADMISSION',
++                producer:ts.isCallExpression(n)?'build tool import':'UNKNOWN',
++                target:'node_modules/.pnpm/esbuild@0.27.3/node_modules/esbuild/lib/main.js',
++                payloadMaximum:null,multiplicityMaximum:null,admissible:false,
++                requiredEvidence:'Exact dependency bytes/tool process and generated source bindings; no native/runtime authority inferred',
++              }:null});
++          }
+         }
+         ts.forEachChild(n,walk);
+       };walk(ast);
+diff --git a/scripts/p212/integrated-storage-metadata.test.c b/scripts/p212/integrated-storage-metadata.test.c
+index 6886b6f..8e3c36f 100644
+--- a/scripts/p212/integrated-storage-metadata.test.c
++++ b/scripts/p212/integrated-storage-metadata.test.c
+@@ -43,6 +43,40 @@ int main(void){
+  s.state=R422_META_QUARANTINED;CHECK(!r422_retirement_state(&s,&local,o,0));
+  s.state=R422_META_SETTLED;CHECK(!r422_retirement_state(&s,&local,o,0));
+  s.state=R422_META_LOCAL_RETIRED;o->fd=9;CHECK(!r422_retirement_state(&s,&local,o,0));o->fd=-1;
++ /* Connected checkpoint rejects physical substitution BEFORE durable callback. */
++ s.dev=o->dev=10;s.ino=o->ino=11;s.mount=o->mount=12;s.fd=o->fd=9;
++ CHECK(r422_physical_relation(&s,o,R402_MATERIALIZED));
++ o->ino=13;CHECK(!r422_physical_relation(&s,o,R402_MATERIALIZED));o->ino=11;
++ o->mount=13;CHECK(!r422_physical_relation(&s,o,R402_RPC_CHECKPOINT));o->mount=12;
++ o->fd=10;CHECK(!r422_physical_relation(&s,o,R402_SYNC_COMMITTED));
++ o->fd=-1;CHECK(r422_physical_relation(&s,o,R402_LOCAL_RELEASED));
++ CHECK(!r422_physical_relation(NULL,o,R402_INTENT));
++ /* Invoke real connected entrypoints, not only extracted predicates.
++  * No successful actor/admission/provider result is simulated. */
++ R40LocalObject *unchanged=(R40LocalObject *)(uintptr_t)1;
++ CHECK(engine_native_create402(NULL,&unchanged)==R39_BAD_STATE);
++ CHECK(unchanged==(R40LocalObject *)(uintptr_t)1);
++ CHECK(engine_native_temp420(SQLITE_OPEN_TEMP_DB,&unchanged)==R39_CAPACITY_UNKNOWN);
++ CHECK(unchanged==(R40LocalObject *)(uintptr_t)1);
++ CHECK(engine_created402(NULL)==R39_BAD_STATE);
++ R415Reference reference={0};R415Frame frame={0};
++ CHECK(r420_delete_physical(&reference,&frame)==SQLITE_IOERR_DELETE);
++ CHECK(provider40.state==R40_PROVIDER_UNKNOWN);
++ /* Real all-holder traversal must not accept the right MAIN reservation
++  * from a different namespace/epoch; no physical backing is fabricated. */
++ CHECK(!r420_shared_for(NULL));CHECK(!r421_shared_graph(NULL,1));
++ CHECK(!r421_shared_main_graph(NULL));
++ R40Local savedLocal=local40;
++ local40.namespaceId=5;local40.namespaceGeneration=6;local40.namespaceEpoch=3;
++ R40LocalObject mainObject={.category=R39_MAIN,.state=R39_HELD,.reservation=1,.generation=2,.epoch=3};
++ R420SharedObjectRecord backing={.mainReservation=1,.mainGeneration=2,.epoch=3,
++  .namespaceId=5,.namespaceGeneration=6};
++ CHECK(r421_shared_parent(&mainObject,&backing));
++ backing.namespaceId=7;CHECK(!r421_shared_parent(&mainObject,&backing));backing.namespaceId=5;
++ backing.namespaceGeneration=7;CHECK(!r421_shared_parent(&mainObject,&backing));backing.namespaceGeneration=6;
++ backing.epoch=4;CHECK(!r421_shared_parent(&mainObject,&backing));backing.epoch=3;
++ mainObject.category=R39_WAL;CHECK(!r421_shared_parent(&mainObject,&backing));
++ local40=savedLocal;
+  /* Cold inventory without exact namespace identity cannot mutate the pool. */
+  R422MetadataPool before=metadata_pool422;R403NamespaceImage im={0};
+  CHECK(!r422_recover_inventory(&im));CHECK(!memcmp(&before,&metadata_pool422,sizeof(before)));
+diff --git a/scripts/p212/runtime-semantic-inventory.test.mjs b/scripts/p212/runtime-semantic-inventory.test.mjs
+index e653962..742e54a 100644
+--- a/scripts/p212/runtime-semantic-inventory.test.mjs
++++ b/scripts/p212/runtime-semantic-inventory.test.mjs
+@@ -4,12 +4,13 @@ import assert from 'node:assert/strict';
+ import fs from 'node:fs';
+ import {runtimeAllocationProof,RUNTIME_ALLOCATION_BINDINGS} from '../../artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts';
+ import {resourceProof34} from '../../artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts';
++import {CATALOG_ALLOCATION_BINDINGS} from '../../artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.ts';
+ import {runtimeSemanticInventory} from './runtime-semantic-inventory.mjs';
+ const prefix='artifacts/rahal/lib/rawEvidence/persistence/';
+ const sources=()=>Object.fromEntries(Object.keys(RUNTIME_ALLOCATION_BINDINGS).map(n=>[n,fs.readFileSync(prefix+n,'utf8')]));
+-test('all 61 examined runtime/supervisor sites bind to exact current scanner positions and hashes',()=>{
++test('all 101 examined runtime/custody/native/loader sites bind to exact current scanner positions and hashes',()=>{
+   const r=runtimeSemanticInventory();
+-  assert.equal(r.semanticCounts.examined,61);assert.equal(r.semanticCounts.examinedAdmissible,0);
++  assert.equal(r.semanticCounts.examined,101);assert.equal(r.semanticCounts.examinedAdmissible,0);
+   assert.equal(r.semanticCounts.fixedAllowlistMatches,2);
+   assert.equal(r.semantic.sites.length,new Set(r.semantic.sites.map(s=>s.site)).size);
+   assert.equal(r.errors.length,0);assert.equal(r.duplicates.length,0);assert.equal(r.missing.length,0);
+@@ -41,7 +42,7 @@ test('all six mandatory A22 categories remain incomplete and non-admissible',()=
+ });
+ test('whole-engine consumer includes post-trace/Supervisor/teardown resources, not just catalog payload',()=>{
+   const p=resourceProof34(undefined,undefined,sources());
+-  assert.equal(p.runtimeSemanticAllocation.sites.length,61);
++  assert.equal(p.runtimeSemanticAllocation.sites.length,101);
+   for(const id of ['PostTraceReceiptGraph','ObserverFinishSnapshots','SupervisorChildAndPipes','TraceDescriptorKernelState']){
+     const t=p.memory.terms.find(t=>t.id===id);assert.ok(t);assert.equal(t.maximumInstances,null);
+     assert.equal(t.overheadBytes,null);
+@@ -67,3 +68,12 @@ test('dedicated supervisor fixture resources never become admitted production Wo
+   assert.equal(s.length,6);assert.ok(s.every(s=>s.reachability.includes('NOT admitted')));
+   assert.ok(p.implicitObligations.some(x=>x.includes('outside the trace')));
+ });
++test('real consumer binds populated catalog and runtime inputs after private loader changes',()=>{
++  const catalog=Object.fromEntries(Object.keys(CATALOG_ALLOCATION_BINDINGS).map(n=>[n,fs.readFileSync(prefix+n,'utf8')]));
++  const proof=resourceProof34(undefined,catalog,sources());
++  assert.ok(proof.catalogSemanticAllocation);
++  assert.equal(proof.runtimeSemanticAllocation.sites.length,101);
++  assert.equal(proof.memory.maximumBytes,null);assert.equal(proof.accountingComplete,false);
++  catalog['privateConnectionA29.node.ts']+='\n// stale loader binding';
++  assert.throws(()=>resourceProof34(undefined,catalog,sources()),/CATALOG_ALLOCATION_STALE_SOURCE:privateConnectionA29/);
++});

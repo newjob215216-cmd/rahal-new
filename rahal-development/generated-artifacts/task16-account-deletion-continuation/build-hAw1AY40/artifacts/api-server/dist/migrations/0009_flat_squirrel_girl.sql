@@ -1,0 +1,1 @@
+CREATE INDEX "maintenance_records_rule_history_idx" ON "maintenance_records" USING btree ("motorcycle_id","maintenance_rule_key","completed_at","id");

@@ -1,0 +1,912 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianSharedA420.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianSharedA420.node.h
+index 5760842f6998ba1ad676ff2383799327ba4d6cc3..da2f481fb2720f9557e6c3b528d83201c1d4e1f0 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianSharedA420.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianSharedA420.node.h
+@@ -115,9 +115,13 @@ static int r420_shared_create(R415Reference *r,uint64_t sequence,R420NativeShare
+  if(!r40_add(R420_SHM_CAPACITY,p->metadataBytes,&request[R39_MEMORY][R39_SHM]))
+   return SQLITE_FULL;
+  request[R39_STORAGE][R39_SHM]=request[R39_MEMORY][R39_SHM];
+- uint64_t generation=++local40.sequence;
+- if(r39_reserve(&engine39,generation,state.ownerStart,request,&id)!=R39_OK)
++ uint64_t generation=local40.sequence+1;
++ if(r422_plan(&local40,R39_SHM,generation,R420_SHM_CAPACITY,1)!=R39_OK)
+   return SQLITE_FULL;
++ int reserved=r39_reserve(&engine39,generation,state.ownerStart,request,&id);
++ r422_cancel_unissued();
++ if(reserved!=R39_OK)return SQLITE_FULL;
++ local40.sequence=generation;
+  R420NativeShared *b=&r420_shared_objects[slot];b->fd=-1;
+  b->record=(R420SharedObjectRecord){.live=1,.reservation=id,.generation=generation,
+   .mainReservation=r->object->reservation,.mainGeneration=r->object->generation,
+@@ -135,7 +139,9 @@ static int r420_shared_create(R415Reference *r,uint64_t sequence,R420NativeShare
+    syscall(SYS_statx,b->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)||
+    !(x.stx_mask&STATX_MNT_ID))return r420_shared_poison(r,b,sequence);
+  b->record.dev=s.st_dev;b->record.ino=s.st_ino;b->record.mount=x.stx_mnt_id;
+- if(!r420_shared_identity(b)||!r415_journal(r->object,R402_SYNC_COMMITTED))
++ if(!r420_shared_identity(b)||!r415_journal(r->object,R402_SYNC_COMMITTED)||
++   !r422_anonymous_settled(id,generation,state.ownerStart,local40.namespaceId,
++    local40.namespaceGeneration,b->fd,b->record.dev,b->record.ino,b->record.mount))
+   return r420_shared_poison(r,b,sequence);
+  *out=b;return SQLITE_OK;
+ }
+@@ -262,7 +268,8 @@ static int r420_shared_service(const R415Frame *q,R415Frame *reply,int *right){
+    int fd=b->fd;b->fd=-1;
+    if(close(fd))return r420_shared_poison(r,b,q->sequence);
+    b->record.descriptorClosed=1;
+-   if(!r415_journal(r->object,R402_SYNC_COMMITTED))
++   if(!r415_journal(r->object,R402_SYNC_COMMITTED)||
++     !r422_anonymous_retired(b->record.reservation,b->record.generation,state.ownerStart))
+     return r420_shared_poison(r,b,q->sequence);
+   }
+  }
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+index d73e260d749f78e6a10f42b6f75baeaf6495432a..810beeb9ea6a21272afb62f2d7632ec0b963c07d 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+@@ -193,8 +193,9 @@ static int engine_admit39(void){
+    * library, kernel and allocator-site proofs; policy40 must independently
+    * pass above. File bytes are issued by their creation operation. */
+   request[R39_MEMORY][0]=sizeof(engine39)+sizeof(bootstrap403)+sizeof(local_pool405)+sizeof(scratch_pool413)+sizeof(local40)+
+-    sizeof(file_plans40)+2*sizeof(A30Registry)+2*sizeof(A27Message)+R417_SESSION_WORKSPACE_BYTES;
+-  int result=r39_reserve(&engine39,state.rootIno,state.ownerStart,request,&root_reservation39);
++    sizeof(file_plans40)+sizeof(metadata_pool422)+2*sizeof(A30Registry)+2*sizeof(A27Message)+R417_SESSION_WORKSPACE_BYTES;
++  int result=r40_reserve_request(&engine39,&manifest40,R40_BOOTSTRAP,
++    state.rootIno,state.ownerStart,request,&root_reservation39);
+   dprintf(1,"{\"event\":\"a39-engine-reservation\",\"guardian\":%ld,\"owner\":%ld,\"ownerEpoch\":%llu,\"result\":%d,\"reservation\":%llu,\"memoryCharged\":%llu,\"storageCharged\":%llu,\"wholeEnginePolicy\":\"UNKNOWN\",\"capacityStatus\":\"NOT_RESERVED\",\"accountingComplete\":false}\n",
+     (long)getpid(),(long)state.owner,(unsigned long long)state.ownerStart,result,
+     (unsigned long long)root_reservation39,(unsigned long long)engine39.charged[R39_MEMORY],
+@@ -259,6 +260,7 @@ static int engine_scratch403(const A27Message *m){
+     !r403_namespace_bind(&local40,&bootstrap403))return r403_quarantine(&bootstrap403);
+   if(!r405_pool_init(&scratch_pool413,local40.root,local40.namespaceEpoch,
+     local40.namespaceId,local40.namespaceGeneration))return r403_quarantine(&bootstrap403);
++  if(r422_bind(&local40)!=R39_OK)return r403_quarantine(&bootstrap403);
+   return 1;
+ }
+ static int engine_root_held39(void){
+@@ -279,7 +281,12 @@ static int engine_native_create402(const A27Message *m,R40LocalObject **out){
+   /* The namespace must be the exact registered Scratch, not merely stage. */
+   if(local40.dev!=registry30.root.dev||local40.ino!=registry30.root.ino||
+     local40.mount!=registry30.root.mount)return R39_BAD_STATE;
+-  int rc=r40_local_create(&local40,m->index,m->offset34,state.ownerStart,out);
++  if(local40.sequence==UINT64_MAX)return R39_EXHAUSTED;
++  int rc=r422_plan(&local40,m->index,local40.sequence+1,
++    file_plans40[m->index].maximumBytes,0);
++  if(rc)return rc;
++  rc=r40_local_create(&local40,m->index,m->offset34,state.ownerStart,out);
++  r422_cancel_unissued();
+   if(rc)return rc;
+   if(!local40.durable(&local40,*out,R402_MATERIALIZED)||
+     fsync((*out)->fd)||!r40_local_identity(&local40,*out)||
+@@ -306,8 +313,13 @@ static int engine_native_temp420(unsigned kind,R40LocalObject **out){
+    bootstrap403.phase!=R403_BOOT_BOUND||scratch<0||
+    local40.dev!=registry30.root.dev||local40.ino!=registry30.root.ino||
+    local40.mount!=registry30.root.mount)return R39_CAPACITY_UNKNOWN;
+- int rc=r420_local_create_kind(&local40,R39_SQLITE_TEMP,
++ if(local40.sequence==UINT64_MAX)return R39_EXHAUSTED;
++ int rc=r422_plan(&local40,R39_SQLITE_TEMP,local40.sequence+1,
++  file_plans40[R39_SQLITE_TEMP].maximumBytes,0);
++ if(rc)return rc;
++ rc=r420_local_create_kind(&local40,R39_SQLITE_TEMP,
+   file_plans40[R39_SQLITE_TEMP].sourceToken,state.ownerStart,out,kind);
++ r422_cancel_unissued();
+  if(rc)return rc;
+  if(!local40.durable(&local40,*out,R402_MATERIALIZED)||fsync((*out)->fd)||
+    !r40_local_identity(&local40,*out)||
+@@ -410,6 +422,8 @@ static int engine_cleanup402(void){
+     R40LocalObject *o=&local40.objects[i];
+     if(o->state==R39_HELD&&r40_local_release(&local40,o,cleanup_authority402)!=R39_OK)
+       return refuse30("A402_CLEANUP_REFERENCES_UNPROVED_CHARGE_RETAINED");
++    if(o->state==R39_HELD&&local40.phases[i]==R402_LOCAL_RELEASED&&
++      !r422_retired(&local40,o))return refuse30("WAVE2_METADATA_RETIREMENT_UNPROVEN");
+     if(o->state==R39_QUARANTINED)return refuse30("A402_NAMESPACE_QUARANTINED");
+   }
+   /* Provider release is a distinct unavailable authority. Even locally
+@@ -523,6 +537,7 @@ static void quarantine_recovery(void){
+   if(bootstrap403.phase>=R403_BOOT_JOURNALS){
+     R403NamespaceImage *inventory=NULL;
+     int decoded=r403_recover_readonly(&bootstrap403,&inventory);
++    if(decoded&&inventory)(void)r422_recover_inventory(inventory);
+     dprintf(2,"{\"event\":\"a403-recovery-inventory\",\"decoded\":%s,\"quarantineOnly\":true,\"liveIssuerRestored\":false,\"providerRelease\":false}\n",
+       decoded?"true":"false");
+     for(unsigned i=0;i<R39_SLOTS;i++)if(engine39.obligations[i].state==R39_HELD)
+@@ -592,6 +607,7 @@ int main(int argc,char **argv){
+     int journal=r403_recovery_open(&bootstrap403,stage,state.owner,state.ownerStart,
+       state.ownerStart,state.ownerStart,state.rootDev,state.rootIno,source_hash,&recovered);
+     if(journal){
++      if(journal>0&&recovered)(void)r422_recover_inventory(recovered);
+       /* Even a valid image is only inventory. External lease freshness and
+        * all actor/OFD/VMA references have not been re-proved after a crash. */
+       registry_recovery_blocked35=1;registry_writable35=0;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/localMetadataA422.node.h b/artifacts/rahal/lib/rawEvidence/persistence/localMetadataA422.node.h
+index 658785175ab288d07e99e04be0e15fd76e0d6305..8b3476880e72d51e834a4ef5504811e26659202c 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/localMetadataA422.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/localMetadataA422.node.h
+@@ -12,20 +12,33 @@
+ #ifndef RAHAL_LOCAL_METADATA422
+ #define RAHAL_LOCAL_METADATA422
+ enum {R422_META_EMPTY,R422_META_RESERVED,R422_META_PHYSICAL,
+- R422_META_CONSUMED,R422_META_SETTLED,R422_META_QUARANTINED};
++ R422_META_CONSUMED,R422_META_SETTLED,R422_META_QUARANTINED,
++ R422_META_LOCAL_RETIRED,R422_META_RELEASED};
++#define R422_BOOTSTRAP_SLOTS 5
++#define R422_METADATA_SLOTS (R422_BOOTSTRAP_SLOTS+R39_SLOTS)
+ typedef struct {
+  uint64_t object,reservation,dev,ino,mount,bytes,rounded;
+  unsigned category,directory,state;int fd;char leaf[96];
++ /* Separate dimensions; never interpret the combined R39 storage charge as
++  * inode/entry authority. Dynamic entries are indexed by their R39 slot. */
++ uint64_t metadata,inodes,entries,namespaceId,generation,epoch,sourceToken;
++ uint64_t memory,chargedStorage,parentDev,parentIno,parentMount,checkpoint;
++ unsigned dimensionEvidence,anonymous,referenceUnknown;
+ } R422MetadataSlot;
+ typedef struct {
+- R403LocalReceipt receipt;R403Directory root;R422MetadataSlot slots[5];
++ R403LocalReceipt receipt;R403Directory root;R422MetadataSlot slots[R422_METADATA_SLOTS];
+  pid_t guardian;uint64_t sequence,rootBlocksBefore;
+  unsigned state,checkpointPhase;char checkpoint[65];
++ R422MetadataSlot pending;
++ /* Native reference authority only. NULL is UNKNOWN; no IPC error, unlink,
++  * process exit or close return can populate this proof. */
++ int (*terminal)(const R422MetadataSlot *);
++ int (*namespaceDurable)(R40Local *,R40LocalObject *,unsigned);
+ } R422MetadataPool;
+ static R422MetadataPool metadata_pool422;
+ static int r422_metadata_poison(void){
+  metadata_pool422.state=R422_META_QUARANTINED;
+- for(unsigned i=0;i<5;i++)if(metadata_pool422.slots[i].reservation)
++ for(unsigned i=0;i<R422_METADATA_SLOTS;i++)if(metadata_pool422.slots[i].reservation)
+   (void)r39_quarantine(&engine39,metadata_pool422.slots[i].reservation);
+  return 0;
+ }
+@@ -101,20 +114,21 @@ static int r422_metadata_quantities(const R40ProviderQuantity required[10],
+  const R40ProviderBody *external,R40ProviderQuantity out[10]){
+  if(!required||!external||!out)return 0;
+  memset(out,0,10*sizeof(*out));
++ uint64_t ceiling=0;
+  for(unsigned c=0;c<10;c++){
+   const R40ProviderQuantity *limit=&external->categories[c];
+   R40ProviderQuantity q=required[c];
+-  if(c!=R39_CLEANUP_JOURNAL&&c!=R39_REGISTRY&&c!=R39_SCRATCH){
+-   if(q.bytes||q.metadata||q.inodes||q.entries)return 0;
+-   continue;
+-  }
+-  q.metadata=limit->metadata;
+-  if(c==R39_SCRATCH)q.bytes=limit->bytes;
+   if(q.bytes>limit->bytes||q.metadata>limit->metadata||
+    q.inodes>limit->inodes||q.entries>limit->entries||
+-   ((c==R39_CLEANUP_JOURNAL||c==R39_SCRATCH)&&!q.metadata)||
+-   (c==R39_SCRATCH&&!q.bytes))return 0;
+-  out[c]=q;
++   ((c==R39_CLEANUP_JOURNAL||c==R39_SCRATCH)&&!limit->metadata)||
++   (c==R39_SCRATCH&&!limit->bytes))return 0;
++  /* Retain authenticated category ceilings, NOT physical reservation claims.
++   * Each actual object still needs its own R39 hold and physical verification.
++   * Bootstrap does not consume future MAIN/WAL/SHM/etc. inode capacity. */
++  out[c]=*limit;
++  uint64_t category;
++  if(!r40_add(limit->bytes,limit->metadata,&category)||
++    !r40_add(ceiling,category,&ceiling))return 0;
+  }
+  return 1;
+ }
+@@ -152,6 +166,8 @@ static int r422_metadata_reserve(int rootFd,const R40ProviderQuantity required[1
+  for(unsigned i=0;i<5;i++){
+   R422MetadataSlot *s=&p->slots[i];memset(s,0,sizeof(*s));s->fd=-1;
+   s->directory=i==4;s->category=i==4?R39_SCRATCH:R39_CLEANUP_JOURNAL;
++  s->inodes=1;s->entries=1;s->namespaceId=ns;s->generation=generation;
++  s->epoch=epoch;s->dimensionEvidence=R40_ALL;s->referenceUnknown=1;
+   s->object=(i<2?UINT64_C(0xa403000000000000):
+     i<4?UINT64_C(0xa418000000000000):UINT64_C(0xa403100000000000))^ns;
+   if(i<4)s->object^=(uint64_t)(i%2+1);
+@@ -178,6 +194,8 @@ static int r422_metadata_reserve(int rootFd,const R40ProviderQuantity required[1
+   if(i==4&&!r40_add(request[1][R39_SCRATCH],
+     p->receipt.categories[R39_SCRATCH].metadata,&request[1][R39_SCRATCH]))
+     return r422_metadata_poison();
++  s->metadata=i==0?p->receipt.categories[R39_CLEANUP_JOURNAL].metadata:0;
++  if(i==4)s->metadata=p->receipt.categories[R39_SCRATCH].metadata;
+   if(r39_reserve(&engine39,s->object,epoch,request,&s->reservation)!=R39_OK)
+    return r422_metadata_poison();
+   s->state=R422_META_RESERVED;
+@@ -204,7 +222,7 @@ static int r422_metadata_reserve(int rootFd,const R40ProviderQuantity required[1
+   (const unsigned char *)&p->slots[i],sizeof(p->slots[i]));
+  a24sha_final(&hash,p->receipt.receiptHash);p->state=R422_META_PHYSICAL;
+  *out=p->receipt;
+- return r422_metadata_verify(out,rootFd,epoch,R402_BUILD_SOURCE_SHA);
++ return r422_metadata_verify(out,rootFd,epoch,R402_BUILD_SOURCE_SHA)?1:r422_metadata_poison();
+ #endif
+ }
+ static int r422_metadata_consume(const R403LocalReceipt *receipt,unsigned slot,
+@@ -240,4 +258,5 @@ static int r422_metadata_settle(const R403LocalReceipt *receipt,uint64_t sequenc
+  memcpy(p->checkpoint,hash,65);p->state=R422_META_SETTLED;
+  return 1;
+ }
++#include "metadataLifecycleWave2.node.h"
+ #endif
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.h b/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..962c87134a259beb1ddc0eaf0f4690e1a29248a7
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.h
+@@ -0,0 +1,266 @@
++/* Extension of metadata_pool422, NOT a new ledger/issuer. Its dynamic slot
++ * index is the R39 obligation index plus the five immutable bootstrap slots.
++ * Dimensions are derivative proofs tied to that ONE canonical reservation.
++ * No serialized layouts are extended; recovery lacking dimensions remains
++ * quarantined inventory and cannot authorize a new effect or release. */
++#ifndef RAHAL_METADATA_LIFECYCLE_WAVE2
++#define RAHAL_METADATA_LIFECYCLE_WAVE2
++static R422MetadataSlot *r422_dynamic_slot(R39Ledger *l,uint64_t id){
++ if(l!=&engine39||!r39_owner(l)||!id)return NULL;
++ for(unsigned i=0;i<R39_SLOTS;i++)
++  if(l->obligations[i].id==id)return &metadata_pool422.slots[R422_BOOTSTRAP_SLOTS+i];
++ return NULL;
++}
++static int r422_dimensions_used(unsigned category,R40ProviderQuantity *out){
++ R422MetadataPool *p=&metadata_pool422;
++ if(category>=10||!out)return 0;
++ memset(out,0,sizeof(*out));
++ /* Bootstrap holds can span CleanupJournal and embedded Registry. Derive
++  * bytes from their actual canonical R39 requests, never from file labels. */
++ uint64_t storage=0;
++ for(unsigned i=0;i<R422_BOOTSTRAP_SLOTS;i++){
++  const R422MetadataSlot *s=&p->slots[i];
++  if(!s->reservation)continue;
++  const R39Obligation *o=r39_find(&engine39,s->reservation);
++  if(!o||(o->state!=R39_HELD&&o->state!=R39_QUARANTINED)||
++   !r40_add(storage,o->bytes[R39_STORAGE][category],&storage))return 0;
++  if(s->category==category&&
++   (!r40_add(out->inodes,s->inodes,&out->inodes)||
++    !r40_add(out->entries,s->entries,&out->entries)))return 0;
++  if((i==0&&(category==R39_CLEANUP_JOURNAL||category==R39_REGISTRY))||
++    (i==4&&category==R39_SCRATCH))
++   if(!r40_add(out->metadata,p->receipt.categories[category].metadata,&out->metadata))
++    return 0;
++ }
++ if(storage<out->metadata)return 0;
++ out->bytes=storage-out->metadata;
++ for(unsigned i=R422_BOOTSTRAP_SLOTS;i<R422_METADATA_SLOTS;i++){
++  const R422MetadataSlot *s=&p->slots[i];
++  if(!s->reservation||s->state==R422_META_RELEASED||s->category!=category)continue;
++  if(s->dimensionEvidence!=R40_ALL||
++   !r40_add(out->bytes,s->rounded,&out->bytes)||
++   !r40_add(out->metadata,s->metadata,&out->metadata)||
++   !r40_add(out->inodes,s->inodes,&out->inodes)||
++   !r40_add(out->entries,s->entries,&out->entries))return 0;
++ }
++ return 1;
++}
++static int r422_dimensions_fit(const R40ProviderQuantity *used,
++ const R40ProviderQuantity *next,const R40ProviderQuantity *cap){
++ uint64_t sum;
++ return r40_add(used->bytes,next->bytes,&sum)&&sum<=cap->bytes&&
++  r40_add(used->metadata,next->metadata,&sum)&&sum<=cap->metadata&&
++  r40_add(used->inodes,next->inodes,&sum)&&sum<=cap->inodes&&
++  r40_add(used->entries,next->entries,&sum)&&sum<=cap->entries;
++}
++/* Pure candidate validation shared by the real native boundary and tests.
++ * It checks exact identity and all independent dimensions BEFORE R39 commit. */
++static int r422_candidate(unsigned index,const R39Obligation *next,
++ const R422MetadataSlot *intent,const R403LocalReceipt *receipt,
++ const R40ProviderQuantity *used){
++ if(index>=R39_SLOTS||!next||!intent||!receipt||!used||
++  next->state!=R39_HELD||!next->id||!next->object||
++  !receipt->epoch||!receipt->namespaceId||!receipt->generation||
++  intent->state!=R422_META_RESERVED||intent->reservation||
++  intent->dimensionEvidence!=R40_ALL||intent->category>=10||
++  intent->sourceToken!=r403_sites[intent->category].token||
++  intent->epoch!=receipt->epoch||next->actorEpoch!=intent->epoch||
++  intent->namespaceId!=receipt->namespaceId||intent->generation!=receipt->generation||
++  next->object!=intent->object||!intent->object||!intent->metadata||
++  !intent->inodes||(!intent->anonymous&&!intent->entries))return R39_BAD_STATE;
++ for(unsigned c=0;c<10;c++){
++  uint64_t expected=c==intent->category?intent->chargedStorage:0;
++  if(next->bytes[R39_STORAGE][c]!=expected||
++   next->bytes[R39_MEMORY][c]!=(c==intent->category?intent->memory:0))return R39_BAD_STATE;
++ }
++ uint64_t total;
++ if(!r40_add(intent->rounded,intent->metadata,&total))return R39_OVER_LIMIT;
++ if(total!=intent->chargedStorage)return R39_BAD_STATE;
++ R40ProviderQuantity q={intent->rounded,intent->metadata,intent->inodes,intent->entries};
++ return r422_dimensions_fit(used,&q,&receipt->categories[intent->category])?
++  R39_OK:R39_OVER_LIMIT;
++}
++static int r422_plan(R40Local *l,unsigned category,uint64_t object,
++ uint64_t physicalBytes,int anonymous){
++ R422MetadataPool *p=&metadata_pool422;
++ if(!l||!l->initialized||l->issuer!=&engine39||!r39_owner(&engine39)||
++  category>=10||!object||p->pending.state||p->guardian!=getpid()||
++  l->namespaceEpoch!=p->receipt.epoch||l->namespaceId!=p->receipt.namespaceId||
++  l->namespaceGeneration!=p->receipt.generation||
++  p->state==R422_META_QUARANTINED)return R39_BAD_STATE;
++ const R40FilePlan *f=&l->plans[category];
++ const R403StorageSite *site=&r403_sites[category];
++ if(!l->metadataReserved||!l->journalReady||!r422_provider_ready(l->namespaceEpoch)||
++  !r422_metadata_verify(&p->receipt,p->root.fd,p->receipt.epoch,p->receipt.sourceHash)||
++  f->category!=category||f->sourceToken!=site->token||!f->sourceHash||
++  !r403_site_hash(site)||strcmp(f->sourceHash,r403_site_hash(site))||
++  f->evidence!=R40_ALL||f->dimensionEvidence!=R40_ALL||
++  !f->metadataBytes||!f->inodes||!f->maximumObjects||
++  !f->providerCow||!f->providerSnapshots||!f->providerReplication||
++  (!anonymous&&!f->directoryEntries)||!f->maximumBytes||
++  !physicalBytes||physicalBytes>f->maximumBytes)return R39_CAPACITY_UNKNOWN;
++ uint64_t rounded;
++ if(anonymous)rounded=physicalBytes; /* existing SHM memfd fixed capacity */
++ else{
++  struct statvfs fs;
++  if(fstatvfs(l->root,&fs)||!r39_round(physicalBytes,fs.f_frsize,&rounded))
++   return R39_BAD_STATE;
++ }
++ R422MetadataSlot next={.object=object,.fd=-1,.bytes=physicalBytes,.rounded=rounded,
++  .metadata=f->metadataBytes,.inodes=f->inodes,
++  .entries=anonymous?0:f->directoryEntries,.namespaceId=l->namespaceId,
++  .generation=l->namespaceGeneration,.epoch=l->namespaceEpoch,.category=category,
++  .sourceToken=f->sourceToken,.state=R422_META_RESERVED,.anonymous=(unsigned)anonymous,
++  .dimensionEvidence=R40_ALL,.referenceUnknown=1,
++  .parentDev=l->dev,.parentIno=l->ino,.parentMount=l->mount};
++ if(!r40_add(rounded,next.metadata,&next.chargedStorage))return R39_OVER_LIMIT;
++ if(anonymous)next.memory=next.chargedStorage;
++ R40ProviderQuantity used,q={rounded,next.metadata,next.inodes,next.entries};
++ if(!r422_dimensions_used(category,&used))return R39_CAPACITY_UNKNOWN;
++ if(!r422_dimensions_fit(&used,&q,&p->receipt.categories[category]))return R39_OVER_LIMIT;
++ p->pending=next;return R39_OK;
++}
++static void r422_cancel_unissued(void){
++ /* Cancels ONLY an unissued intent. A committed obligation is never undone. */
++ if(!metadata_pool422.pending.reservation)
++  memset(&metadata_pool422.pending,0,sizeof(metadata_pool422.pending));
++}
++static int r422_reserve_hook(R39Ledger *l,unsigned index,const R39Obligation *next){
++ if(l!=&engine39||!next||index>=R39_SLOTS)return R39_BAD_STATE;
++ R422MetadataPool *p=&metadata_pool422;
++ if(p->guardian!=getpid()||p->state==R422_META_QUARANTINED)
++  return R39_CAPACITY_UNKNOWN;
++ unsigned storage=0;for(unsigned c=0;c<10;c++)storage|=next->bytes[R39_STORAGE][c]!=0;
++ if(!storage)return R39_OK; /* no metadata claim for pure memory obligations */
++ if(!r422_provider_ready(p->receipt.epoch)||
++  p->receipt.expires<=(uint64_t)time(NULL))return R39_CAPACITY_UNKNOWN;
++ R422MetadataSlot *slot=&p->slots[R422_BOOTSTRAP_SLOTS+index];
++ if(slot->reservation&&slot->state!=R422_META_RELEASED)return R39_BAD_STATE;
++ R40ProviderQuantity used;
++ if(p->pending.state!=R422_META_RESERVED)return R39_CAPACITY_UNKNOWN;
++ if(!r422_dimensions_used(p->pending.category,&used))return R39_CAPACITY_UNKNOWN;
++ int rc=r422_candidate(index,next,&p->pending,&p->receipt,&used);if(rc)return rc;
++ *slot=p->pending;slot->reservation=next->id;
++ memset(&p->pending,0,sizeof(p->pending));return R39_OK;
++}
++static void r422_quarantine_hook(R39Ledger *l,const R39Obligation *held){
++ R422MetadataSlot *s=r422_dynamic_slot(l,held->id);
++ if(s&&s->reservation==held->id){s->state=R422_META_QUARANTINED;s->referenceUnknown=1;}
++}
++static int r422_terminal_hook(R39Ledger *l,const R39Obligation *held){
++ R422MetadataPool *p=&metadata_pool422;
++ R422MetadataSlot *s=r422_dynamic_slot(l,held->id);
++ unsigned storage=0;for(unsigned c=0;c<10;c++)storage|=held->bytes[R39_STORAGE][c]!=0;
++ if(!storage)return R39_OK;
++ if(!s||s->reservation!=held->id||s->epoch!=held->actorEpoch||
++  s->object!=held->object||s->state!=R422_META_LOCAL_RETIRED||
++  s->dimensionEvidence!=R40_ALL||!s->checkpoint||s->fd!=-1||
++  s->namespaceId!=p->receipt.namespaceId||s->generation!=p->receipt.generation||
++  s->epoch!=p->receipt.epoch||
++  provider40.state!=R40_PROVIDER_RELEASED||
++  strcmp(provider40.reservation.volume,p->receipt.providerVolume)||!p->terminal||
++  p->terminal(s)!=R40_REFS_NONE)return R39_BAD_STATE;
++ /* The only caller is r39_destroyed AFTER complete accounting validation.
++  * No close/release is retried and no metadata count is separately decremented. */
++ s->state=R422_META_RELEASED;s->referenceUnknown=0;return R39_OK;
++}
++static const R39Lifecycle r422_lifecycle={
++ r422_reserve_hook,r422_quarantine_hook,r422_terminal_hook};
++static int r422_checkpoint(R40Local *,R40LocalObject *,unsigned);
++static int r422_bind(R40Local *l){
++ if(!l||l->issuer!=&engine39||!l->initialized||!l->journalReady||
++  l->namespaceId!=metadata_pool422.receipt.namespaceId||
++  l->namespaceGeneration!=metadata_pool422.receipt.generation||
++  l->namespaceEpoch!=metadata_pool422.receipt.epoch)return R39_BAD_STATE;
++ if(l->durable==r422_checkpoint)
++  return metadata_pool422.namespaceDurable?R39_OK:R39_BAD_STATE;
++ if(!l->durable||metadata_pool422.namespaceDurable)return R39_BAD_STATE;
++ int rc=r39_bind_lifecycle(&engine39,&r422_lifecycle);if(rc)return rc;
++ metadata_pool422.namespaceDurable=l->durable;l->durable=r422_checkpoint;
++ return R39_OK;
++}
++static int r422_object_physical(R40Local *l,R40LocalObject *o){
++ if(!l||!o)return 0;
++ R422MetadataSlot *s=r422_dynamic_slot(l->issuer,o->reservation);
++ if(!s||s->reservation!=o->reservation||s->object!=o->generation||
++  s->epoch!=o->epoch||s->state!=R422_META_RESERVED||s->anonymous||
++  s->namespaceId!=l->namespaceId||s->generation!=l->namespaceGeneration||
++  s->parentDev!=l->dev||s->parentIno!=l->ino||s->parentMount!=l->mount||
++  s->sourceToken!=o->sourceToken||!r40_local_identity(l,o))return 0;
++ s->dev=o->dev;s->ino=o->ino;s->mount=o->mount;s->fd=o->fd;
++ memcpy(s->leaf,o->name,sizeof(o->name));s->state=R422_META_PHYSICAL;return 1;
++}
++static int r422_checkpoint(R40Local *l,R40LocalObject *o,unsigned phase){
++ if(!l||!o||!metadata_pool422.namespaceDurable)return 0;
++ R422MetadataSlot *s=r422_dynamic_slot(l->issuer,o->reservation);
++ if(!s||s->reservation!=o->reservation||s->epoch!=o->epoch||
++  s->namespaceId!=l->namespaceId||s->generation!=l->namespaceGeneration||
++  (s->state==R422_META_QUARANTINED&&phase!=R402_QUARANTINED)||
++  s->state==R422_META_RELEASED)return 0;
++ if(phase==R402_MATERIALIZED&&s->state!=R422_META_PHYSICAL)return 0;
++ if(phase==R402_SYNC_COMMITTED&&s->state!=R422_META_CONSUMED&&
++  s->state!=R422_META_SETTLED&&s->state!=R422_META_LOCAL_RETIRED)return 0;
++ if(phase==R402_LOCAL_RELEASED&&(o->fd!=-1||
++  (s->state!=R422_META_SETTLED&&s->state!=R422_META_LOCAL_RETIRED)))return 0;
++ if(phase==R402_OBJECT_CREATED&& !r422_object_physical(l,o))return 0;
++ if(!metadata_pool422.namespaceDurable(l,o,phase)){
++  (void)r39_quarantine(l->issuer,o->reservation);return 0;
++ }
++ s->checkpoint=metadata_pool422.sequence;
++ if(phase==R402_MATERIALIZED)s->state=R422_META_CONSUMED;
++ if(phase==R402_SYNC_COMMITTED&&s->state!=R422_META_LOCAL_RETIRED)
++  s->state=R422_META_SETTLED;
++ if(phase==R402_LOCAL_RELEASED){
++  s->fd=-1;s->state=R422_META_LOCAL_RETIRED;
++ }
++ return 1;
++}
++static int r422_retired(R40Local *l,R40LocalObject *o){
++ if(!l||!o)return 0;
++ uintptr_t address=(uintptr_t)o,first=(uintptr_t)l->objects;
++ if(address<first||address>=first+sizeof(l->objects)||(address-first)%sizeof(*o))
++  return 0;
++ size_t i=(address-first)/sizeof(*o);
++ R422MetadataSlot *s=r422_dynamic_slot(l->issuer,o->reservation);
++ if(!s||s->reservation!=o->reservation||
++  s->object!=o->generation||s->epoch!=o->epoch||o->fd!=-1||
++  l->phases[i]!=R402_LOCAL_RELEASED||s->state==R422_META_QUARANTINED)return 0;
++ s->fd=-1;s->state=R422_META_LOCAL_RETIRED;s->checkpoint=metadata_pool422.sequence;
++ return 1; /* no r39_destroyed: all-reference/provider proof still required */
++}
++static int r422_anonymous_settled(uint64_t reservation,uint64_t object,uint64_t epoch,
++ uint64_t ns,uint64_t generation,int fd,uint64_t dev,uint64_t ino,uint64_t mount){
++ R422MetadataSlot *s=r422_dynamic_slot(&engine39,reservation);
++ if(!s||s->reservation!=reservation||s->object!=object||s->epoch!=epoch||
++  s->namespaceId!=ns||s->generation!=generation||s->state!=R422_META_RESERVED||
++  !s->anonymous||s->category!=R39_SHM||fd<0||!metadata_pool422.sequence)return 0;
++ /* Actual SHM caller has just checked seals, size, blocks and backing identity
++  * and committed the exact reference image. No physical fact comes from IPC. */
++ s->fd=fd;s->dev=dev;s->ino=ino;s->mount=mount;
++ s->checkpoint=metadata_pool422.sequence;s->state=R422_META_SETTLED;return 1;
++}
++static int r422_anonymous_retired(uint64_t reservation,uint64_t object,uint64_t epoch){
++ R422MetadataSlot *s=r422_dynamic_slot(&engine39,reservation);
++ if(!s||s->reservation!=reservation||s->object!=object||s->epoch!=epoch||
++  !s->anonymous||s->state!=R422_META_SETTLED||!metadata_pool422.sequence)return 0;
++ s->fd=-1;s->checkpoint=metadata_pool422.sequence;s->state=R422_META_LOCAL_RETIRED;
++ return 1; /* descriptor/graph disposition only; retains the canonical hold */
++}
++static int r422_recover_inventory(const R403NamespaceImage *im){
++ if(!im||!im->epoch||!im->namespaceId||!im->generation)return 0;
++ R422MetadataPool *p=&metadata_pool422;
++ for(unsigned i=0;i<R39_SLOTS;i++){
++  const R39Obligation *o=&im->ledger.obligations[i];
++  if(o->state!=R39_HELD&&o->state!=R39_QUARANTINED)continue;
++  R422MetadataSlot *s=&p->slots[R422_BOOTSTRAP_SLOTS+i];
++  if(s->reservation&&(s->reservation!=o->id||s->object!=o->object||
++    s->epoch!=o->actorEpoch||s->namespaceId!=im->namespaceId||
++    s->generation!=im->generation))return r422_metadata_poison();
++  if(!s->reservation)*s=(R422MetadataSlot){.reservation=o->id,.object=o->object,
++   .epoch=o->actorEpoch,.namespaceId=im->namespaceId,.generation=im->generation,
++   .fd=-1,.dimensionEvidence=0,.category=R39_CATEGORIES};
++  s->state=R422_META_QUARANTINED;s->referenceUnknown=1;
++ }
++ p->state=R422_META_QUARANTINED;return 1;
++}
++#endif
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.test.c b/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.test.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..ae41ad19da882f75b9bfb06bc53b9feec2b83318
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.test.c
+@@ -0,0 +1,219 @@
++/* Source-bound pure lifecycle model. Includes the real Guardian translation
++ * unit, but never calls its main, opens an FD, starts an actor, calls SQLite,
++ * contacts a provider, or executes native qualification. All fixture ceilings
++ * and terminal callbacks below are TEST DATA, not production authority. */
++#define main guardian_main_NOT_EXECUTED
++#include "inspectionGuardianA27.node.c"
++#undef main
++static unsigned selected,passed;
++#define CHECK(e) do{selected++;if(e)passed++;else fprintf(stderr,"FAIL line %u: %s\n",__LINE__,#e);}while(0)
++static int reference_result,checkpoints,fail_checkpoint;
++static int verifier_NOT_AUTHORITY(R40SignedBytes a,R40SignedBytes b,const char *key,
++ const R40ProviderBody *body,char hash[65]){
++ (void)a;(void)b;(void)key;(void)body;(void)hash;return 0;
++}
++static int terminal_model(const R422MetadataSlot *s){(void)s;return reference_result;}
++static int checkpoint_model(R40Local *l,R40LocalObject *o,unsigned phase){
++ (void)l;(void)o;(void)phase;checkpoints++;
++ if(fail_checkpoint)return 0;
++ metadata_pool422.sequence++;return 1;
++}
++static void reset_model(void){
++ R39Policy policy={0};
++ for(unsigned d=0;d<2;d++){
++  policy.aggregate[d]=(R39Maximum){1000000,256,R39_FINITE};
++  for(unsigned c=0;c<10;c++)policy.category[d][c]=(R39Maximum){1000000,256,R39_FINITE};
++ }
++ r39_init(&engine39,&policy);
++ memset(&metadata_pool422,0,sizeof(metadata_pool422));
++ metadata_pool422.guardian=getpid();metadata_pool422.state=R422_META_SETTLED;
++ metadata_pool422.receipt.epoch=17;metadata_pool422.receipt.namespaceId=23;
++ metadata_pool422.receipt.generation=31;
++ strcpy(metadata_pool422.receipt.providerVolume,"mock-volume");
++ for(unsigned c=0;c<10;c++)
++  metadata_pool422.receipt.categories[c]=(R40ProviderQuantity){10000,100,8,8};
++ memset(&provider40,0,sizeof(provider40));
++ strcpy(provider40.reservation.volume,"mock-volume");
++ provider40.state=R40_PROVIDER_RESERVED;provider40.verify=verifier_NOT_AUTHORITY;
++ memset(provider40.signedHash,'a',64);
++ provider40.reservation.version=1;provider40.reservation.expires=(uint64_t)time(NULL)+60;
++ provider40.reservation.cowSnapshot=provider40.reservation.replicationSnapshot=1;
++ strcpy(provider40.reservation.provider,"model");strcpy(provider40.reservation.workspace,"model");
++ strcpy(provider40.reservation.reservation,"model");strcpy(provider40.reservation.lease,"model");
++ strcpy(provider40.reservation.key,"model");
++ metadata_pool422.receipt.expires=provider40.reservation.expires;
++ reference_result=R40_REFS_UNKNOWN;checkpoints=fail_checkpoint=0;
++}
++static void intent(unsigned category,uint64_t object,int anonymous){
++ metadata_pool422.pending=(R422MetadataSlot){
++  .object=object,.bytes=64,.rounded=64,.metadata=4,.inodes=1,
++  .entries=anonymous?0:1,.epoch=17,.namespaceId=23,.generation=31,
++  .sourceToken=r403_sites[category].token,.category=category,.state=R422_META_RESERVED,
++  .dimensionEvidence=R40_ALL,.anonymous=(unsigned)anonymous,.chargedStorage=68,
++  .memory=anonymous?68:0,.fd=-1,.referenceUnknown=1};
++}
++static int reserve_model(unsigned category,uint64_t object,int anonymous,uint64_t *id){
++ uint64_t q[2][10]={{0}};q[1][category]=68;if(anonymous)q[0][category]=68;
++ return r39_reserve(&engine39,object,17,q,id);
++}
++int main(void){
++ reset_model();
++ CHECK(r39_bind_lifecycle(&engine39,&r422_lifecycle)==R39_OK);
++ CHECK(r39_bind_lifecycle(&engine39,&r422_lifecycle)==R39_OK);
++ CHECK(r39_bind_lifecycle(&engine39,NULL)==R39_BAD_STATE);
++ R39Ledger before=engine39;uint64_t id=0;
++ CHECK(reserve_model(R39_MAIN,41,0,&id)==R39_CAPACITY_UNKNOWN);
++ CHECK(!memcmp(&engine39,&before,sizeof(before))&&id==0); /* pre-effect */
++ intent(R39_MAIN,41,0);
++ CHECK(reserve_model(R39_MAIN,41,0,&id)==R39_OK);
++ CHECK(engine39.charged[1]==68&&id==1);
++ R422MetadataSlot *slot=r422_dynamic_slot(&engine39,id);
++ CHECK(slot&&slot->reservation==id&&slot->inodes==1&&slot->entries==1&&
++  slot->metadata==4&&slot->rounded==64&&slot->state==R422_META_RESERVED);
++ CHECK(metadata_pool422.pending.state==0);
++ before=engine39;intent(R39_MAIN,41,0);uint64_t duplicate=0;
++ CHECK(reserve_model(R39_MAIN,41,0,&duplicate)==R39_BAD_STATE);
++ CHECK(!memcmp(&engine39,&before,sizeof(before)));r422_cancel_unissued();
++ CHECK(r39_destroyed(&engine39,id)==R39_BAD_STATE&&engine39.charged[1]==68);
++ /* No message/unlink/close model can stand in for terminal graph authority. */
++ slot->state=R422_META_LOCAL_RETIRED;slot->fd=-1;slot->checkpoint=5;
++ CHECK(r39_destroyed(&engine39,id)==R39_BAD_STATE);
++ provider40.state=R40_PROVIDER_RELEASED;
++ CHECK(r39_destroyed(&engine39,id)==R39_BAD_STATE);
++ metadata_pool422.terminal=terminal_model;reference_result=R40_REFS_OPEN;
++ CHECK(r39_destroyed(&engine39,id)==R39_BAD_STATE&&engine39.charged[1]==68);
++ reference_result=R40_REFS_UNKNOWN;
++ CHECK(r39_destroyed(&engine39,id)==R39_BAD_STATE);
++ reference_result=R40_REFS_NONE;
++ CHECK(r39_destroyed(&engine39,id)==R39_OK&&engine39.charged[1]==0&&
++  slot->state==R422_META_RELEASED);
++ CHECK(r39_destroyed(&engine39,id)==R39_BAD_STATE&&engine39.charged[1]==0);
++ intent(R39_MAIN,42,0);
++ CHECK(reserve_model(R39_MAIN,42,0,&id)==R39_CAPACITY_UNKNOWN); /* released provider cannot renew itself */
++ reset_model();intent(R39_MAIN,42,0);
++ CHECK(reserve_model(R39_MAIN,42,0,&id)==R39_OK);
++ CHECK(r39_quarantine(&engine39,id)==R39_OK&&slot->state==R422_META_QUARANTINED);
++ CHECK(r39_destroyed(&engine39,id)==R39_BAD_STATE&&engine39.charged[1]==68);
++ R40ProviderQuantity used;
++ CHECK(r422_dimensions_used(R39_MAIN,&used)&&used.bytes==64&&used.metadata==4&&
++  used.inodes==1&&used.entries==1); /* quarantine remains charged */
++ for(unsigned category=0;category<10;category++){
++  reset_model();intent(category,41,0);
++  CHECK(reserve_model(category,41,0,&id)==R39_OK);
++  CHECK(r39_quarantine(&engine39,id)==R39_OK&&r422_dimensions_used(category,&used)&&
++   used.bytes==64&&used.metadata==4&&used.inodes==1&&used.entries==1);
++ }
++ R40ProviderQuantity required[10]={{0}},quantities[10];
++ R40ProviderBody ceilings={0};
++ for(unsigned c=0;c<10;c++)ceilings.categories[c]=(R40ProviderQuantity){64,4,1,1};
++ CHECK(r422_metadata_quantities(required,&ceilings,quantities));
++ CHECK(quantities[R39_OTHER].metadata==4&&quantities[R39_MAIN].inodes==1);
++ required[R39_MAIN].inodes=2;
++ CHECK(!r422_metadata_quantities(required,&ceilings,quantities));
++ required[R39_MAIN].inodes=0;ceilings.categories[R39_MAIN].bytes=UINT64_MAX;
++ CHECK(!r422_metadata_quantities(required,&ceilings,quantities));
++
++ for(unsigned dimension=0;dimension<4;dimension++){
++  reset_model();intent(R39_MAIN,41,0);
++  R40ProviderQuantity *q=&metadata_pool422.receipt.categories[R39_MAIN];
++  if(dimension==0){q->bytes=63;}
++  if(dimension==1){q->metadata=3;}
++  if(dimension==2){q->inodes=0;}
++  if(dimension==3){q->entries=0;}
++  before=engine39;
++  CHECK(reserve_model(R39_MAIN,41,0,&id)==R39_OVER_LIMIT);
++  CHECK(!memcmp(&engine39,&before,sizeof(before)));
++ }
++ reset_model();intent(R39_MAIN,41,0);metadata_pool422.pending.epoch=18;
++ CHECK(reserve_model(R39_MAIN,41,0,&id)==R39_BAD_STATE);
++ metadata_pool422.pending.epoch=17;metadata_pool422.pending.generation=32;
++ CHECK(reserve_model(R39_MAIN,41,0,&id)==R39_BAD_STATE);
++ metadata_pool422.pending.generation=31;metadata_pool422.pending.namespaceId=24;
++ CHECK(reserve_model(R39_MAIN,41,0,&id)==R39_BAD_STATE);
++ metadata_pool422.pending.namespaceId=23;metadata_pool422.pending.sourceToken++;
++ CHECK(reserve_model(R39_MAIN,41,0,&id)==R39_BAD_STATE);
++ intent(R39_MAIN,41,0);metadata_pool422.pending.rounded=UINT64_MAX;
++ CHECK(reserve_model(R39_MAIN,41,0,&id)==R39_OVER_LIMIT);
++ R40ProviderQuantity huge={UINT64_MAX,0,0,0},one={1,0,0,0},ceiling={UINT64_MAX,1,1,1};
++ CHECK(!r422_dimensions_fit(&huge,&one,&ceiling));
++ reset_model();intent(R39_MAIN,41,0);metadata_pool422.pending.dimensionEvidence=0;
++ CHECK(reserve_model(R39_MAIN,41,0,&id)==R39_BAD_STATE);
++ CHECK(engine39.charged[1]==0);
++ reset_model();intent(R39_MAIN,41,0);provider40.verify=NULL;before=engine39;
++ CHECK(reserve_model(R39_MAIN,41,0,&id)==R39_CAPACITY_UNKNOWN);
++ CHECK(!memcmp(&before,&engine39,sizeof(before)));
++ reset_model();intent(R39_MAIN,41,0);metadata_pool422.receipt.expires=1;
++ CHECK(reserve_model(R39_MAIN,41,0,&id)==R39_CAPACITY_UNKNOWN);
++
++ /* Actual journal wrapper: successful intent, failed next checkpoint,
++  * idempotent quarantine and no cleanup-error charge forgiveness. */
++ reset_model();intent(R39_MAIN,41,0);CHECK(reserve_model(R39_MAIN,41,0,&id)==R39_OK);
++ R40Local local={.issuer=&engine39,.namespaceId=23,.namespaceGeneration=31,
++  .namespaceEpoch=17,.initialized=1};
++ local.objects[0]=(R40LocalObject){.reservation=id,.generation=41,.epoch=17,.fd=-1};
++ metadata_pool422.namespaceDurable=checkpoint_model;
++ CHECK(r422_checkpoint(&local,&local.objects[0],R402_INTENT)&&checkpoints==1);
++ CHECK(!r422_checkpoint(&local,&local.objects[0],R402_SYNC_COMMITTED)&&checkpoints==1);
++ r422_dynamic_slot(&engine39,id)->state=R422_META_PHYSICAL; /* modeled physical evidence */
++ CHECK(r422_checkpoint(&local,&local.objects[0],R402_MATERIALIZED));
++ CHECK(r422_checkpoint(&local,&local.objects[0],R402_SYNC_COMMITTED)&&
++  r422_dynamic_slot(&engine39,id)->state==R422_META_SETTLED);
++ fail_checkpoint=1;
++ CHECK(!r422_checkpoint(&local,&local.objects[0],R402_SYNC_COMMITTED));
++ CHECK(r422_dynamic_slot(&engine39,id)->state==R422_META_QUARANTINED&&
++  engine39.charged[1]==68);
++ CHECK(r39_destroyed(&engine39,id)==R39_BAD_STATE);
++ /* Decode is performed by the production caller, not this model. The
++  * recovered image's missing metadata dimensions cannot become authority. */
++ static R403NamespaceImage image;
++ image.epoch=17;image.namespaceId=23;image.generation=31;image.ledger=engine39;
++ CHECK(r422_recover_inventory(&image));
++ CHECK(metadata_pool422.state==R422_META_QUARANTINED&&engine39.charged[1]==68);
++ CHECK(reserve_model(R39_MAIN,42,0,&duplicate)==R39_CAPACITY_UNKNOWN);
++ CHECK(!r422_recover_inventory(NULL));
++
++ reset_model();intent(R39_SHM,41,1);CHECK(reserve_model(R39_SHM,41,1,&id)==R39_OK);
++ metadata_pool422.sequence=7;
++ CHECK(r422_anonymous_settled(id,41,17,23,31,900,1,2,3));
++ CHECK(!r422_anonymous_settled(id,41,17,23,32,900,1,2,3));
++ CHECK(r422_anonymous_retired(id,41,17));
++ CHECK(!r422_anonymous_retired(id,41,17)); /* no second retirement */
++ CHECK(engine39.charged[0]==68&&engine39.charged[1]==68);
++ CHECK(r39_destroyed(&engine39,id)==R39_BAD_STATE);
++
++ /* R40 phase-specific admission with modeled finite terms. These are NOT
++  * production maxima; real unproved diagnostic terms remain unchanged. */
++ R40Term terms[2]={{.id="model-copy",.source="test",.function="test",.allocator="model",
++  .admission="model",.destructor="model",.sourceHash=
++  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
++  .payload=64,.metadata=4,.instances=1,.actors=1,.domain=0,.category=0,
++  .phases=1U<<R40_COPY,.evidence=R40_ALL}};
++ terms[1]=terms[0];terms[1].id="model-load";terms[1].payload=128;
++ terms[1].instances=3;terms[1].phases=1U<<R40_LOAD;
++ R40Manifest manifest={.terms=terms,.count=2,.fixedRuntime=1,.fixedMetadata=1,
++  .headroom=1,.hardCeiling=1000,.fixedEvidence=R40_ALL,.inventoryComplete=1};
++ R40Evaluation evaluation;CHECK(r40_evaluate(&manifest,&evaluation)==R39_OK);
++ reset_model();r39_init(&engine39,&evaluation.policy);
++ uint64_t request[2][10]={{32}};
++ CHECK(r40_reserve_request(&engine39,&manifest,R40_BOOTSTRAP,71,17,request,&id)==R39_OVER_LIMIT);
++ CHECK(r40_reserve_request(&engine39,&manifest,R40_COPY,71,17,request,&id)==R39_OK);
++ request[0][0]=40;
++ CHECK(r40_reserve_request(&engine39,&manifest,R40_COPY,72,17,request,&id)==R39_OVER_LIMIT);
++ manifest.inventoryComplete=0;before=engine39;
++ CHECK(r40_reserve_request(&engine39,&manifest,R40_LOAD,72,17,request,&id)==R39_CAPACITY_UNKNOWN);
++ CHECK(!memcmp(&before,&engine39,sizeof(before)));
++ R40Phase phase={.phase=R40_COPY};
++ CHECK(r40_reserve(&engine39,&manifest,&phase,0,72,17,1,&id)==R39_CAPACITY_UNKNOWN);
++ CHECK(r40_reserve(&engine39,NULL,&phase,0,72,17,1,&id)==R39_BAD_STATE);
++ R40Manifest production=production_manifest40();unsigned diagnostics=0;
++ for(unsigned i=0;i<production.count;i++)
++  if(!strcmp(production.terms[i].id,"InspectionAsyncLifetime")||
++   !strcmp(production.terms[i].id,"InspectionFailureIPC")){
++   CHECK(production.terms[i].payload==0&&production.terms[i].evidence!=R40_ALL);
++   diagnostics++;
++  }
++ CHECK(diagnostics==2);
++ printf("selected=%u passed=%u failed=%u skipped=0 cancelled=0\n",
++  selected,passed,selected-passed);
++ return passed!=selected;
++}
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/metadataWiringWave2.node.test.ts b/artifacts/rahal/lib/rawEvidence/persistence/metadataWiringWave2.node.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..349613fc7f12415163f79fc8cf91137ea9dfddc1
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/metadataWiringWave2.node.test.ts
+@@ -0,0 +1,68 @@
++// Static production-wiring assertions, not runtime or native acceptance.
++import {test} from 'node:test';
++import assert from 'node:assert/strict';
++import {readFileSync} from 'node:fs';
++import {createHash} from 'node:crypto';
++const load=(f:string)=>readFileSync(new URL(f,import.meta.url),'utf8');
++const guardian=load('inspectionGuardianA27.node.c');
++const ledger=load('resourceAdmissionA39.node.h');
++const shm=load('guardianSharedA420.node.h');
++const local=load('localStorageA40.node.h');
++const metadata=load('metadataLifecycleWave2.node.h');
++const envelope=load('resourceEnvelopeA40.node.h');
++function order(text:string,...parts:string[]){
++ let at=-1;
++ for(const part of parts){const next=text.indexOf(part,at+1);
++  assert.ok(next>at,`Missing or out-of-order production statement: ${part}`);at=next;}
++}
++test('actual Guardian arms metadata before both file creation producers',()=>{
++ const file=guardian.slice(guardian.indexOf('static int engine_native_create402(const A27Message *m'));
++ order(file,'r422_plan(&local40,m->index','r40_local_create(','r422_cancel_unissued()');
++ const temp=guardian.slice(guardian.indexOf('static int engine_native_temp420(unsigned kind'));
++ order(temp,'r422_plan(&local40,R39_SQLITE_TEMP','r420_local_create_kind(','r422_cancel_unissued()');
++ order(local,'r39_reserve(l->issuer,object,epoch,request,&id)','l->durable(l,o,R402_INTENT)',
++  'o->fd=openat(');
++ order(ledger,'r39_lifecycle->reserve(l,index,&next)','l->obligations[index]=next');
++});
++test('same metadata authority wraps the real bound namespace journal',()=>{
++ order(guardian,'r403_namespace_bind(&local40,&bootstrap403)','r422_bind(&local40)');
++ order(metadata,'metadata_pool422.namespaceDurable=l->durable','l->durable=r422_checkpoint');
++ order(metadata,'static int r422_checkpoint(R40Local *l','metadata_pool422.namespaceDurable(l,o,phase)',
++  's->checkpoint=metadata_pool422.sequence');
++});
++test('SHM reserves before memfd and settles only after identity and journal',()=>{
++ order(shm,'r422_plan(&local40,R39_SHM','r39_reserve(&engine39,generation',
++  'r415_journal(r->object,R402_SYNC_COMMITTED)','syscall(SYS_memfd_create');
++ order(shm,'if(!r420_shared_identity(b)','!r415_journal(r->object,R402_SYNC_COMMITTED)',
++  '!r422_anonymous_settled(');
++ order(shm,'int fd=b->fd;b->fd=-1','if(close(fd))','b->record.descriptorClosed=1',
++  'if(!r415_journal(r->object,R402_SYNC_COMMITTED)','!r422_anonymous_retired(');
++ assert.equal((shm.match(/close\(fd\)/g)??[]).length,1);
++});
++test('recovery adds quarantined metadata inventory only after maintained decoding',()=>{
++ order(guardian,'int decoded=r403_recover_readonly','if(decoded&&inventory)(void)r422_recover_inventory');
++ order(guardian,'int journal=r403_recovery_open','if(journal>0&&recovered)(void)r422_recover_inventory');
++ const recovery=metadata.slice(metadata.indexOf('static int r422_recover_inventory'));
++ assert.ok(recovery.includes('.dimensionEvidence=0'));
++ assert.ok(recovery.includes('p->state=R422_META_QUARANTINED'));
++ assert.ok(!recovery.includes('r39_init(')&&!recovery.includes('r39_destroyed('));
++});
++test('resource requests independently evaluate complete source policy before issuer mutation',()=>{
++ const request=envelope.slice(envelope.indexOf('static inline int r40_reserve_request'));
++ order(request,'r40_evaluate(m,&evaluated)','l->byCategory[d][c]>maximum[d][c]-request[d][c]',
++  'return r39_reserve(');
++ const term=envelope.slice(envelope.indexOf('static inline int r40_reserve(R39Ledger'));
++ order(term,'r40_evaluate(m,&evaluated)','int rc=r39_reserve(');
++ assert.ok(metadata.includes('out->metadata')&&metadata.includes('out->inodes')&&metadata.includes('out->entries'));
++});
++test('terminal authority is private, reference-aware and cannot free quarantined charges',()=>{
++ order(ledger,'if(!o||o->state!=R39_HELD)return R39_BAD_STATE;',
++  'r39_lifecycle->terminal(l,o)','o->state=R39_DESTROYED');
++ const terminal=metadata.slice(metadata.indexOf('static int r422_terminal_hook'),
++  metadata.indexOf('static const R39Lifecycle'));
++ assert.ok(terminal.includes('R422_META_LOCAL_RETIRED')&&terminal.includes('R40_PROVIDER_RELEASED')&&
++  terminal.includes('p->terminal(s)!=R40_REFS_NONE'));
++ assert.ok(!metadata.includes('close(')&&!metadata.includes('unlink('));
++});
++console.log('STATIC_WIRING_INPUT_SHA256',createHash('sha256')
++ .update(guardian).update(ledger).update(shm).update(local).update(metadata).update(envelope).digest('hex'));
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/resourceAdmissionA39.node.h b/artifacts/rahal/lib/rawEvidence/persistence/resourceAdmissionA39.node.h
+index fbedc0847b3fcf2975b1ee00a0f7c977d4b77714..b8593b3d727b602a435292b899e2c55d0e88a901 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/resourceAdmissionA39.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceAdmissionA39.node.h
+@@ -30,12 +30,30 @@ typedef struct {
+   uint64_t byCategory[R39_DOMAINS][R39_CATEGORIES],instances[R39_DOMAINS][R39_CATEGORIES];
+   R39Policy policy;R39Obligation obligations[R39_SLOTS];
+ } R39Ledger;
++/* Guardian-private hooks into the EXISTING metadata authority. No second
++ * issuer and no change to the frozen ledger/journal representation. Bind once
++ * after bootstrap, before native object creation. Reserve runs after all R39
++ * checks but before the atomic commit; quarantine never forgives charges. */
++typedef struct {
++  int (*reserve)(R39Ledger *,unsigned,const R39Obligation *);
++  void (*quarantine)(R39Ledger *,const R39Obligation *);
++  int (*terminal)(R39Ledger *,const R39Obligation *);
++} R39Lifecycle;
++static R39Ledger *r39_lifecycle_issuer;
++static const R39Lifecycle *r39_lifecycle;
+ static inline void r39_init(R39Ledger *l,const R39Policy *p){
+   memset(l,0,sizeof(*l));l->magic=0x5233394c;l->version=1;l->guardian=getpid();l->policy=*p;
+ }
+ static inline int r39_owner(const R39Ledger *l){
+   return l->magic==0x5233394c&&l->version==1&&l->guardian==getpid();
+ }
++static inline int r39_bind_lifecycle(R39Ledger *l,const R39Lifecycle *hooks){
++  if(!l||!r39_owner(l)||!hooks||!hooks->reserve||!hooks->quarantine||!hooks->terminal)
++    return R39_BAD_STATE;
++  if(r39_lifecycle)
++    return r39_lifecycle_issuer==l&&r39_lifecycle==hooks?R39_OK:R39_BAD_STATE;
++  r39_lifecycle_issuer=l;r39_lifecycle=hooks;return R39_OK;
++}
+ static inline int r39_complete_policy(const R39Ledger *l){
+   if(!r39_owner(l))return 0;
+   for(unsigned d=0;d<R39_DOMAINS;d++){
+@@ -74,7 +92,11 @@ static inline int r39_reserve(R39Ledger *l,uint64_t object,uint64_t epoch,
+   if(!total[R39_MEMORY]&&!total[R39_STORAGE])return R39_BAD_STATE;
+   if(index==R39_SLOTS||l->sequence==UINT64_MAX)return R39_EXHAUSTED;
+   R39Obligation next={.id=l->sequence+1,.object=object,.actorEpoch=epoch,.state=R39_HELD};
+-  memcpy(next.bytes,request,sizeof(next.bytes));l->obligations[index]=next;l->sequence=next.id;
++  memcpy(next.bytes,request,sizeof(next.bytes));
++  if(r39_lifecycle_issuer==l&&r39_lifecycle){
++    int rc=r39_lifecycle->reserve(l,index,&next);if(rc!=R39_OK)return rc;
++  }
++  l->obligations[index]=next;l->sequence=next.id;
+   for(unsigned d=0;d<R39_DOMAINS;d++){
+     l->charged[d]+=total[d];if(total[d])l->live[d]++;
+     for(unsigned c=0;c<R39_CATEGORIES;c++)if(request[d][c]){
+@@ -90,7 +112,9 @@ static inline R39Obligation *r39_find(R39Ledger *l,uint64_t id){
+ static inline int r39_quarantine(R39Ledger *l,uint64_t id){
+   R39Obligation *o=r39_find(l,id);
+   if(!o||(o->state!=R39_HELD&&o->state!=R39_QUARANTINED))return R39_BAD_STATE;
+-  o->state=R39_QUARANTINED;return R39_OK;
++  o->state=R39_QUARANTINED;
++  if(r39_lifecycle_issuer==l&&r39_lifecycle)r39_lifecycle->quarantine(l,o);
++  return R39_OK;
+ }
+ /* Private native destructor boundary, NOT an exported capability operation.
+  * Quarantine cannot be released by a retry in this process. New recovery must
+@@ -108,6 +132,9 @@ static inline int r39_destroyed(R39Ledger *l,uint64_t id){
+     }
+     if(l->charged[d]<total||(total&&!l->live[d]))return R39_BAD_STATE;
+   }
++  if(r39_lifecycle_issuer==l&&r39_lifecycle){
++    int rc=r39_lifecycle->terminal(l,o);if(rc!=R39_OK)return rc;
++  }
+   for(unsigned d=0;d<R39_DOMAINS;d++){
+     uint64_t total=0;
+     for(unsigned c=0;c<R39_CATEGORIES;c++)if(o->bytes[d][c]){
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/resourceEnvelopeA40.node.h b/artifacts/rahal/lib/rawEvidence/persistence/resourceEnvelopeA40.node.h
+index 38c44368c7c40cd8815fe9ef6a9847a68207cd75..d8f8a09a114f38333fd9aa8ff9a9b074b045b0d5 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/resourceEnvelopeA40.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceEnvelopeA40.node.h
+@@ -106,6 +106,30 @@ static inline int r40_evaluate(const R40Manifest *m,R40Evaluation *out){
+   }
+   out->missingEvidence=0;out->result=R39_OK;return out->result;
+ }
++/* A phase-specific batch uses the same immutable source envelope and R39
++ * issuer. It adds no counters. Global peak caps alone must not authorize an
++ * allocation in a phase where its actual source terms are absent. */
++static inline int r40_reserve_request(R39Ledger *l,const R40Manifest *m,unsigned phase,
++ uint64_t object,uint64_t epoch,const uint64_t request[R39_DOMAINS][R39_CATEGORIES],
++ uint64_t *id){
++ if(!l||!m||!request||!id||!r39_owner(l)||phase>=R40_PHASES)return R39_BAD_STATE;
++ R40Evaluation evaluated;
++ int rc=r40_evaluate(m,&evaluated);if(rc)return rc;
++ if(memcmp(&l->policy,&evaluated.policy,sizeof(l->policy)))return R39_BAD_STATE;
++ uint64_t maximum[R39_DOMAINS][R39_CATEGORIES]={{0}};
++ for(unsigned i=0;i<m->count;i++){
++  const R40Term *t=&m->terms[i];if(!(t->phases&(1U<<phase)))continue;
++  uint64_t unit,count,amount;
++  if(!r40_add(t->payload,t->metadata,&unit)||
++   !r40_mul(t->instances,t->actors,&count)||!r40_mul(unit,count,&amount)||
++   !r40_add(maximum[t->domain][t->category],amount,&maximum[t->domain][t->category]))
++   return R39_OVER_LIMIT;
++ }
++ for(unsigned d=0;d<R39_DOMAINS;d++)for(unsigned c=0;c<R39_CATEGORIES;c++)
++  if(request[d][c]>maximum[d][c]||
++   l->byCategory[d][c]>maximum[d][c]-request[d][c])return R39_OVER_LIMIT;
++ return r39_reserve(l,object,epoch,request,id);
++}
+ /* A phase controller carries no byte counters and grants no capacity. Every
+  * byte remains charged in R39. Term IDs are immutable manifest indices. */
+ typedef struct {unsigned phase;uint16_t term[R39_SLOTS];} R40Phase;
+@@ -123,7 +147,11 @@ static inline int r40_advance(R39Ledger *l,const R40Manifest *m,R40Phase *p,unsi
+ }
+ static inline int r40_reserve(R39Ledger *l,const R40Manifest *m,R40Phase *p,unsigned term,
+   uint64_t object,uint64_t epoch,uint64_t payload,uint64_t *id){
+-  if(!r39_owner(l)||term>=m->count||p->phase>=R40_PHASES)return R39_BAD_STATE;
++  if(!l||!m||!p||!id||!m->terms||!r39_owner(l)||term>=m->count||
++    m->count>R40_TERMS||p->phase>=R40_PHASES)return R39_BAD_STATE;
++  R40Evaluation evaluated;
++  int validated=r40_evaluate(m,&evaluated);if(validated)return validated;
++  if(memcmp(&l->policy,&evaluated.policy,sizeof(l->policy)))return R39_BAD_STATE;
+   const R40Term *t=&m->terms[term];uint64_t cap,amount,limit;unsigned held=0;
+   if(t->evidence!=R40_ALL||!(t->phases&(1U<<p->phase))||payload>t->payload||
+     !r40_add(t->payload,t->metadata,&cap)||!r40_add(payload,t->metadata,&amount)||

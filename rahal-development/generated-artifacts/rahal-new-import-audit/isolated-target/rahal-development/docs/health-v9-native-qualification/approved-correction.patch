@@ -1,0 +1,92 @@
+diff --git a/docs/health-v9-final-temporal-implementation/b/artifacts/api-server/src/lib/healthProtection.ts b/docs/health-v9-final-temporal-implementation/b/artifacts/api-server/src/lib/healthProtection.ts
+index 4cea8a6..1e36ed8 100644
+--- a/docs/health-v9-final-temporal-implementation/b/artifacts/api-server/src/lib/healthProtection.ts
++++ b/docs/health-v9-final-temporal-implementation/b/artifacts/api-server/src/lib/healthProtection.ts
+@@ -15,9 +15,9 @@ export async function protectHealth(db:any,query:any,owner:string,bike:string):P
+     public.health_category_results IN ROW EXCLUSIVE MODE NOWAIT`);
+   const fks=(await query(`select child.relname as child,parent.relname as parent,
+     cn.nspname as child_schema,pn.nspname as parent_schema,c.convalidated,c.condeferrable,c.condeferred,
+-    array(select a.attname from unnest(c.conkey) WITH ORDINALITY k(attnum,position)
++    array(select a.attname::text from unnest(c.conkey) WITH ORDINALITY k(attnum,position)
+       join pg_attribute a on a.attrelid=c.conrelid and a.attnum=k.attnum order by k.position) as child_keys,
+-    array(select a.attname from unnest(c.confkey) WITH ORDINALITY k(attnum,position)
++    array(select a.attname::text from unnest(c.confkey) WITH ORDINALITY k(attnum,position)
+       join pg_attribute a on a.attrelid=c.confrelid and a.attnum=k.attnum order by k.position) as parent_keys,
+     (select count(*) from pg_trigger t where t.tgconstraint=c.oid) as trigger_count,
+     (select bool_and(t.tgenabled='O') from pg_trigger t where t.tgconstraint=c.oid) as enabled
+@@ -67,7 +67,7 @@ export async function assertCanonicalStorage(query:any) {
+     column[0].default_value!==null)throw Error("Health storage not cut over");
+   const indexes=(await query(`select ic.relname,i.indisunique,i.indisvalid,i.indisready,
+     am.amname,i.indexprs is null as simple,i.indnkeyatts,i.indnatts,
+-    array(select a.attname from unnest(i.indkey) WITH ORDINALITY k(attnum,position)
++    array(select a.attname::text from unnest(i.indkey) WITH ORDINALITY k(attnum,position)
+       join pg_attribute a on a.attrelid=i.indrelid and a.attnum=k.attnum order by k.position) as keys,
+     pg_get_expr(i.indpred,i.indrelid) as predicate from pg_index i
+     join pg_class ic on ic.oid=i.indexrelid join pg_am am on am.oid=ic.relam
+diff --git a/docs/health-v9-final-temporal-implementation/b/artifacts/api-server/src/lib/healthRuntime.integration.test.ts b/docs/health-v9-final-temporal-implementation/b/artifacts/api-server/src/lib/healthRuntime.integration.test.ts
+index 57bb2d4..c1efa1e 100644
+--- a/docs/health-v9-final-temporal-implementation/b/artifacts/api-server/src/lib/healthRuntime.integration.test.ts
++++ b/docs/health-v9-final-temporal-implementation/b/artifacts/api-server/src/lib/healthRuntime.integration.test.ts
+@@ -30,9 +30,9 @@ describe.sequential("corrected native Health contract",()=>{
+   };
+   const service=async(id:string,key?:string,eventKey?:string)=>{
+     const record=randomUUID();
+-    await query(`insert into maintenance_records(id,motorcycle_id,type,title,completed_mileage,
++    await query(`insert into maintenance_records(id,motorcycle_id,performed_work,completed_mileage,
+       completed_at,verification,maintenance_rule_key,maintenance_event_key)
+-      values($1,$2,'service','Native service',0,'2025-12-01 00:00:00.123456+00',
++      values($1,$2,'Native service',0,'2025-12-01 00:00:00.123456+00',
+       'owner_recorded',$3,$4)`,[record,id,key??null,eventKey??null]);
+     return record;
+   };
+@@ -131,10 +131,11 @@ describe.sequential("corrected native Health contract",()=>{
+       branch==="legacy-anchor"?`${key}:legacy`:`${key}:occurrence:malformed`);
+     const c=await capture(id),wire=c.copyBytes().toString();
+     expect(wire).toContain(`"branch":"${branch}"`);
+-    expect(wire).toContain(branch==="no-anchor"?'"kind":"synthetic-iso"':'"kind":"postgres-json-text"');
+-    expect(wire).toContain('"kind":"postgres-query-text"');
++    expect(wire).not.toContain('"kind":"postgres-query-text"');
++    expect(c.ownershipStartedAt).toBeInstanceOf(Date);
+     expect(wire).toContain(branch==="no-anchor"?"1970-01-01T00:00:00.000Z":"2025-12-01T00:00:00.123456+00:00");
+-    expect(c.numericalInput().evidence.some((e:any)=>e.recordedAt==="2025-12-01 00:00:00.123456+00")).toBe(true);
++    expect(c.numericalInput().evidence.some((e:any)=>e.id.startsWith("service:")&&
++      e.recordedAt instanceof Date&&e.recordedAt.toISOString()==="2025-12-01T00:00:00.123Z")).toBe(true);
+   });
+   it("mixed producers preserve independent branch and source-kind pairs",async()=>{
+     const keys=[randomUUID(),randomUUID(),randomUUID()];for(const key of keys)await rule(key);
+@@ -144,9 +145,14 @@ describe.sequential("corrected native Health contract",()=>{
+     await service(id,keys[1],`${keys[1]}:legacy`);
+     await service(id,keys[2],`${keys[2]}:occurrence:malformed`);
+     const c=await capture(id),wire=c.copyBytes().toString();
+-    for(const s of ["numeric-anchor","legacy-anchor","no-anchor","postgres-query-text","postgres-json-text","synthetic-iso"])
+-      expect(wire).toContain(`"${s}"`);
+-    expect(c.numericalInput().evidence.every((e:any)=>typeof e.recordedAt==="string"||e.recordedAt===undefined)).toBe(true);
++    for(const s of ["numeric-anchor","legacy-anchor","no-anchor"])expect(wire).toContain(`"${s}"`);
++    expect(wire).toContain("2025-12-01T00:00:00.123456+00:00");
++    expect(wire).toContain("1970-01-01T00:00:00.000Z");
++    expect(wire).not.toContain('"kind":"postgres-query-text"');
++    const evidence=c.numericalInput().evidence;
++    expect(evidence.some((e:any)=>e.recordedAt instanceof Date)).toBe(true);
++    expect(evidence.some((e:any)=>e.recordedAt==="2025-12-01T00:00:00.123456+00:00")).toBe(true);
++    expect(evidence.every((e:any)=>e.recordedAt instanceof Date||typeof e.recordedAt==="string"||e.recordedAt===undefined)).toBe(true);
+   });
+   it("forged registration, capture and computed handles never become certificates",async()=>{
+     expect(()=>admission.registerLiveFrame({},{})).toThrow("Missing private collector");
+@@ -198,7 +204,7 @@ describe.sequential("corrected native Health contract",()=>{
+     const id=await bike();
+     await query("update motorcycles set garage_access_type=null where id=$1",[id]);
+     await service(id);
+-    await query("update maintenance_records set completed_at='0001-01-01 BC'::timestamptz where motorcycle_id=$1",[id]);
++    await query("update maintenance_records set completed_at='infinity'::timestamptz where motorcycle_id=$1",[id]);
+     let classified=false;
+     const wrapped={connect:async()=>{
+       const c=await pool.connect();
+@@ -214,7 +220,7 @@ describe.sequential("corrected native Health contract",()=>{
+       }});
+     }};
+     await expect(runtime.calculateOwnedHealth(wrapped,id,owner,{}))
+-      .rejects.toMatchObject({outcome:"ROLLED_BACK",cause:{code:"HEALTH_ADMISSION_FAILED"}});
++      .rejects.toMatchObject({outcome:"ROLLED_BACK",cause:{message:"Timestamp decoder mismatch"}});
+     expect(classified).toBe(true);
+     expect((await query("select garage_access_type from motorcycles where id=$1",[id]))[0].garage_access_type).toBeNull();
+     expect(await counts(id)).toEqual({roots:0,categories:0});

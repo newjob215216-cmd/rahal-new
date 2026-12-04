@@ -1,0 +1,49 @@
+# A40.16 References and Technical Notes
+
+These sources support implementation decisions. They do not replace the RAHAL Owner Decision Register or LOCKSTEP acceptance contract.
+
+## SQLite VFS and WAL
+
+- SQLite VFS `xOpen` file classes and flags: https://www.sqlite.org/c3ref/vfs.html
+- SQLite `sqlite3_io_methods` versions and SHM methods: https://sqlite.org/c3ref/io_methods.html
+- SQLite WAL and the restricted no-SHM EXCLUSIVE mode: https://www.sqlite.org/wal.html
+- SQLite WAL locking model: https://www.sqlite.org/walformat.html
+- SQLite backup API: https://www.sqlite.org/backup.html
+
+Key implementation implication: normal multi-connection WAL needs version-2 SHM operations (`xShmMap`, `xShmLock`, `xShmBarrier`, `xShmUnmap`). The no-SHM fallback is limited to a single process after EXCLUSIVE locking mode is set before first WAL access; it cannot silently substitute for RAHAL's multi-connection model.
+
+SQLite xOpen may receive MAIN_DB, MAIN_JOURNAL, TEMP_DB, TEMP_JOURNAL, TRANSIENT_DB, SUBJOURNAL, SUPER_JOURNAL or WAL. DELETEONCLOSE and EXCLUSIVE/CREATE semantics also matter. The VFS must explicitly classify or reject each supported case.
+
+## Node.js v26.13
+
+- Node v26.13 API: https://nodejs.org/download/release/v26.13.1/docs/api/sqlite.html
+- Node current source documentation: https://github.com/nodejs/node/blob/main/doc/api/sqlite.md
+- Node deprecation entry for `DatabaseSync` alias and `Database` rename: https://nodejs.org/api/deprecations.html
+
+Node's `DatabaseSync` class was renamed to `Database` in v26.11, and `DatabaseSync` remains a documentation-deprecated alias. The A40.15 package type-check used Node 25.9.5 type definitions that do not expose the renamed runtime `Database` export. Resolve this locally without package or lockfile changes and verify against the frozen v26.13.0 runtime.
+
+## Linux process launch and locking
+
+- `clone(2)` / `clone3(2)`: https://man7.org/linux/man-pages/man2/clone.2.html and https://man7.org/linux/man-pages/man2/clone3.2.html
+- `F_OFD_SETLK(2)`: https://man7.org/linux/man-pages/man2/F_OFD_SETLK.2const.html
+
+`CLONE_VM` shares the address space, while `CLONE_VFORK` suspends the parent until exec or exit. `CLONE_INTO_CGROUP` can place a child in a cgroup v2 at creation when the kernel and permissions allow it. This is a candidate launch mechanism requiring exact kernel/seccomp qualification, not proof by flag name.
+
+OFD locks are attached to the open file description. A duplicate FD shares the same OFD; a fresh `openat()` yields a distinct OFD. Each independent SQLite connection therefore needs its own Guardian-opened description for lock semantics.
+
+## Cloudflare R2 — only if it is the actual provider
+
+- R2 API surfaces: https://developers.cloudflare.com/r2/api/
+- R2 S3-compatible API: https://developers.cloudflare.com/r2/get-started/s3/
+- R2 published limits: https://developers.cloudflare.com/r2/platform/limits/
+
+The public docs describe Workers, S3-compatible and Cloudflare REST APIs and published storage/object limits. They do not establish an application-level signed capacity reservation/release API for RAHAL's bytes, metadata, inodes, entries, replicas or COW snapshots. Do not infer provider authority from S3 access credentials or an unlimited product limit.
+
+## Replit Agent operation
+
+- Agent modes: https://docs.replit.com/references/agent/agent-modes
+- Task Board: https://docs.replit.com/references/agent/task-board
+- Code Optimizations: https://docs.replit.com/references/agent/code-optimizations
+- Build stack: https://docs.replit.com/references/integrations/open-in-replit
+
+Replit mode labels may change; choose the highest-capability mode visible in the active UI. Task Board tasks run in isolated project copies, so use controlled application/reconciliation for overlapping source work.

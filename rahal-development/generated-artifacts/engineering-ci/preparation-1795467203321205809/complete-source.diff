@@ -1,0 +1,1473 @@
+diff --git a/.github/copilot-instructions.md b/.github/copilot-instructions.md
+index 6d55e92..5dadec4 100644
+--- a/.github/copilot-instructions.md
++++ b/.github/copilot-instructions.md
+@@ -7,4 +7,4 @@
+ - Preserve P2.12 predecessor gates and unavailable provider/Oracle/mapping authority. Do not turn skipped checks or external dependencies into PASS.
+ - Changed hashes are expected for approved source edits; require fresh working-snapshot evidence, not historical hash rewrites or unauthorized commits.
+ - Report actionable findings with exact source references. Do not demand unchanged historical suites or unrelated fixes.
+-- Canonical procedures live in `.agents/skills/`; `.github/skills/` contains navigation references, not separately maintained copies.
++- Canonical procedures live in `.agents/skills/`; `.github/skills/` contains exact generated mirrors. Verify them with `python3 scripts/ci/sync_skills.py --check`; never maintain divergent copies.
+diff --git a/.github/actions/rahal-evidence/action.yml b/.github/actions/rahal-evidence/action.yml
+new file mode 100644
+index 0000000..cca5074
+--- /dev/null
++++ b/.github/actions/rahal-evidence/action.yml
+@@ -0,0 +1,18 @@
++name: RAHAL evidence
++description: Bounded, explicit logs and hashes; no databases, environment dumps or arbitrary test directories.
++runs:
++  using: composite
++  steps:
++    - name: Summarize original failures and verify source
++      if: always()
++      shell: bash
++      run: python3 -B scripts/ci/evidence.py finish
++    - name: Upload available evidence even after failure
++      if: always()
++      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
++      with:
++        name: rahal-${{ github.workflow }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
++        path: ${{ env.CI_EVIDENCE_DIR }}/upload
++        if-no-files-found: error
++        retention-days: 7
++        include-hidden-files: false
+diff --git a/.github/actions/rahal-setup/action.yml b/.github/actions/rahal-setup/action.yml
+new file mode 100644
+index 0000000..5acaeb6
+--- /dev/null
++++ b/.github/actions/rahal-setup/action.yml
+@@ -0,0 +1,20 @@
++name: RAHAL ordinary CI setup
++description: Pinned existing Node/pnpm tooling; not the P2.12 qualification runtime.
++runs:
++  using: composite
++  steps:
++    - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
++      with:
++        version: 10.26.1
++        run_install: false
++    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
++      with:
++        node-version: 22.23.5
++        cache: pnpm
++        cache-dependency-path: pnpm-lock.yaml
++    - name: Bind source and tooling before commands
++      shell: bash
++      run: python3 -B scripts/ci/evidence.py begin
++    - name: Frozen dependency install without lifecycle scripts
++      shell: bash
++      run: python3 -B scripts/ci/run.py install
+diff --git a/.github/skills/baseline-and-git-integrity/SKILL.md b/.github/skills/baseline-and-git-integrity/SKILL.md
+new file mode 100644
+index 0000000..1c5d77a
+--- /dev/null
++++ b/.github/skills/baseline-and-git-integrity/SKILL.md
+@@ -0,0 +1,38 @@
++---
++name: baseline-and-git-integrity
++description: Reconcile RAHAL live source, Git identity and historical ZIP evidence without changing Git state or overwriting descendants.
++---
++
++# Baseline and Git integrity
++
++Use the ordinary workspace Git context, preserving inherited write guards.
++Do not run Git through native qualification's sanitized environment or bypass
++a guard if inspection is refused.
++
++Read-only invocation:
++
++```sh
++git --no-optional-locks -c core.fsmonitor=false \
++  -c core.untrackedCache=false -c diff.autoRefreshIndex=false <read-only-command>
++```
++
++Record workspace identity, branch, HEAD, tree, index SHA-256, staged/unstaged
++diffs, untracked paths and time. Never print credential-bearing remote URLs;
++redact userinfo, query and fragment before reporting or storing them.
++
++Treat status paths as candidates: stat-only differences can occur without byte
++changes. Compare HEAD/index/worktree identities before attributing changes.
++Never refresh the index merely to remove misleading status entries.
++
++`scripts/rahal_source_manifest.py` creates fresh, ignored working snapshots
++without Git writes. See `docs/engineering/README.md` for exclusions and limits.
++File hashes prove bytes, not authority, provider identity or qualification.
++
++Reconcile historical packages using ancestry and semantic diffs. Keep archives
++read-only; do not overlay or concatenate them into live source. Preserve
++uncommitted changes and every historical manifest. New hashes after authorized
++edits are expected; creating a commit to bind evidence is not authorized.
++
++Report base/live identity, continuity evidence, actual changed paths, protected
++comparisons and unknowns. Stay in the existing direct-Main workspace unless the
++Owner expressly changes the workflow.
+diff --git a/.github/skills/ci-test-orchestration/SKILL.md b/.github/skills/ci-test-orchestration/SKILL.md
+new file mode 100644
+index 0000000..568cacd
+--- /dev/null
++++ b/.github/skills/ci-test-orchestration/SKILL.md
+@@ -0,0 +1,31 @@
++---
++name: ci-test-orchestration
++description: Discover actual RAHAL check commands and design authorized CI coverage; use for an explicit CI request, not routine source construction.
++---
++
++# CI and check orchestration
++
++Installing this skill does not authorize CI YAML, external execution, secrets,
++dependency installation or rerunning qualification.
++
++Before proposing CI, inspect actual package scripts, lockfiles, toolchain pins,
++native build requirements, existing workflows, service dependencies and the
++current operation-level restrictions. Do not invent commands.
++
++Separate static/compile checks, changed-path regressions, component integration,
++mandatory gate acceptance and device/platform qualification. Preserve exact
++inputs, raw outputs, exit codes and tool identities for each layer.
++
++- Never mark skipped/unsupported checks PASS or swallow failures.
++- Reuse byte-bound successful evidence until its inputs change.
++- Run mandatory integrated acceptance at the prescribed stable-source point.
++- Do not cache mutable databases or treat a cache as qualification evidence.
++- In this Replit workspace do not use Docker, containers or virtual environments.
++  An expressly authorized external CI runner needs separate discovery and
++  disposable services; it must never target live RAHAL databases.
++- No deployment, Main push, migration, provider/R2 access or service restart is
++  implied by CI permission.
++
++For an explicit CI design request return discovered commands, runner/input
++requirements, triggers, evidence retention and unproven boundaries. Create
++workflows only when separately authorized. Do not create one for kit installation.
+diff --git a/.github/skills/gate-slicer/SKILL.md b/.github/skills/gate-slicer/SKILL.md
+new file mode 100644
+index 0000000..5b3ae01
+--- /dev/null
++++ b/.github/skills/gate-slicer/SKILL.md
+@@ -0,0 +1,26 @@
++---
++name: gate-slicer
++description: Map a large authorized RAHAL gate into connected work groups and dependencies without replacing continuous implementation with planning-only checkpoints.
++---
++
++# Gate work grouping
++
++Use `docs/engineering/U2_WORK_BREAKDOWN_TEMPLATE.md` for requirement-to-source
++mapping and `TASK_CARD_TEMPLATE.md` only where a work card adds useful evidence.
++These are not authorization to create task agents, branches or worktrees.
++
++1. Read actual gate requirements and current source before listing gaps.
++2. Map each requirement to its real production caller, implementation gap,
++   exact evidence, shared invariant and local/external dependency.
++3. Group coherent implementation with its actual caller wiring. A helper
++   without required production integration is not a complete work item.
++4. Sequence shared state machines, ABI contracts and overlapping paths.
++   Parallel work requires proven disjoint ownership and delegation permission.
++5. Define bounded source changes, authorized changed-path checks and the
++   mandatory final acceptance point. Do not rerun unchanged historical suites.
++6. Keep external provider/runtime/Oracle dependencies separate and continue
++   independent authorized local construction.
++
++For a planning request return the dependency map without edits. For an
++implementation request use the map internally and keep implementing the active
++unit; do not stop at a plan. Never start a later unit before predecessor closure.
+diff --git a/.github/skills/independent-verification/SKILL.md b/.github/skills/independent-verification/SKILL.md
+new file mode 100644
+index 0000000..0ae2c81
+--- /dev/null
++++ b/.github/skills/independent-verification/SKILL.md
+@@ -0,0 +1,26 @@
++---
++name: independent-verification
++description: Review actual RAHAL source diffs and raw evidence read-only when the Owner requests verification, without trusting implementation summaries.
++---
++
++# Evidence review
++
++Use `docs/engineering/GATE_EVIDENCE_TEMPLATE.md` to bind review criteria to
++source and actual results. This skill alone does not authorize spawning another
++agent, repeating tests or changing source.
++
++1. Read the governing Owner criteria and exact base/live identity.
++2. Compare actual authorized diffs, before-images, untracked additions and
++   protected paths; distinguish source from reports and generated output.
++3. Follow real production callers and state transitions. Synthetic fixtures,
++   unused helpers and blanket refusals do not establish connected behavior.
++4. Inspect raw command logs and current-input bindings. Compile-only evidence
++   cannot prove tests, runtime loading, physical backing or qualification.
++5. Classify each criterion as proven, failed, incomplete, blocked or not run.
++   Preserve genuinely missing provider/Oracle/Owner inputs without inventing
++   authority or using them to hide independent local gaps.
++6. Verify predecessor closure before any claim about a later unit.
++
++Return actionable findings first, with source locations, consequences and
++evidence; then criteria and disposition. Do not merge, commit, change source,
++run unrequested suites or demand unrelated fixes as part of a read-only review.
+diff --git a/.github/skills/owner-authority/SKILL.md b/.github/skills/owner-authority/SKILL.md
+new file mode 100644
+index 0000000..146b169
+--- /dev/null
++++ b/.github/skills/owner-authority/SKILL.md
+@@ -0,0 +1,25 @@
++---
++name: owner-authority
++description: Resolve RAHAL authority when uploaded directives, decisions, historical reports and agent proposals differ; use before changing project scope.
++---
++
++# RAHAL Owner authority
++
++Read `replit.md`, then the actual relevant Owner Decision Register and latest
++explicit directive in `attached_assets/` or its verified historical package.
++A remembered summary or skill is not a replacement for the document.
++
++1. Record source title/date and classify statements as Owner Decision, Accepted
++   Requirement, Proposal, Agent Claim, Source Fact, Evidence or Dependency.
++2. Apply an explicit later supersession; do not silently reconcile conflicting
++   Owner-level instructions. Stop only affected work when no resolution exists.
++3. Distinguish permission to change source from permission to test, launch,
++   qualify, commit, promote, migrate or deploy.
++4. Preserve direct-Main workflow and current source descendants. Do not infer
++   Git branch identity from Replit UI state or create branches/tasks unasked.
++5. Never fabricate provider capacity, operational Guard Oracle approval,
++   runtime identity or Owner-governed semantics.
++
++Report a short table: requirement, actual authority reference, permitted
++operation, unresolved input and consequence. For implementation requests, this
++table supports execution; it is not a planning-only substitute for code.
+diff --git a/.github/skills/p212-u2-sqlite-native/SKILL.md b/.github/skills/p212-u2-sqlite-native/SKILL.md
+new file mode 100644
+index 0000000..d1324b5
+--- /dev/null
++++ b/.github/skills/p212-u2-sqlite-native/SKILL.md
+@@ -0,0 +1,59 @@
++---
++name: p212-u2-sqlite-native
++description: Implement explicitly authorized RAHAL P2.12 U2 Guardian, SQLite VFS, resource, catalog, Owner, Backup and Inspector integration under LOCKSTEP.
++---
++
++# P2.12 U2 construction and evidence
++
++Read `replit.md` and the actual current Owner directive. Historical installation
++continuity is A40.22: U1 CLOSED, U2 OPEN, U3/U4 NOT ACTIVATED. This is not a new
++qualification receipt or a substitute for reconciling the live descendant.
++
++Preserve direct-Main development, all existing source/evidence, Health V9,
++Health V2, Task #8 and Phase 1/2 boundaries. Do not restore an older source ZIP.
++
++## Connected construction
++
++Trace Owner → Guardian authentication → Native Host installation → same-engine
++SQLite VFS registration → actual Owner database opening → Guardian storage.
++Follow real callers for metadata authority, ten-category storage, VFS/SHM
++lifecycle, resource accounting, trusted Inspector, dual-role Backup, physical
++catalog, secondary actors and loader/mapping/COW identity.
++
++Do not confuse:
++- `LOCKSTEP-U2-R3`: physical Guard Catalog;
++- `LOCKSTEP-U2-R4`: Safe Scratch Inspector;
++- `LOCKSTEP-U2-R5`: physical catalog/Inspector acceptance;
++- `RESOURCE-U2-R3`: resource/memory admission;
++- `RESOURCE-U2-R5`: storage reservation/lifecycle.
++
++Keep unreviewed costs UNKNOWN, not zero. A private bootstrap metadata subset
++does not establish whole-engine admission, terminal release or recovery.
++Provider receipts require actual authenticated provenance; local allocations
++are not external capacity. Source Guard drafts are not operational Oracle
++approval. Preserve mapping-device mismatch refusal until exact backing identity
++is proven.
++
++## Runtime and checks
++
++Take exact executable/support/SQLite identity from the governing Owner source,
++not an archive's self-derived digest or stale remembered approval. Do not
++download, substitute or execute mismatching candidates. Record missing approved
++artifacts and continue independent authorized source work.
++
++Compile/static checks, fixture execution, SQLite opens, actor launches and
++integrated acceptance each require the current directive's authorization.
++Use workspace tooling only as tooling, not approved qualification runtime.
++Do not repeat unchanged historical batches or UFFD probes under the same EPERM.
++Run mandatory final acceptance only at the prescribed stable-source point.
++
++No U3/U4 implementation before genuine predecessor closure. Preserve admission
++CLOSED, native materialization REFUSED, capacity NOT_RESERVED and accounting
++incomplete until all controlling evidence permits transition.
++
++## Delivery
++
++Provide connected source changes, complete diffs/before-images, input hashes,
++raw compile/check logs, remaining local versus external/Owner dependencies and
++the actual downloadable source/change ZIP required by the active directive.
++Never infer UNIT CLOSED from partial source or a build.
+diff --git a/.github/workflows/rahal-component.yml b/.github/workflows/rahal-component.yml
+new file mode 100644
+index 0000000..0825b2f
+--- /dev/null
++++ b/.github/workflows/rahal-component.yml
+@@ -0,0 +1,32 @@
++name: RAHAL Component CI
++on:
++  push:
++    branches: [chore/dev-workspace-auth-hardening]
++  workflow_dispatch:
++permissions:
++  contents: read
++concurrency:
++  group: rahal-component-${{ github.ref }}
++  cancel-in-progress: true
++env:
++  CI: "true"
++  NODE_ENV: test
++jobs:
++  component:
++    if: github.ref == 'refs/heads/chore/dev-workspace-auth-hardening'
++    runs-on: ubuntu-24.04
++    timeout-minutes: 20
++    env:
++      CI_EVIDENCE_DIR: generated-artifacts/ci/${{ github.run_id }}-${{ github.run_attempt }}/component
++    steps:
++      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
++        with:
++          persist-credentials: false
++          fetch-depth: 0
++      - uses: ./.github/actions/rahal-setup
++      - name: Explicit changed-component selection
++        run: python3 -B scripts/ci/run.py component
++      - uses: ./.github/actions/rahal-evidence
++        if: always()
++        env:
++          CI_JOB_STATUS: ${{ job.status }}
+diff --git a/.github/workflows/rahal-fast.yml b/.github/workflows/rahal-fast.yml
+new file mode 100644
+index 0000000..343083e
+--- /dev/null
++++ b/.github/workflows/rahal-fast.yml
+@@ -0,0 +1,32 @@
++name: RAHAL Fast CI
++on:
++  push:
++    branches: [chore/dev-workspace-auth-hardening]
++  workflow_dispatch:
++permissions:
++  contents: read
++concurrency:
++  group: rahal-fast-${{ github.ref }}
++  cancel-in-progress: true
++env:
++  CI: "true"
++  NODE_ENV: test
++jobs:
++  fast:
++    if: github.ref == 'refs/heads/chore/dev-workspace-auth-hardening'
++    runs-on: ubuntu-24.04
++    timeout-minutes: 20
++    env:
++      CI_EVIDENCE_DIR: generated-artifacts/ci/${{ github.run_id }}-${{ github.run_attempt }}/fast
++    steps:
++      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
++        with:
++          persist-credentials: false
++          fetch-depth: 0
++      - uses: ./.github/actions/rahal-setup
++      - name: Types, existing lint, architecture and mapped pure checks
++        run: python3 -B scripts/ci/run.py fast
++      - uses: ./.github/actions/rahal-evidence
++        if: always()
++        env:
++          CI_JOB_STATUS: ${{ job.status }}
+diff --git a/.github/workflows/rahal-integration.yml b/.github/workflows/rahal-integration.yml
+new file mode 100644
+index 0000000..a79455d
+--- /dev/null
++++ b/.github/workflows/rahal-integration.yml
+@@ -0,0 +1,44 @@
++name: RAHAL Integration CI
++on:
++  push:
++    branches: [chore/dev-workspace-auth-hardening]
++  workflow_dispatch:
++permissions:
++  contents: read
++concurrency:
++  group: rahal-integration-${{ github.ref }}
++  cancel-in-progress: true
++env:
++  CI: "true"
++  NODE_ENV: test
++jobs:
++  integration:
++    if: github.ref == 'refs/heads/chore/dev-workspace-auth-hardening'
++    runs-on: ubuntu-24.04
++    timeout-minutes: 45
++    services:
++      postgres:
++        image: postgres:16
++        env:
++          POSTGRES_USER: postgres
++          POSTGRES_PASSWORD: ci_fixture_only
++          POSTGRES_DB: rahal_ci
++        ports: ["5432:5432"]
++        options: >-
++          --health-cmd "pg_isready -U postgres -d rahal_ci"
++          --health-interval 10s --health-timeout 5s --health-retries 10
++    env:
++      CI_EVIDENCE_DIR: generated-artifacts/ci/${{ github.run_id }}-${{ github.run_attempt }}/integration
++      CI_DATABASE_URL: postgresql://postgres:ci_fixture_only@127.0.0.1:5432/rahal_ci
++    steps:
++      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
++        with:
++          persist-credentials: false
++          fetch-depth: 0
++      - uses: ./.github/actions/rahal-setup
++      - name: Existing suites with localhost-only disposable PostgreSQL
++        run: python3 -B scripts/ci/run.py integration
++      - uses: ./.github/actions/rahal-evidence
++        if: always()
++        env:
++          CI_JOB_STATUS: ${{ job.status }}
+diff --git a/.github/workflows/rahal-regression.yml b/.github/workflows/rahal-regression.yml
+new file mode 100644
+index 0000000..81cf697
+--- /dev/null
++++ b/.github/workflows/rahal-regression.yml
+@@ -0,0 +1,45 @@
++name: RAHAL Scheduled Regression
++on:
++  schedule:
++    - cron: "23 2 * * 1"
++  workflow_dispatch:
++permissions:
++  contents: read
++concurrency:
++  group: rahal-regression
++  cancel-in-progress: false
++env:
++  CI: "true"
++  NODE_ENV: test
++jobs:
++  regression:
++    if: github.event_name == 'schedule' || github.ref == 'refs/heads/chore/dev-workspace-auth-hardening'
++    runs-on: ubuntu-24.04
++    timeout-minutes: 60
++    services:
++      postgres:
++        image: postgres:16
++        env:
++          POSTGRES_USER: postgres
++          POSTGRES_PASSWORD: ci_fixture_only
++          POSTGRES_DB: rahal_ci
++        ports: ["5432:5432"]
++        options: >-
++          --health-cmd "pg_isready -U postgres -d rahal_ci"
++          --health-interval 10s --health-timeout 5s --health-retries 10
++    env:
++      CI_EVIDENCE_DIR: generated-artifacts/ci/${{ github.run_id }}-${{ github.run_attempt }}/regression
++      CI_DATABASE_URL: postgresql://postgres:ci_fixture_only@127.0.0.1:5432/rahal_ci
++    steps:
++      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
++        with:
++          ref: chore/dev-workspace-auth-hardening
++          persist-credentials: false
++          fetch-depth: 0
++      - uses: ./.github/actions/rahal-setup
++      - name: Supported full regression without retrying failures
++        run: python3 -B scripts/ci/run.py regression
++      - uses: ./.github/actions/rahal-evidence
++        if: always()
++        env:
++          CI_JOB_STATUS: ${{ job.status }}
+diff --git a/.github/workflows/rahal-u2-qualification.yml b/.github/workflows/rahal-u2-qualification.yml
+new file mode 100644
+index 0000000..a3ed9d3
+--- /dev/null
++++ b/.github/workflows/rahal-u2-qualification.yml
+@@ -0,0 +1,35 @@
++name: RAHAL U2 Qualification Readiness
++on:
++  workflow_dispatch:
++permissions:
++  contents: read
++concurrency:
++  group: rahal-u2-qualification
++  cancel-in-progress: false
++jobs:
++  readiness:
++    if: github.ref == 'refs/heads/chore/dev-workspace-auth-hardening'
++    runs-on: ubuntu-24.04
++    timeout-minutes: 5
++    env:
++      CI_EVIDENCE_DIR: generated-artifacts/ci/${{ github.run_id }}-${{ github.run_attempt }}/u2-readiness
++    steps:
++      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
++        with:
++          persist-credentials: false
++          fetch-depth: 0
++      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
++        with:
++          version: 10.26.1
++          run_install: false
++      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
++        with:
++          node-version: 22.23.5
++      - name: Record ordinary tooling identity, not qualification identity
++        run: python3 -B scripts/ci/evidence.py begin
++      - name: Refuse incomplete U2 acceptance prerequisites
++        run: python3 -B scripts/ci/run.py qualification
++      - uses: ./.github/actions/rahal-evidence
++        if: always()
++        env:
++          CI_JOB_STATUS: ${{ job.status }}
+diff --git a/docs/engineering/CONTINUOUS_TESTING.md b/docs/engineering/CONTINUOUS_TESTING.md
+new file mode 100644
+index 0000000..1b102ff
+--- /dev/null
++++ b/docs/engineering/CONTINUOUS_TESTING.md
+@@ -0,0 +1,189 @@
++# RAHAL continuous testing — prepared, not activated
++
++Authority: Owner's “GitHub Actions Continuous Testing Integration” directive in
++`attached_assets/Pasted--RAHAL-GitHub-Actions-Continuous-Testing-Integration-Ow_1795466965090.txt`.
++It explicitly authorizes exact generated `.github/skills` mirrors, superseding
++the previous navigation-only/canonical-location operation. Canonical instructions
++remain unchanged in `.agents/skills`; no Owner Authority text is replaced.
++
++## Live baseline and remote inventory at preparation
++
++- Development workspace branch: `chore/dev-workspace-auth-hardening`.
++- HEAD: `f11aff5278e7f3a2d4e8426588b926c24db6a0dc`.
++- Tree: `10929c30a1fb211ae031673ebff70d00cc9882e5`.
++- Working tree was clean before CI preparation.
++- Configured origin: `https://github.com/newjob215216-cmd/rahal.git`.
++  Effective authenticated Git transport uses `github.replit.internal`.
++- Authenticated GitHub API: default `main` at
++  `f53eabb3c6a552b603d9d169a146281a765d2f86`; matching development branch at
++  `8f3e914f54e0fe3b289433235d2bf758c49026db`.
++- GitHub reported zero workflows and zero runs. Therefore there are no current
++  GitHub CI failure receipts. Historical local type errors are not reclassified
++  as current CI results; no full local API typecheck was repeated.
++- The baseline is not synchronized with GitHub. No CI workflow is activated by
++  preparing these local files. No commit, push, dispatch or repository setting
++  was performed.
++
++## Tool and command discovery
++
++`scripts/ci/commands.json` is the machine-readable command inventory used by the
++runner and static validator. Existing package scripts are used without editing
++package manifests or the lockfile.
++
++| Area | Existing command or source | Scope / caveat |
++|---|---|---|
++| Package manager | pnpm **10.26.1**, `pnpm-lock.yaml` lockfile format 9 | Observed installed pnpm; no root `packageManager`/`engines` field |
++| Ordinary Node | **22.23.5** | Observed installed Node; `.replit` module is `nodejs-22`; not U2's runtime |
++| Install | `pnpm install --frozen-lockfile --ignore-scripts` | No lock updates or lifecycle scripts; no local install performed |
++| Types | `pnpm run typecheck` | Existing Expo-location build, library TS build and workspace no-emit checks; failures are preserved |
++| Lint | `pnpm --filter expo-location run lint` | Only discovered package lint entry point; not a workspace-wide lint claim |
++| Format | No configured repository check discovered | Reported NOT_CONFIGURED; no invented formatter/dependency |
++| Architecture | `pnpm run verify:architecture` | Existing generated-API drift plus migration-journal verification, not proof of all product architecture invariants |
++| Source integrity | Existing `scripts/rahal_source_manifest.py` | Explicit scoped SHA-256 snapshot before commands, exact verification afterward |
++| Skill integrity | `python3 scripts/ci/sync_skills.py --check` | Exact byte equality, six approved names, unexpected mirror files fail |
++| Metadata | `node scripts/ci/validate.mjs` | Parses five workflows/two composite actions, action pins, referenced scripts/tests |
++| Tooling regression | Two Python unittest discovery commands in `commands.json` | Manifest and CI tooling only, no application execution |
++| API component | Existing Vitest, explicitly selected storage tests | SDK mocks and localhost HTTP/TLS fixtures; no live R2 |
++| API map unit | `pnpm --filter @workspace/api-server run test:phase13` | Existing mocked-provider suite |
++| Mobile pure tests | Existing `test:gps`, `test:history`, `test:health`, `test:passport` | Exact changed-prefix mapping; run in Fast, not repeated in Component |
++| PostgreSQL integration | Existing API `test`, `test:integration`, phase14–18, knowledge and curated-catalog scripts | Sequential in one isolated service job; exact list in `commands.json` |
++| Scheduled ordinary regression | Above integration suites; mobile `test`, `test:startup`, `test:server`; control-center `test:localization`; type/lint/architecture/mirror checks; storage/maps | Supported ordinary coverage only; excludes native qualification and live/device suites |
++| SQLite/native build | `scripts/p212/build-a422.py` | Existing source-bound build driver; requires retained approved inputs, not portable to a fresh runner as-is; NOT RUN |
++| SQLite/native tests | `repository.test.ts`, `recovery.test.ts`, `sqlite.node.test.ts`, `qualification.node.test.ts`, `resourceProofA33.node.test.ts` | Existing files cover transaction/rollback/recovery/idempotency/concurrency/accounting, but require approved engine/runtime; NOT RUN |
++| Historical native driver | `qualificationRunA29.node.py --execute --out <unique-output>` | Partial historical runner with explicit unexecuted prerequisites; NOT a complete current U2 acceptance command |
++
++The static validator proves command/script/file references exist, not that a
++suite will pass on GitHub. Dependency installation, lint, code generation,
++application tests, native builds and PostgreSQL were not executed locally.
++
++## Five workflows and execution policy
++
++| File | Trigger / selection | Timeout | Cancellation |
++|---|---|---:|---|
++| `rahal-fast.yml` | Every development-branch push; manual dispatch on that branch | 20 min | Superseded same-ref run cancelled |
++| `rahal-component.yml` | Same; selected storage checks plus explicit native readiness failure when native/shared inputs require it | 20 min | Same |
++| `rahal-integration.yml` | Same; integration selection from actual changed paths; docs-only reports NOT_APPLICABLE | 45 min | Same |
++| `rahal-u2-qualification.yml` | Manual only, development branch | 5 min | Never automatically cancels an earlier run |
++| `rahal-regression.yml` | Weekly Monday 02:23 UTC; manual development dispatch | 60 min | Serial, no cancellation |
++
++No push path filters are used. Each eligible workflow starts and reports its
++selection, so a path filter cannot strand a required status. A missing push base
++fails selection instead of silently reducing coverage. A new branch or manual
++dispatch selects all supported components conservatively.
++
++The scheduled workflow explicitly checks out the approved development branch.
++**GitHub only schedules workflows present on the default branch.** Manual
++`workflow_dispatch` also requires the workflow to exist on the default branch.
++No default-branch integration is authorized here; schedules/dispatch cannot be
++claimed active before that separate decision and remote verification.
++
++## PostgreSQL isolation
++
++The existing `.replit` module identifies PostgreSQL **16**. Integration and
++regression use `postgres:16`, with a disposable runner-local service and no
++production credentials. This major-version image tag remains mutable; pinning
++a reviewed platform-specific digest is a remaining reproducibility improvement,
++not an invented exact server patch version.
++
++The only allowed base URL is the literal CI localhost service on port 5432,
++database `rahal_ci`, user `postgres`. It is supplied as `CI_DATABASE_URL`, never
++as a repository secret. The runner strips inherited live database/token/secret
++variables and injects `DATABASE_URL`/`MIGRATION_DATABASE_URL` only after validation.
++The existing `phase1Harness.ts` creates unique `phase1_test_*` databases, applies
++the committed migrations there, and destroys those fixtures. No migration is
++run against development/production data, and no local database is contacted.
++
++## U2 qualification is deliberately NOT READY
++
++The requested complete acceptance workflow cannot be truthfully wired yet:
++
++1. U2 source is incomplete/OPEN; final mandatory acceptance is not eligible.
++2. The approved Node 26.13.0 executable/support identities in `commands.json`
++   are not available on a fresh GitHub-hosted runner. No download/substitution
++   is authorized. Ordinary Node 22 is never used for U2 tests.
++3. Existing native build inputs reference retained workspace paths and source
++   receipts. The historical A29 runner is not a complete current acceptance
++   entry point.
++4. Kernel/mapping/COW/provider provenance and the existing Replit-only
++   qualification boundary remain unresolved for external hosted execution.
++
++The manual workflow records these blockers and **fails readiness** without
++launching Guardian/Owner, opening SQLite or running qualification. It does not
++contain an invented acceptance driver, issue closure or make a successful check
++stand in for Owner acceptance. Its current name accurately says “Readiness.”
++It must be extended only after real prerequisites and the accepted complete
++command exist. Native Component selection likewise reports BLOCKED rather than
++running substitute tests. Scheduled ordinary regression explicitly reports
++excluded native coverage; a green ordinary run is not full P2.12 coverage.
++
++## Evidence, failure triage and security
++
++- Per-command exit status, elapsed time, redacted original stdout/stderr,
++  log hashes, selected commands/paths and original failures are retained.
++- No retries. Timeouts terminate the command process group and remain failures.
++- Failure classification uses the requested seven categories as **provisional
++  suggestions**, not authoritative diagnoses. No expected result/test is changed.
++- No `test-failure-triage` skill was present in the installed project/provided
++  skill inventories. The recorder provides initial triage without claiming that
++  missing skill was integrated.
++- Existing runner-native reports remain in the captured original logs. Only the
++  explicit evidence directory is uploaded, not broad application report trees,
++  databases, private records, `.env`, credentials or arbitrary build outputs.
++  No native binaries exist to upload because native build/qualification is blocked.
++- Artifacts: seven days, SHA-256 manifest, no hidden-file upload; each command
++  log capped at 32 MiB with explicit Evidence Failure if exceeded.
++- Workflow permission is only `contents: read`. Checkout does not persist
++  credentials. No secret references, deployment permissions, PR triggers,
++  privileged events, paid/larger runners, publication or repository settings.
++- Third-party Actions are pinned to verified commit identities. Their manifests
++  were inspected through authenticated read-only GitHub APIs. This is not a
++  claim of a complete audit of their bundled implementation.
++- Standard `ubuntu-24.04` runners and pnpm-store caching only. No database/evidence
++  cache. Node-based Actions themselves use their own Node 20 action runtime;
++  application check tooling is separately pinned to observed Node 22.23.5.
++
++## Cost model (estimate, not an observed bill)
++
++GitHub's published standard Linux x64 rate is **$0.006/minute**:
++https://docs.github.com/en/billing/reference/actions-runner-pricing
++
++- Fast + Component + Integration timeout ceiling: **85 runner-minutes/push**,
++  approximately **$0.51/push** before included usage.
++- Weekly regression ceiling: **60 minutes**, approximately **$0.36/run**.
++- Manual U2 readiness ceiling: **5 minutes**, approximately **$0.03/run**.
++- Illustrative 100 pushes + five regressions + one readiness run at every timeout:
++  8,805 minutes, approximately **$52.83** compute before allowance/storage.
++- Normal estimates (unmeasured): Fast 5–12, Component 2–10, Integration 10–30
++  minutes for relevant changes. Docs-only selections still incur setup cost.
++- Account allowance/billing limits were not queried or changed. Artifact storage
++  charges depend on actual generated size and allowance; seven-day retention
++  bounds time, not a dollar guarantee. No paid runner/service is enabled here.
++
++## First controlled activation
++
++1. Review this diff and the entire outgoing source history. Existing remote
++   branches are far behind; do not push the whole baseline merely to test CI.
++2. Obtain explicit commit/push and, if needed, default-branch integration
++   authorization. This task performs neither and does not change branches.
++3. Approve the initial development push as activation of Fast, Component and
++   Integration together, within their 85-minute combined ceiling. If only Fast
++   may run initially, separately authorize a staged trigger change before pushing.
++   The new workflows do not yet exist on GitHub, so do not assume they can be
++   individually disabled there in advance. Push **will activate CI**; a push
++   dry-run will not validate execution.
++4. After approved source synchronization, verify exact remote SHA/files and
++   inspect the first Fast run's install, metadata, types, lint and architecture
++   results. Keep all initial failures. Then enable/observe Component and Integration.
++5. Only after separate approval puts the workflow definitions on the default
++   branch can manual dispatch/schedules be relied on. No Main merge/promotion
++   is inferred from this document.
++6. Keep U2 qualification disabled as acceptance until the exact prerequisites
++   above are resolved. A readiness failure is expected and must not be waived.
++
++## Not covered by hosted ordinary CI
++
++Real Android/iOS background/location lifecycle, device sensors and native map
++SDK behavior; live Clerk/auth, billing, R2, maps and voice/provider suites;
++Task #8/Health lab-specific qualification; full current U2 physical/native
++acceptance. These need their existing authorized environment/fixtures. Do not
++inject production secrets or weaken a contract to run them here.
+diff --git a/scripts/ci/commands.json b/scripts/ci/commands.json
+new file mode 100644
+index 0000000..da16668
+--- /dev/null
++++ b/scripts/ci/commands.json
+@@ -0,0 +1,63 @@
++{
++  "tooling_node": "22.23.5",
++  "pnpm": "10.26.1",
++  "postgres_major": "16",
++  "branch": "chore/dev-workspace-auth-hardening",
++  "fast": [
++    ["pnpm", "run", "typecheck"],
++    ["pnpm", "--filter", "expo-location", "run", "lint"],
++    ["pnpm", "run", "verify:architecture"],
++    ["python3", "scripts/ci/sync_skills.py", "--check"],
++    ["node", "scripts/ci/validate.mjs"],
++    ["python3", "-B", "-m", "unittest", "discover", "-s", "scripts/tests", "-p", "test_rahal_source_manifest.py"],
++    ["python3", "-B", "-m", "unittest", "discover", "-s", "scripts/ci", "-p", "test_*.py"]
++  ],
++  "components": {
++    "storage": [
++      ["pnpm", "--filter", "@workspace/api-server", "exec", "vitest", "run", "--no-cache", "src/lib/storage/r2Adapter.test.ts", "src/lib/storage/replitScannerWrite.test.ts", "src/lib/storage/r2ScannerTransport.test.ts"]
++    ],
++    "maps": [["pnpm", "--filter", "@workspace/api-server", "run", "test:phase13"]],
++    "gps": [["pnpm", "--filter", "@workspace/rahal", "run", "test:gps"]],
++    "history": [["pnpm", "--filter", "@workspace/rahal", "run", "test:history"]],
++    "health": [["pnpm", "--filter", "@workspace/rahal", "run", "test:health"]],
++    "passport": [["pnpm", "--filter", "@workspace/rahal", "run", "test:passport"]]
++  },
++  "integration": [
++    ["pnpm", "--filter", "@workspace/api-server", "run", "test"],
++    ["pnpm", "--filter", "@workspace/api-server", "run", "test:integration"],
++    ["pnpm", "--filter", "@workspace/api-server", "run", "test:integration:phase14"],
++    ["pnpm", "--filter", "@workspace/api-server", "run", "test:phase15"],
++    ["pnpm", "--filter", "@workspace/api-server", "run", "test:phase16"],
++    ["pnpm", "--filter", "@workspace/api-server", "run", "test:phase17"],
++    ["pnpm", "--filter", "@workspace/api-server", "run", "test:phase18"],
++    ["pnpm", "--filter", "@workspace/api-server", "run", "test:knowledge"],
++    ["pnpm", "--filter", "@workspace/api-server", "run", "test:integration:curated-catalog"]
++  ],
++  "regression": [
++    ["pnpm", "run", "typecheck"],
++    ["pnpm", "--filter", "expo-location", "run", "lint"],
++    ["pnpm", "run", "verify:architecture"],
++    ["python3", "scripts/ci/sync_skills.py", "--check"],
++    ["pnpm", "--filter", "@workspace/rahal", "run", "test"],
++    ["pnpm", "--filter", "@workspace/rahal", "run", "test:startup"],
++    ["pnpm", "--filter", "@workspace/rahal", "run", "test:server"],
++    ["pnpm", "--filter", "@workspace/rahal-control-center", "run", "test:localization"]
++  ],
++  "native_inventory": {
++    "runner": "artifacts/rahal/lib/rawEvidence/persistence/qualificationRunA29.node.py",
++    "build": "scripts/p212/build-a422.py",
++    "tests": [
++      "artifacts/rahal/lib/rawEvidence/persistence/repository.test.ts",
++      "artifacts/rahal/lib/rawEvidence/persistence/recovery.test.ts",
++      "artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.test.ts",
++      "artifacts/rahal/lib/rawEvidence/persistence/qualification.node.test.ts",
++      "artifacts/rahal/lib/rawEvidence/persistence/resourceProofA33.node.test.ts"
++    ],
++    "state": "BLOCKED_NOT_COMPLETE_U2_ACCEPTANCE",
++    "node": "26.13.0",
++    "node_sha256": "adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0",
++    "support_sha256": "ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e62139",
++    "sqlite": "3.54.0",
++    "sqlite_source_id": "2026-10-09 15:46:58 be8d059e9a49089ab2dce5ed26dd87aaf598fdc5fbe0b107c0dd758464bcd5e3"
++  }
++}
+diff --git a/scripts/ci/evidence.py b/scripts/ci/evidence.py
+new file mode 100644
+index 0000000..94d0061
+--- /dev/null
++++ b/scripts/ci/evidence.py
+@@ -0,0 +1,109 @@
++#!/usr/bin/env python3
++"""Collect only explicit CI evidence files, never databases or environment dumps."""
++import hashlib
++import json
++import os
++from pathlib import Path
++import re
++import shutil
++import subprocess
++import sys
++
++from run import ROOT, GIT, CONFIG, output_dir
++
++SCOPES = (
++    "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.json",
++    "tsconfig.base.json", ".gitignore", ".github", ".agents/skills", "scripts",
++    "lib", "artifacts/api-server/src", "artifacts/api-server/package.json",
++    "artifacts/api-server/tsconfig.json", "artifacts/api-server/build.mjs",
++    "artifacts/rahal/lib", "artifacts/rahal/context", "artifacts/rahal/app",
++    "artifacts/rahal/components", "artifacts/rahal/tests", "artifacts/rahal/localization",
++    "artifacts/rahal/scripts", "artifacts/rahal/server", "artifacts/rahal/package.json",
++    "artifacts/rahal-control-center/src", "artifacts/rahal-control-center/package.json",
++)
++
++
++def collect():
++    out = output_dir()
++    if sys.argv[1:] == ["begin"]:
++        # Existing utility: fresh manifest, no overwrite and no secret contents.
++        command = ["python3", "-B", "scripts/rahal_source_manifest.py", "create",
++                   "--output", str(out.relative_to(ROOT) / "source-manifest.json")]
++        for scope in SCOPES:
++            command += ["--scope", scope]
++        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
++        (out / "source-manifest-command.log").write_text(result.stdout + result.stderr)
++        if result.returncode:
++            raise RuntimeError("Evidence Failure: source manifest creation failed")
++        identity = {"role": "ORDINARY_CI_TOOLING_NOT_QUALIFICATION", "platform": sys.platform,
++                    "python": sys.version.split()[0]}
++        for name, command in (("node", ["node", "--version"]), ("pnpm", ["pnpm", "--version"]),
++                              ("head", GIT + ["rev-parse", "HEAD"]),
++                              ("tree", GIT + ["rev-parse", "HEAD^{tree}"])):
++            r = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
++            identity[name] = {"exit": r.returncode, "value": r.stdout.strip()}
++        identity["U2"] = "OPEN"
++        identity["UNIT_CLOSED"] = False
++        (out / "tooling-identity.json").write_text(json.dumps(identity, indent=2) + "\n")
++        if identity["node"]["value"] != "v" + CONFIG["tooling_node"] or identity["pnpm"]["value"] != CONFIG["pnpm"]:
++            raise RuntimeError("Runtime Failure: ordinary CI tooling version mismatch")
++        return 0
++    results = []
++    selections = []
++    for path in sorted(out.glob("*.json")):
++        if path.name.endswith(("-selection.json", "-manifest.json")):
++            continue
++        data = json.loads(path.read_text())
++        if "exit_code" in data or data.get("status") == "BLOCKED_NOT_RUN":
++            results.append({"file": path.name, **data})
++    for path in sorted(out.glob("*-selection.json")):
++        selections.append({"file": path.name, **json.loads(path.read_text())})
++    manifest = out / "source-manifest.json"
++    verified = False
++    if manifest.is_file():
++        r = subprocess.run(["python3", "-B", "scripts/rahal_source_manifest.py", "verify",
++                            "--manifest", str(manifest)], cwd=ROOT, capture_output=True, text=True)
++        (out / "source-manifest-verification.log").write_text(r.stdout + r.stderr)
++        verified = r.returncode == 0
++    formatting = out / "formatting-availability.json"
++    summary = {"results": results, "selections": selections, "source_manifest_verified": verified,
++               "formatting": json.loads(formatting.read_text()) if formatting.is_file() else {"status": "NOT_REQUESTED"},
++               "job_status": os.environ.get("CI_JOB_STATUS", "unknown"),
++               "qualification": "NOT_PERFORMED", "UNIT_CLOSED": False,
++               "test_report_policy": "Native runner output retained in command logs; no arbitrary application report directories uploaded."}
++    (out / "failure-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
++    # Export only known collector/recorder products. Never glob arbitrary files
++    # left by tests, and never follow symlinks into private data.
++    export = out / "upload"
++    if export.is_symlink():
++        raise RuntimeError("Evidence Failure: symlinked upload directory")
++    export.mkdir(exist_ok=True)
++    allowed = re.compile(
++        r"(?:(?:install|fast|component|integration|regression)-\d{2}\.(?:json|log)|"
++        r"(?:install|fast|component|integration|regression|qualification)-selection\.json|"
++        r"(?:component|qualification)-blocked-\d+\.json|"
++        r"source-manifest(?:-command|-verification)?\.(?:json|log)|"
++        r"tooling-identity\.json|failure-summary\.json|formatting-availability\.json|qualification-prerequisites\.json|SHA256SUMS)")
++    safe_files = [p for p in sorted(out.iterdir())
++                  if p.is_file() and not p.is_symlink() and allowed.fullmatch(p.name) and p.name != "SHA256SUMS"]
++    (out / "SHA256SUMS").write_text("".join(
++        hashlib.sha256(p.read_bytes()).hexdigest() + "  " + p.name + "\n" for p in safe_files))
++    for path in out.iterdir():
++        if path.is_file() and not path.is_symlink() and allowed.fullmatch(path.name):
++            if (export / path.name).is_symlink():
++                raise RuntimeError("Evidence Failure: symlinked upload file")
++            shutil.copyfile(path, export / path.name)
++    step = os.environ.get("GITHUB_STEP_SUMMARY")
++    if step:
++        with open(step, "a") as stream:
++            stream.write(f"## RAHAL evidence\nRecorded commands/blockers: {len(results)}. "
++                         f"Source manifest verified: {verified}. Qualification: NOT PERFORMED. U2 OPEN.\n")
++    return 0 if verified else 1
++
++
++if __name__ == "__main__":
++    try:
++        sys.exit(collect())
++    except (OSError, RuntimeError, ValueError) as error:
++        print(str(error), file=sys.stderr)
++        sys.exit(1)
+diff --git a/scripts/ci/run.py b/scripts/ci/run.py
+new file mode 100644
+index 0000000..dbd3483
+--- /dev/null
++++ b/scripts/ci/run.py
+@@ -0,0 +1,251 @@
++#!/usr/bin/env python3
++"""CI-only command recorder/planner. No application commands run on import."""
++import argparse
++import hashlib
++import json
++import os
++from pathlib import Path
++import re
++import signal
++import subprocess
++import sys
++import threading
++import time
++from urllib.parse import urlsplit
++
++ROOT = Path(__file__).resolve().parents[2]
++CONFIG = json.loads((ROOT / "scripts/ci/commands.json").read_text())
++GIT = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false",
++       "-c", "core.untrackedCache=false", "-c", "diff.autoRefreshIndex=false"]
++PERSISTENCE = "artifacts/rahal/lib/rawEvidence/persistence/"
++
++
++def scrub(value):
++    value = re.sub(r"(?i)(https?://|postgres(?:ql)?://)[^\s/@]+:[^\s/@]+@", r"\1[REDACTED]@", value)
++    value = re.sub(r"(?i)(authorization\s*[:=]\s*)(?:bearer\s+)?[^\s,]+", r"\1[REDACTED]", value)
++    return re.sub(r"\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)\b", "[REDACTED]", value)
++
++
++def output_dir():
++    value = Path(os.environ.get("CI_EVIDENCE_DIR", "generated-artifacts/ci/local"))
++    path = ROOT / value
++    if value.is_absolute() or ".." in value.parts or not value.parts[:2] == ("generated-artifacts", "ci"):
++        raise RuntimeError("Unsafe evidence path")
++    for parent in (path, *path.parents):
++        if parent.is_symlink():
++            raise RuntimeError("Symlinked evidence path")
++    path.mkdir(parents=True, exist_ok=True)
++    return path
++
++
++def changed_paths():
++    if os.environ.get("GITHUB_EVENT_NAME") != "push":
++        return None  # dispatch/schedule: complete supported selection
++    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
++    before = event.get("before", "")
++    if not re.fullmatch(r"[0-9a-f]{40}", before) or before == "0" * 40:
++        return None
++    result = subprocess.run(GIT + ["diff", "--name-only", "--no-renames", before, "HEAD"],
++                            cwd=ROOT, capture_output=True, text=True)
++    if result.returncode:
++        raise RuntimeError("Changed-file base unavailable; refusing a partial selection")
++    return result.stdout.splitlines()
++
++
++def component_plan(paths):
++    if paths is None or any(p in ("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml")
++                            or p.startswith(("scripts/ci/", ".github/")) for p in paths):
++        return list(CONFIG["components"]), True
++    selected = set()
++    for p in paths:
++        if p.startswith("artifacts/api-server/src/lib/storage/") or p.endswith("/objectStorage.ts"):
++            selected.add("storage")
++        if p.startswith("artifacts/api-server/src/lib/mapProviders"):
++            selected.add("maps")
++        if p.startswith("artifacts/rahal/lib/gps"):
++            selected.add("gps")
++        if p.startswith("artifacts/rahal/lib/historySync"):
++            selected.add("history")
++        if p.startswith(("artifacts/rahal/context/Health", "artifacts/rahal/lib/health", "artifacts/rahal/tests/health")):
++            selected.add("health")
++        if p.startswith(("artifacts/rahal/context/Passport", "artifacts/rahal/lib/passport", "artifacts/rahal/tests/passport")):
++            selected.add("passport")
++    return sorted(selected), any(p.startswith(PERSISTENCE) or p.startswith("scripts/p212/") for p in paths)
++
++
++def integration_needed(paths):
++    return paths is None or any(p.startswith(("artifacts/api-server/", "lib/", "scripts/ci/", ".github/"))
++                                or p in ("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml") for p in paths)
++
++
++def fixture_environment(env):
++    url = env.get("CI_DATABASE_URL", "")
++    parsed = urlsplit(url)
++    if (env.get("GITHUB_ACTIONS") != "true" or parsed.scheme not in ("postgres", "postgresql")
++            or parsed.hostname != "127.0.0.1" or parsed.port != 5432
++            or parsed.path != "/rahal_ci" or parsed.username != "postgres"
++            or url != "postgresql://postgres:ci_fixture_only@127.0.0.1:5432/rahal_ci"):
++        raise RuntimeError("Integration requires the isolated GitHub localhost service")
++    return {**env, "NODE_ENV": "test", "DATABASE_URL": url, "MIGRATION_DATABASE_URL": url}
++
++
++def triage(log):
++    rules = [
++        ("Timing or Race Condition", r"(?i)timeout|timed out|race|deadlock"),
++        ("Runtime Failure", r"(?i)SIGSEGV|illegal instruction|runtime.*mismatch|EPERM"),
++        ("Dependency Failure", r"(?i)cannot find module|ERR_MODULE_NOT_FOUND|ERR_PNPM|TS2307|ENOENT"),
++        ("Configuration Failure", r"(?i)configuration|DATABASE_URL.*required|unknown option|eslint.*config"),
++        ("Evidence Failure", r"(?i)manifest|mirror differs|source.*changed|evidence"),
++        ("Test Defect", r"(?i)test.*(?:syntax|configuration)|no test files found"),
++    ]
++    return next((name for name, pattern in rules if re.search(pattern, log)), "Production Defect")
++
++
++def record(command, name, out, env):
++    start = time.monotonic()
++    logfile = out / (name + ".log")
++    status = None
++    # Stream redacted lines to disk so a cancelled job retains partial output.
++    with logfile.open("w") as log:
++        log.write("$ " + " ".join(command) + "\n")
++        log.flush()
++        try:
++            with subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.PIPE,
++                                  stderr=subprocess.STDOUT, start_new_session=True) as child:
++                state = {"bytes": 0, "overflow": False}
++
++                def drain():
++                    for raw in iter(child.stdout.readline, b""):
++                        text = scrub(raw.decode("utf-8", errors="replace"))
++                        state["bytes"] += len(text.encode())
++                        if state["bytes"] <= 32 * 1024 * 1024:
++                            log.write(text)
++                            log.flush()
++                        elif not state["overflow"]:
++                            log.write("\nEvidence Failure: output exceeded 32 MiB; incomplete log.\n")
++                            log.flush()
++                            state["overflow"] = True
++
++                reader = threading.Thread(target=drain, daemon=True)
++                reader.start()
++                try:
++                    status = child.wait(timeout=900)
++                except subprocess.TimeoutExpired:
++                    try:
++                        os.killpg(child.pid, signal.SIGTERM)
++                    except ProcessLookupError:
++                        pass
++                    try:
++                        child.wait(timeout=10)
++                    except subprocess.TimeoutExpired:
++                        try:
++                            os.killpg(child.pid, signal.SIGKILL)
++                        except ProcessLookupError:
++                            pass
++                        child.wait()
++                    status = 124
++                reader.join(timeout=10)
++                if reader.is_alive():
++                    try:
++                        os.killpg(child.pid, signal.SIGKILL)
++                    except ProcessLookupError:
++                        pass
++                    reader.join(timeout=5)
++                    status = status or 125
++                if state["overflow"]:
++                    status = status or 125
++                if status == 124:
++                    log.write("\nTiming or Race Condition: command deadline exceeded; no automatic retry.\n")
++        except OSError:
++            status = 127
++            log.write("Dependency Failure: executable could not start.\n")
++    contents = logfile.read_text()
++    result = {"name": name, "command": command, "exit_code": status,
++              "duration_seconds": round(time.monotonic() - start, 3),
++              "log_sha256": hashlib.sha256(logfile.read_bytes()).hexdigest(),
++              "classification": triage(contents) if status else None,
++              "classification_provisional": bool(status), "retries": 0}
++    (out / (name + ".json")).write_text(json.dumps(result, indent=2) + "\n")
++    print(f"{name}: exit={status}; log={logfile.name}", flush=True)
++    return status != 0
++
++
++def execute(phase):
++    if os.environ.get("GITHUB_ACTIONS") != "true":
++        raise RuntimeError("Application commands are CI-only; local validation must not execute them")
++    out = output_dir()
++    env = dict(os.environ)
++    # No live database connection can be inherited, even accidentally.
++    for key in list(env):
++        if key in ("DATABASE_URL", "MIGRATION_DATABASE_URL") or re.search(r"(?:SECRET|TOKEN|PASSWORD|PRIVATE_KEY)$", key):
++            env.pop(key)
++    paths = changed_paths()
++    groups, native = component_plan(paths)
++    commands = []
++    blocked = []
++    if phase == "install":
++        commands = [["pnpm", "install", "--frozen-lockfile", "--ignore-scripts"]]
++    elif phase == "fast":
++        commands = list(CONFIG["fast"])
++        commands += [cmd for group in groups if group != "storage" for cmd in CONFIG["components"][group]]
++        (out / "formatting-availability.json").write_text(json.dumps({
++            "status": "NOT_CONFIGURED", "reason": "No repository formatting-check script/config was discovered; none invented.",
++        }, indent=2) + "\n")
++    elif phase == "component":
++        # Mapped pure checks already ran in Fast CI; do not duplicate them.
++        commands = [cmd for group in groups if group == "storage" for cmd in CONFIG["components"][group]]
++        if native:
++            blocked.append("SQLite/native component coverage requires the approved 26.13.0 image, native build inputs and complete current qualification wiring; never substituted by Node 22 tests.")
++    elif phase in ("integration", "regression"):
++        if phase == "regression" or integration_needed(paths):
++            env = fixture_environment(env)
++            commands = list(CONFIG["integration"])
++        if phase == "regression":
++            commands += list(CONFIG["regression"])
++            commands += CONFIG["components"]["storage"] + CONFIG["components"]["maps"]
++    elif phase == "qualification":
++        blocked = [
++            "U2 source remains OPEN/incomplete; mandatory final acceptance is not yet eligible.",
++            "Exact approved executable/support artifacts and native/kernel/provider trust inputs are unavailable on the hosted runner.",
++            "Historical A29 runner reports unexecuted prerequisites and is not a complete current U2 acceptance entry point.",
++            "Replit-only qualification boundary requires explicit reconciliation before any external hosted U2 execution.",
++        ]
++        (out / "qualification-prerequisites.json").write_text(json.dumps({
++            "status": "BLOCKED_NOT_RUN", "UNIT_CLOSED": False,
++            "expected_identity_from_owner_contract": CONFIG["native_inventory"],
++            "evidence_matrix": [
++                {"required": item, "status": "NOT_RUN", "reason": "Complete stable-source acceptance and approved runtime/environment are prerequisites"}
++                for item in ("test_command_and_exit_status", "approved_runtime_identity",
++                             "sqlite_and_schema", "native_build", "resource_accounting",
++                             "recovery", "concurrency", "source_and_environment_binding")
++            ],
++        }, indent=2) + "\n")
++    for i, reason in enumerate(blocked):
++        (out / f"{phase}-blocked-{i}.json").write_text(json.dumps({
++            "status": "BLOCKED_NOT_RUN", "classification": "Runtime Failure" if native else "Evidence Failure",
++            "reason": reason, "UNIT_CLOSED": False, "U2": "OPEN", "U3": "NOT ACTIVATED", "U4": "NOT ACTIVATED",
++        }, indent=2) + "\n")
++        print("BLOCKED: " + reason)
++    failed = bool(blocked)
++    for i, command in enumerate(commands):
++        failed = record(command, f"{phase}-{i:02d}", out, env) or failed
++    (out / (phase + "-selection.json")).write_text(json.dumps({
++        "changed_paths": paths, "selected_components": groups, "commands": commands,
++        "status": "FAILED_OR_BLOCKED" if failed else "COMPLETED" if commands else "NOT_APPLICABLE",
++        "native_coverage": "BLOCKED" if phase == "component" and native else
++                           "EXCLUDED_REQUIRES_APPROVED_RUNTIME" if phase == "regression" else "NOT_SELECTED",
++        "coverage_note": "Scheduled regression covers supported ordinary suites only, not full P2.12 native/qualification coverage.",
++        "UNIT_CLOSED": False,
++    }, indent=2) + "\n")
++    return int(failed)
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("phase", choices=("install", "fast", "component", "integration", "regression", "qualification"))
++    args = parser.parse_args()
++    try:
++        sys.exit(execute(args.phase))
++    except (RuntimeError, OSError, ValueError) as error:
++        print("Configuration Failure: " + scrub(str(error)), file=sys.stderr)
++        sys.exit(2)
+diff --git a/scripts/ci/sync_skills.py b/scripts/ci/sync_skills.py
+new file mode 100644
+index 0000000..5c0baf4
+--- /dev/null
++++ b/scripts/ci/sync_skills.py
+@@ -0,0 +1,47 @@
++#!/usr/bin/env python3
++"""Generate/check exact GitHub mirrors; .agents/skills is the sole source."""
++import argparse
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[2]
++NAMES = (
++    "baseline-and-git-integrity", "ci-test-orchestration", "gate-slicer",
++    "independent-verification", "owner-authority", "p212-u2-sqlite-native",
++)
++
++
++def synchronize(write=False):
++    canonical = ROOT / ".agents/skills"
++    mirror = ROOT / ".github/skills"
++    expected = {f"{name}/SKILL.md" for name in NAMES}
++    actual = {p.relative_to(mirror).as_posix() for p in mirror.rglob("*") if p.is_file()}
++    errors = [f"Unexpected mirror file: {p}" for p in sorted(actual - expected)]
++    if errors:
++        return errors
++    for name in NAMES:
++        source = canonical / name / "SKILL.md"
++        target = mirror / name / "SKILL.md"
++        if source.is_symlink() or not source.is_file() or target.is_symlink():
++            errors.append(f"Missing/unsafe skill: {name}")
++            continue
++        data = source.read_bytes()
++        if write:
++            target.parent.mkdir(parents=True, exist_ok=True)
++            target.write_bytes(data)
++        elif not target.is_file() or target.read_bytes() != data:
++            errors.append(f"Mirror differs: {name}; run python3 scripts/ci/sync_skills.py --write")
++    return errors
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--write", action="store_true")
++    parser.add_argument("--check", action="store_true")
++    args = parser.parse_args()
++    if args.write and args.check:
++        parser.error("Choose --write or --check")
++    failures = synchronize(args.write)
++    for failure in failures:
++        print(failure)
++    print(f"Canonical skill mirrors: {'FAILED' if failures else '6 exact matches'}")
++    raise SystemExit(bool(failures))
+diff --git a/scripts/ci/test_tooling.py b/scripts/ci/test_tooling.py
+new file mode 100644
+index 0000000..c6a30eb
+--- /dev/null
++++ b/scripts/ci/test_tooling.py
+@@ -0,0 +1,133 @@
++"""CI tooling regressions. No application, PostgreSQL, SQLite or provider execution."""
++import copy
++import importlib.util
++import json
++import os
++from pathlib import Path
++import tempfile
++import sys
++import unittest
++from unittest.mock import patch
++
++HERE = Path(__file__).resolve().parent
++
++
++def load(name):
++    spec = importlib.util.spec_from_file_location(name, HERE / (name + ".py"))
++    module = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(module)
++    return module
++
++
++runner = load("run")
++sync = load("sync_skills")
++
++
++class ToolingTests(unittest.TestCase):
++    def test_manual_selects_supported_components_and_native_blocker(self):
++        groups, native = runner.component_plan(None)
++        self.assertEqual(set(groups), set(runner.CONFIG["components"]))
++        self.assertTrue(native)
++
++    def test_docs_do_not_invent_component_tests(self):
++        self.assertEqual(runner.component_plan(["docs/example.md"]), ([], False))
++        self.assertFalse(runner.integration_needed(["docs/example.md"]))
++
++    def test_storage_mapping(self):
++        self.assertEqual(runner.component_plan(["artifacts/api-server/src/lib/storage/r2Adapter.ts"]), (["storage"], False))
++
++    def test_native_mapping_never_uses_node22_as_qualification(self):
++        self.assertEqual(runner.component_plan([runner.PERSISTENCE + "sqlite.node.ts"]), ([], True))
++
++    def test_shared_inputs_require_all_components(self):
++        for p in ("pnpm-lock.yaml", "package.json", "scripts/ci/run.py"):
++            self.assertTrue(runner.component_plan([p])[1])
++
++    def test_independent_gps_mapping(self):
++        self.assertEqual(runner.component_plan(["artifacts/rahal/lib/gps.ts"]), (["gps"], False))
++
++    def test_fixture_rejects_live_hosts_or_non_ci(self):
++        for url in ("postgres://postgres:x@db.example:5432/rahal_ci",
++                    "postgres://postgres:x@127.0.0.1:5432/production",
++                    "postgres://postgres:x@127.0.0.1:9999/rahal_ci"):
++            with self.assertRaises(RuntimeError):
++                runner.fixture_environment({"GITHUB_ACTIONS": "true", "CI_DATABASE_URL": url})
++        with self.assertRaises(RuntimeError):
++            runner.fixture_environment({})
++
++    def test_fixture_accepts_only_disposable_localhost(self):
++        url = "postgresql://postgres:ci_fixture_only@127.0.0.1:5432/rahal_ci"
++        env = runner.fixture_environment({"GITHUB_ACTIONS": "true", "CI_DATABASE_URL": url})
++        self.assertEqual(env["DATABASE_URL"], url)
++        self.assertEqual(env["MIGRATION_DATABASE_URL"], url)
++        self.assertEqual(env["NODE_ENV"], "test")
++
++    def test_fixture_rejects_url_option_overrides(self):
++        with self.assertRaises(RuntimeError):
++            runner.fixture_environment({
++                "GITHUB_ACTIONS": "true",
++                "CI_DATABASE_URL": "postgresql://postgres:ci_fixture_only@127.0.0.1:5432/rahal_ci?host=remote.invalid",
++            })
++
++    def test_no_local_application_execution(self):
++        with patch.dict(os.environ, {}, clear=True):
++            with self.assertRaises(RuntimeError):
++                runner.execute("fast")
++
++    def test_credentials_redacted(self):
++        text = runner.scrub("postgresql://u:private@127.0.0.1/db https://u:private@host Authorization: Bearer private")
++        self.assertNotIn("private", text)
++
++    def test_all_seven_triage_categories(self):
++        for log, expected in [
++            ("assert expected true", "Production Defect"),
++            ("test syntax broken", "Test Defect"),
++            ("SIGSEGV", "Runtime Failure"),
++            ("ERR_MODULE_NOT_FOUND", "Dependency Failure"),
++            ("unknown option", "Configuration Failure"),
++            ("deadline timed out", "Timing or Race Condition"),
++            ("manifest missing", "Evidence Failure"),
++        ]:
++            self.assertEqual(runner.triage(log), expected)
++
++    def test_exact_generated_mirrors_and_drift_refusal(self):
++        with tempfile.TemporaryDirectory() as tmp, patch.object(sync, "ROOT", Path(tmp)):
++            root = Path(tmp)
++            for name in sync.NAMES:
++                p = root / ".agents/skills" / name / "SKILL.md"
++                p.parent.mkdir(parents=True)
++                p.write_text(f"canonical {name}\n")
++            self.assertEqual(len(sync.synchronize(False)), 6)
++            self.assertFalse(sync.synchronize(True))
++            self.assertFalse(sync.synchronize(False))
++            mirror = root / ".github/skills" / sync.NAMES[0] / "SKILL.md"
++            mirror.write_text("drift")
++            self.assertEqual(len(sync.synchronize(False)), 1)
++            extra = mirror.parent / "unexpected.md"
++            extra.write_text("unexpected")
++            self.assertTrue(sync.synchronize(True))
++            self.assertTrue(extra.exists())  # Never delete unapproved extra content.
++
++    def test_output_path_cannot_escape_generated_evidence(self):
++        for value in ("/tmp/escape", "generated-artifacts/ci/../outside", "source"):
++            with patch.dict(os.environ, {"CI_EVIDENCE_DIR": value}):
++                with self.assertRaises(RuntimeError):
++                    runner.output_dir()
++
++    def test_native_inventory_is_not_a_complete_acceptance_claim(self):
++        self.assertEqual(runner.CONFIG["native_inventory"]["state"], "BLOCKED_NOT_COMPLETE_U2_ACCEPTANCE")
++        self.assertNotEqual(runner.CONFIG["native_inventory"]["node"], runner.CONFIG["tooling_node"])
++
++    def test_recorder_keeps_original_failure_without_retry(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            out = Path(tmp)
++            command = [sys.executable, "-c", "print('assert failure'); raise SystemExit(7)"]
++            self.assertTrue(runner.record(command, "fixture", out, dict(os.environ)))
++            receipt = json.loads((out / "fixture.json").read_text())
++            self.assertEqual(receipt["exit_code"], 7)
++            self.assertEqual(receipt["retries"], 0)
++            self.assertIn("assert failure", (out / "fixture.log").read_text())
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/scripts/ci/validate.mjs b/scripts/ci/validate.mjs
+new file mode 100644
+index 0000000..10fd91a
+--- /dev/null
++++ b/scripts/ci/validate.mjs
+@@ -0,0 +1,120 @@
++/** Static validation only: parse YAML, resolve commands/actions; never run tests. */
++import fs from "node:fs";
++import path from "node:path";
++import { createRequire } from "node:module";
++const require = createRequire(import.meta.url);
++const yamlDir = fs.readdirSync("node_modules/.pnpm").find(p => /^yaml@2\./.test(p));
++if (!yamlDir) throw Error("Dependency Failure: existing YAML 2 parser unavailable");
++const YAML = require(path.resolve("node_modules/.pnpm", yamlDir, "node_modules/yaml"));
++const config = JSON.parse(fs.readFileSync("scripts/ci/commands.json", "utf8"));
++const actions = new Map([
++  ["actions/checkout", "11d5960a326750d5838078e36cf38b85af677262"],
++  ["actions/setup-node", "49933ea5288caeca8642d1e84afbd3f7d6820020"],
++  ["actions/upload-artifact", "ea165f8d65b6e75b540449e92b4886f43607fa02"],
++  ["pnpm/action-setup", "b906affcce14559ad1aafd4ab0e942779e9f58b1"],
++]);
++function assert(value, reason) { if (!value) throw Error(reason); }
++function readYaml(file) {
++  const doc = YAML.parseDocument(fs.readFileSync(file, "utf8"), { uniqueKeys: true });
++  assert(!doc.errors.length, `${file}: ${doc.errors.map(e => e.message).join("; ")}`);
++  return doc.toJS();
++}
++function validateSteps(steps, file) {
++  assert(Array.isArray(steps) && steps.length, `${file}: steps missing`);
++  for (const step of steps) {
++    assert(!(step.run && step.uses), `${file}: run/uses conflict`);
++    if (step.uses?.startsWith("./")) {
++      assert(fs.existsSync(path.join(step.uses, "action.yml")), `${file}: missing local action`);
++    } else if (step.uses) {
++      const [name, sha] = step.uses.split("@");
++      assert(actions.get(name) === sha, `${file}: unreviewed/unpinned action ${step.uses}`);
++    }
++    if (step.run) {
++      assert(/^python3 -B scripts\/ci\/(?:run|evidence)\.py (?:install|fast|component|integration|regression|qualification|begin|finish)$/.test(step.run),
++        `${file}: unexpected shell command`);
++    }
++    assert(!JSON.stringify(step).includes("secrets."), `${file}: secret reference forbidden`);
++  }
++}
++const files = fs.readdirSync(".github/workflows").filter(n => n.startsWith("rahal-") && n.endsWith(".yml"));
++assert(files.length === 5, "Expected exactly five RAHAL workflows");
++for (const name of files) {
++  const file = `.github/workflows/${name}`;
++  const doc = readYaml(file);
++  assert(doc.permissions?.contents === "read" && Object.keys(doc.permissions).length === 1, `${file}: permissions`);
++  assert(doc.concurrency && typeof doc.concurrency["cancel-in-progress"] === "boolean", `${file}: concurrency`);
++  assert(doc.on && Object.keys(doc.on).every(e => ["push", "workflow_dispatch", "schedule"].includes(e)), `${file}: event`);
++  assert(Object.hasOwn(doc.on, "workflow_dispatch"), `${file}: manual trigger missing`);
++  if (doc.on.push) {
++    assert(JSON.stringify(doc.on.push.branches) === JSON.stringify([config.branch]), `${file}: branch scope`);
++    assert(!doc.on.push.paths && !doc.on.push["paths-ignore"], `${file}: required-run path filtering`);
++  }
++  for (const job of Object.values(doc.jobs)) {
++    assert(job["runs-on"] === "ubuntu-24.04", `${file}: paid/custom runner forbidden`);
++    assert(job["timeout-minutes"] > 0 && job["timeout-minutes"] <= 60, `${file}: timeout`);
++    assert(job.steps.at(-1).if === "always()", `${file}: evidence must run on failure`);
++    validateSteps(job.steps, file);
++    if (job.services) {
++      assert(job.services.postgres.image === "postgres:16", `${file}: PostgreSQL major drift`);
++      assert(job.env.CI_DATABASE_URL === "postgresql://postgres:ci_fixture_only@127.0.0.1:5432/rahal_ci",
++        `${file}: non-fixture DB`);
++    }
++  }
++}
++for (const dir of ["rahal-setup", "rahal-evidence"]) {
++  const file = `.github/actions/${dir}/action.yml`;
++  const doc = readYaml(file);
++  assert(doc.runs.using === "composite", `${file}: composite action`);
++  validateSteps(doc.runs.steps, file);
++  for (const step of doc.runs.steps) {
++    if (step.uses?.startsWith("actions/setup-node@")) assert(String(step.with["node-version"]) === config.tooling_node, "Node drift");
++    if (step.uses?.startsWith("pnpm/action-setup@")) assert(step.with.version === config.pnpm, "pnpm drift");
++  }
++}
++const packages = [".", "scripts", ...fs.readdirSync("artifacts").map(x => `artifacts/${x}`),
++  ...fs.readdirSync("lib").map(x => `lib/${x}`)]
++  .filter(p => fs.existsSync(`${p}/package.json`))
++  .map(dir => ({ dir, ...JSON.parse(fs.readFileSync(`${dir}/package.json`, "utf8")) }));
++let commands = [...config.fast, ...config.integration, ...config.regression, ...Object.values(config.components).flat()];
++for (const cmd of commands) {
++  if (cmd[0] === "pnpm") {
++    const filterIndex = cmd.indexOf("--filter");
++    const pkg = filterIndex < 0 ? packages.find(p => p.dir === ".") : packages.find(p => p.name === cmd[filterIndex + 1]);
++    assert(pkg, `Unknown workspace ${cmd}`);
++    const run = cmd.indexOf("run");
++    // Vitest's "run" is an exec subcommand, not a package-script invocation.
++    if (!cmd.includes("exec") && run >= 0) {
++      const script = pkg.scripts?.[cmd[run + 1]];
++      assert(script, `Missing script ${cmd}`);
++      for (const token of script.split(/\s+/)) {
++        const candidate = token.replace(/^["']|["';]$/g, "");
++        if (/\.(?:test\.(?:ts|js|mjs)|mjs|config\.ts)$/.test(candidate) &&
++            !/[*$`{}]/.test(candidate) && !candidate.startsWith("-")) {
++          assert(fs.existsSync(path.resolve(pkg.dir, candidate)), `Missing package-script input ${candidate}`);
++        }
++      }
++    }
++    for (const arg of cmd.filter(x => x.endsWith(".test.ts"))) assert(fs.existsSync(`${pkg.dir}/${arg}`), `Missing test ${arg}`);
++  } else {
++    const source = cmd.find(arg => arg.startsWith("scripts/") && /\.(py|mjs)$/.test(arg));
++    assert(!source || fs.existsSync(source), `Missing tooling source ${source}`);
++  }
++}
++for (const p of [config.native_inventory.runner, config.native_inventory.build, ...config.native_inventory.tests]) {
++  assert(fs.existsSync(p), `Missing native inventory path ${p}`);
++}
++const canonical = ".agents/skills";
++for (const name of fs.readdirSync(canonical)) {
++  const file = `${canonical}/${name}/SKILL.md`;
++  if (!fs.existsSync(file)) continue;
++  const content = fs.readFileSync(file, "utf8");
++  const match = content.match(/^---\n([\s\S]*?)\n---\n/);
++  assert(match, `${file}: YAML frontmatter`);
++  const meta = YAML.parseDocument(match[1], { uniqueKeys: true });
++  assert(!meta.errors.length && meta.toJS().name === name && meta.toJS().description, `${file}: metadata`);
++}
++console.log(JSON.stringify({
++  workflowsParsed: files.length, compositeActionsParsed: 2, commandReferencesChecked: commands.length,
++  yamlParser: require(path.resolve("node_modules/.pnpm", yamlDir, "node_modules/yaml/package.json")).version,
++  kind: "STATIC_CONFIGURATION_VALIDATION_NOT_GITHUB_EXECUTION", actions: Object.fromEntries(actions),
++}, null, 2));

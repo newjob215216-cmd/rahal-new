@@ -1,0 +1,312 @@
+Continue the RAHAL P2.12 U2 engineering campaign.
+
+The bounded Scratch acquisition cleanup correction has been reviewed and accepted as one local R4 source increment only.
+
+The next task is the Catalog Reader source-bound resource accounting slice.
+
+## 1. Required Skills
+
+Read and follow all eight canonical skills:
+
+- owner-authority
+- baseline-and-git-integrity
+- gate-slicer
+- independent-verification
+- ci-test-orchestration
+- test-failure-triage
+- p212-u2-sqlite-native
+- rahal-dev-loop
+
+Verify all corresponding GitHub mirrors byte-for-byte.
+
+Do not modify skills or workflows.
+
+## 2. Starting Baseline
+
+Previously reported:
+
+Branch:
+chore/dev-workspace-auth-hardening
+
+HEAD:
+f215ec5188258c34e93a05d71023b3861fdac8b5
+
+Parent:
+f4524efe8f8f915af6b2d61e82954efb0ca9295e
+
+Tree:
+c7f7c7f4439d4a0eed4c5563774b2e31951fe7f2
+
+Two existing intentional unstaged changes:
+
+- artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts
+- artifacts/rahal/lib/rawEvidence/persistence/integratedInspectionLifecycle.node.test.ts
+
+These changes are reviewed and must remain byte-identical.
+
+Reconcile the actual live Git identity and working tree before editing.
+
+If the baseline differs, preserve all existing work and reconcile before proceeding.
+
+Do not reset, restore, clean, stage, commit, fetch, push or rewrite refs.
+
+## 3. Engineering Objective
+
+Complete the source-bound per-invocation payload accounting for the existing Catalog Reader path.
+
+Inspect:
+
+- catalogReaderA28.node.c
+- catalogAcquireA28.node.ts
+- boundedObservation.node.ts
+- inspectionLimitsA33.node.ts
+- resourceProofA33.node.ts
+- resourceProofA34.node.ts
+- sourcePolicyA40.node.h
+- Existing related tests and build/source-manifest tools.
+
+Trace the exact allocations, ownership, multiplicity and lifetime transitions.
+
+Do not create another independent resource authority.
+
+Reuse the existing resource proof model.
+
+## 4. Native Reader Arena
+
+Inspect the exact source for:
+
+- ROWMAX.
+- CELLMAX.
+- TOTALMAX.
+- Reader.row.
+- reader_arena405.
+- reader_claim405.
+- a28_catalog_begin.
+- a28_catalog_next.
+- a28_catalog_finish.
+- sqlite3_result_blob and SQLITE_TRANSIENT.
+
+The current source declares one static Reader workspace per loaded extension image and refuses competing claims before allocation.
+
+Verify the exact meaning and limitations of that declaration.
+
+Record:
+
+- Exact fixed row payload per loaded extension image.
+- Exact number of Reader workspaces per loaded extension image.
+- Unknown global number of loaded extension images.
+- Reader structure and allocator overhead.
+- SQLite transient-copy payload and lifetime.
+- Whether the actual overlap with JS Buffer conversion is proven or remains conservative.
+
+Do not convert per-image cardinality into a global process maximum.
+
+## 5. Cross-Language Limit Consistency
+
+Mechanically compare native limits with:
+
+CATALOG_BOUNDS28
+
+Verify at minimum:
+
+- ROWMAX ↔ rowBytes.
+- CELLMAX ↔ cellBytes.
+- TOTALMAX ↔ bodyBytes.
+- Native maximum output/frame constraints ↔ corresponding TypeScript limits where exact equivalence exists.
+
+Use source-derived checks rather than duplicated handwritten expected numbers.
+
+If a mismatch exists:
+
+- Preserve both source values.
+- Report the conflict.
+- Do not silently change either side.
+- Stop the implementation until the appropriate source contract is established.
+
+The objective is to prevent future native/TypeScript limit drift.
+
+## 6. JavaScript Wire and Receiver Ownership
+
+Trace:
+
+- Buffer.allocUnsafeSlow arena.
+- Arena header and payload.
+- Row chunk copies.
+- Buffer.subarray ownership.
+- BoundedV2PhysicalObservation.receiver.
+- Receiver's private Buffer.
+- nativeWire28 WeakMap retention.
+- Comparator lifetime.
+- Return and Worker transport paths.
+
+Record exact source-derived payload limits and the number of known simultaneously retained full-size payload buffers per invocation.
+
+Distinguish:
+
+- Per-allocation maximum.
+- Per-invocation known multiplicity.
+- Per-loaded-image maximum.
+- Global actor/image multiplicity.
+- Allocator metadata.
+- V8 retention and garbage collection.
+- SQLite internal allocations.
+- Kernel and IPC costs.
+
+Unknown values must remain null/UNKNOWN.
+
+Do not claim physical memory release when a JavaScript reference becomes unreachable.
+
+Do not infer that garbage collection immediately returns memory.
+
+## 7. Machine-Checkable Proof
+
+Extend the existing resource proof minimally.
+
+Prefer adding an explicit source-bound Catalog Reader payload section that includes:
+
+- Source symbol.
+- Source file hash.
+- Exact limit expression.
+- Derived payload bytes.
+- Maximum instances within the proven scope.
+- Lifetime start and end.
+- Known simultaneous overlaps.
+- Release evidence.
+- Unknown overheads.
+- Global multiplicity status.
+
+Where possible derive values directly from C and TypeScript source inputs.
+
+Do not hardcode copied numeric limits as independent authority.
+
+The proof must distinguish:
+
+PER_INVOCATION_KNOWN
+PER_EXTENSION_IMAGE_KNOWN
+GLOBAL_MAXIMUM_UNKNOWN
+ALLOCATOR_OVERHEAD_UNKNOWN
+RUNTIME_RETENTION_UNKNOWN
+
+Add deterministic validation so source changes that invalidate the proof cause the relevant test to fail.
+
+Do not set accountingComplete=true.
+
+Do not change A22 admission behavior.
+
+Do not grant memory admission.
+
+`requireA22MemoryAdmission` must continue to refuse.
+
+## 8. Required Tests
+
+Add or extend maintained pure tests for:
+
+1. Native and TypeScript ROWMAX equality.
+2. CELLMAX equality.
+3. TOTALMAX equality.
+4. Native reader static-image cardinality.
+5. Competing Reader claim refusal.
+6. Maximum frame/row relationship.
+7. JS arena exact payload derivation.
+8. Receiver exact payload derivation.
+9. Known simultaneous full-buffer overlap.
+10. Unknown global extension-image multiplicity.
+11. Unknown allocator overhead.
+12. Unknown V8 retention.
+13. Stale source hash rejection.
+14. Changed C limit rejection.
+15. Changed TypeScript limit rejection.
+16. Continued refusal when whole-engine admission remains unknown.
+
+Do not open SQLite.
+
+Do not use mocks that claim to establish real allocation or GC behavior.
+
+These tests must prove the source-derived model and its fail-closed validation only.
+
+## 9. Scope
+
+Modify only the smallest appropriate resource-proof source and maintained tests.
+
+Do not modify:
+
+- Native Reader implementation.
+- Runtime pins.
+- SQLite compile options.
+- Worker transforms.
+- R39 admission.
+- Existing CATALOG_BOUNDS28 values.
+- Scratch lifecycle.
+- A403/A402/A418.
+- Guard SQL.
+- Schema or migrations.
+- B03 provider behavior.
+- Health V9/V2.
+- Protected Phase 1/2.
+- D9A or E/S/W.
+- U3/U4.
+
+Do not reduce memory limits or raise resource ceilings.
+
+Do not introduce a parallel resource ledger.
+
+## 10. Verification
+
+Run:
+
+- New focused resource-proof tests.
+- Directly affected resource-proof regressions.
+- Relevant TypeScript diagnostics.
+- Relevant pure source consistency checks.
+- git diff --check.
+- Scoped canonical source manifest verification.
+
+Use test-failure-triage for any first failure.
+
+Preserve raw failures.
+
+Do not run Native Qualification.
+
+Do not execute the retained Node 26 runtime.
+
+Do not open SQLite or launch Guardian/Owner.
+
+Do not run unrelated historical test batches.
+
+## 11. Evidence
+
+Return:
+
+- Exact entry and ending Git identities.
+- Proof that the two existing R4 unstaged files remain byte-identical.
+- Exact changed and added paths.
+- Before/after hashes.
+- Full diff.
+- Source-derived Catalog Reader resource model.
+- Per-invocation and per-extension-image calculations.
+- Unknown global/allocator/runtime quantities.
+- All test and negative-control results.
+- TypeScript and manifest evidence.
+- Confirmation that A22 admission still refuses.
+- Remaining whole-engine and physical R4/R5 dependencies.
+
+Keep new changes unstaged.
+
+No Git writes, push, workflow dispatch, deployment, migration or provider operation.
+
+## 12. Completion Boundary
+
+This task may complete one source-bound Catalog Reader resource accounting slice.
+
+It must not claim:
+
+- Whole-engine memory accounting complete.
+- Global maximum-live capacity proven.
+- B03 complete.
+- R4 closed.
+- R5 physical acceptance.
+- U2 closed.
+
+Unknown values remain unknown.
+
+U2 remains OPEN. U3 and U4 remain inactive.

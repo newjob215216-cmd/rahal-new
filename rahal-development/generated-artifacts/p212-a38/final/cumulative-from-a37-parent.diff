@@ -1,0 +1,2656 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c b/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
+index d43eba3..ad229dd 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
+@@ -11,6 +11,7 @@ SQLITE_EXTENSION_INIT1
+ #include <stdio.h>
+ #include "catalogCapture.node.h"
+ #include "inspectionSha256A24.node.h"
++#include "catalogLimitsA38.node.h"
+ #define ROWMAX 65536
+ #define CELLMAX 32768
+ #define TOTALMAX (262144-32)
+@@ -74,9 +75,7 @@ static void begin(sqlite3_context *c,int argc,sqlite3_value **argv){
+   if(s->state||sqlite3_get_autocommit(s->db)){fail(c,s,"A28_PRIVATE_READ_TRANSACTION_REQUIRED");return;}
+   /* Bounds precede statement preparation/row stepping. These do not prove
+    * complete SQLite heap admission; requireA22MemoryAdmission stays intact. */
+-  if(sqlite3_limit(s->db,SQLITE_LIMIT_SCHEMA,-1)!=64){fail(c,s,"A28_U2_SCHEMA_LIMIT_REQUIRED");return;}
+-  sqlite3_limit(s->db,SQLITE_LIMIT_LENGTH,ROWMAX);
+-  sqlite3_limit(s->db,SQLITE_LIMIT_SQL_LENGTH,ROWMAX);
++  if(!catalog_limits38_check(s->db,0)){fail(c,s,"A38_CATALOG_LIMIT_PROFILE_CHANGED");return;}
+   int trusted=1,defensive=0;
+   if(sqlite3_limit(s->db,SQLITE_LIMIT_LENGTH,-1)!=ROWMAX||
+     sqlite3_limit(s->db,SQLITE_LIMIT_SQL_LENGTH,-1)!=ROWMAX||
+@@ -140,10 +139,19 @@ static void next(sqlite3_context *c,int argc,sqlite3_value **argv){
+          * apply before returning a value to JS. */
+         int size=sqlite3_column_bytes(s->stmt,(int)col);
+         if(size<0||size>CELLMAX){fail(c,s,"A28_CELL_BOUND");return;}
+-        n=(unsigned)size;tag=2;text=sqlite3_column_text(s->stmt,(int)col);
+-        if(!text||!utf8(text,n)){fail(c,s,"A28_INVALID_UTF8");return;}
++        n=(unsigned)size;tag=2;
+       }
+       if(at>ROWMAX-5||n>ROWMAX-at-5){fail(c,s,"A28_ROW_BOUND");return;}
++      /* Refuse against the remaining raw-body budget before explicit
++       * column_text, UTF-8 validation, native copy and result-blob creation.
++       * column_bytes may itself convert/allocate inside SQLite; this is NOT
++       * an engine-allocation preflight or preventive whole-engine R3 proof. */
++      if(s->bytes>TOTALMAX||at>TOTALMAX-s->bytes||
++        5u+n>TOTALMAX-s->bytes-at){fail(c,s,"A28_TOTAL_OBSERVATION_BOUND");return;}
++      if(tag==2){
++        text=sqlite3_column_text(s->stmt,(int)col);
++        if(!text||!utf8(text,n)){fail(c,s,"A28_INVALID_UTF8");return;}
++      }
+       s->row[at++]=(unsigned char)tag;put(s->row+at,n,4);at+=4;
+       if(tag==1)put(s->row+at,(uint64_t)value,8);else if(tag==2)memcpy(s->row+at,text,n);
+       at+=n;s->cells++;
+@@ -172,9 +180,8 @@ int sqlite3_catalogreader28_init(sqlite3 *db,char **error,const sqlite3_api_rout
+    * Assigning db.limits.schema merely creates an ordinary JS property.
+    * Configure the frozen native limit on this exact engine connection before
+    * preparing catalog SQL; begin() independently verifies it again. */
+-  sqlite3_limit(db,SQLITE_LIMIT_SCHEMA,64);
+-  if(sqlite3_limit(db,SQLITE_LIMIT_SCHEMA,-1)!=64){
+-    *error=sqlite3_mprintf("A361_NATIVE_SCHEMA_LIMIT_READBACK");return SQLITE_MISMATCH;
++  if(!catalog_limits38_check(db,1)){
++    *error=sqlite3_mprintf("A38_NATIVE_LIMIT_PROFILE_READBACK");return SQLITE_MISMATCH;
+   }
+   Reader *s=sqlite3_malloc64(sizeof(*s));if(!s)return SQLITE_NOMEM;memset(s,0,sizeof(*s));s->db=db;s->refs=1;
+   const char *names[]={"a28_catalog_begin","a28_catalog_next","a28_catalog_finish"};
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionBrokerA27.node.h b/artifacts/rahal/lib/rawEvidence/persistence/inspectionBrokerA27.node.h
+index 4f6b43f..b62f638 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionBrokerA27.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionBrokerA27.node.h
+@@ -58,13 +58,30 @@ static inline int a27_send(int socket,const A27Message *m,const int *fds,unsigne
+ static inline int a27_recv_mode(int socket,A27Message *m,int *fds,unsigned *count,int flags){
+   char control[CMSG_SPACE(3*sizeof(int))]={0};struct iovec io={m,sizeof(*m)};struct msghdr h={0};
+   h.msg_iov=&io;h.msg_iovlen=1;h.msg_control=control;h.msg_controllen=sizeof(control);
+-  ssize_t n=recvmsg(socket,&h,flags);if(n==0)return 1;
+-  if(n!=sizeof(*m)||h.msg_flags&(MSG_TRUNC|MSG_CTRUNC)||m->magic!=A27_MAGIC)return -1;
+-  *count=0;
+-  for(struct cmsghdr *c=CMSG_FIRSTHDR(&h);c;c=CMSG_NXTHDR(&h,c))if(c->cmsg_level==SOL_SOCKET&&c->cmsg_type==SCM_RIGHTS){
+-    unsigned k=(unsigned)(c->cmsg_len-CMSG_LEN(0))/sizeof(int);if(k>3-*count)return -1;
+-    memcpy(fds+*count,CMSG_DATA(c),k*sizeof(int));*count+=k;
+-  }return 0;
++  *count=0;for(unsigned i=0;i<3;i++)fds[i]=-1;
++  /* The kernel installs SCM_RIGHTS descriptors even on a short/bad payload or
++   * ancillary truncation. Parse and own all visible descriptors BEFORE any
++   * protocol refusal; otherwise the error return leaks holders. Padding can
++   * fit a fourth int even though the accepted protocol maximum is three. */
++  int received[sizeof(control)/sizeof(int)];unsigned used=0;int bad=0;
++  ssize_t n=recvmsg(socket,&h,flags|MSG_CMSG_CLOEXEC);if(n<0)return -1;
++  for(struct cmsghdr *c=CMSG_FIRSTHDR(&h);c;c=CMSG_NXTHDR(&h,c)){
++    size_t offset=(size_t)((char*)c-control);
++    if(offset>h.msg_controllen||h.msg_controllen-offset<sizeof(*c)||
++      c->cmsg_len<CMSG_LEN(0)||c->cmsg_len>h.msg_controllen-offset){bad=1;break;}
++    if(c->cmsg_level!=SOL_SOCKET||c->cmsg_type!=SCM_RIGHTS){bad=1;continue;}
++    size_t bytes=c->cmsg_len-CMSG_LEN(0),k=bytes/sizeof(int);
++    if(bytes%sizeof(int)||k>(sizeof(received)/sizeof(received[0]))-used){bad=1;break;}
++    memcpy(received+used,CMSG_DATA(c),k*sizeof(int));used+=(unsigned)k;
++  }
++  if(n==0&&!used&&!bad&&!h.msg_controllen&&!(h.msg_flags&(MSG_TRUNC|MSG_CTRUNC)))return 1;
++  bad|=n!=sizeof(*m)||(h.msg_flags&(MSG_TRUNC|MSG_CTRUNC))!=0||m->magic!=A27_MAGIC||used>3;
++  if(bad){
++    int uncertain=0;
++    for(unsigned i=0;i<used;i++)if(close(received[i]))uncertain=1; /* never retry */
++    errno=uncertain?EIO:EBADMSG;return -1;
++  }
++  memcpy(fds,received,used*sizeof(int));*count=used;return 0;
+ }
+ static inline int a27_recv(int socket,A27Message *m,int *fds,unsigned *count){
+   return a27_recv_mode(socket,m,fds,count,0);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+index f6090c3..638a3e1 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+@@ -122,7 +122,7 @@ static int source_proof(void){
+ }
+ static int release_proved(int recovering){
+   if(registry_recovery_blocked35)return 0;
+-  for(unsigned k=0;k<registry30.count;k++)if(object_fds30[k]>=0)return 0;
++  for(unsigned k=0;k<registry30.count;k++)if(object_fds30[k]>=0||object_close_uncertain37[k])return 0;
+   int w=work_empty(0),a=auxiliary_empty(0),c=owner_children_empty(),s=intact();
+   dprintf(1,"{\"event\":\"release-checks\",\"workEmpty\":%s,\"auxEmpty\":%s,\"ownerChildrenEmpty\":%s,\"sourceIntact\":%s}\n",
+     w?"true":"false",a?"true":"false",c?"true":"false",s?"true":"false");
+@@ -228,7 +228,7 @@ static void quarantine_recovery(void){
+ int main(int argc,char **argv){
+   if(argc==3&&!strcmp(argv[1],"--recover")){
+     root=open(argv[2],O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);need(root>=0,"recovery-root");
+-    int fd=openat(root,A27_MARKER,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);struct stat m;
++    int fd=openat(root,A27_MARKER,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);struct stat m;
+     need(fd>=0&&!fstat(fd,&m)&&S_ISREG(m.st_mode)&&m.st_size==sizeof(state)&&m.st_nlink==1&&(m.st_mode&0777)==0600&&m.st_uid==geteuid(),"private-marker");
+     need(read(fd,&state,sizeof(state))==sizeof(state),"marker-read");close(fd);
+     need(state.magic==A27_MAGIC&&state.version==1&&state.baseline==1&&memchr(state.source,0,sizeof(state.source))&&memchr(state.stage,0,sizeof(state.stage))&&memchr(state.run,0,sizeof(state.run)),"marker-identity");
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/scratchProgressA34.node.h b/artifacts/rahal/lib/rawEvidence/persistence/scratchProgressA34.node.h
+index a3103df..bddd68f 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/scratchProgressA34.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/scratchProgressA34.node.h
+@@ -29,7 +29,7 @@ static inline int progress_entry34(A34Progress *p,uint64_t offset,uint64_t bytes
+   p->pendingOffset=offset;p->pendingBytes=bytes;p->inFlight=1;p->phase=A34_COPY_INTENT;return 1;
+ }
+ static inline int progress_exit34(A34Progress *p,uint64_t bytes,unsigned error){
+-  if(!p->inFlight||bytes>p->pendingBytes||(error&&bytes))return 0;
++  if(!p->inFlight||bytes>p->pendingBytes||error>4095||(error&&bytes))return 0;
+   p->lastErrno=error;p->inFlight=0;
+   if(error){p->phase=A34_COPY_FAILED;return 1;}
+   p->writtenEnd=p->pendingOffset+bytes;p->phase=A34_COPY_PARTIAL;return 1;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/scratchRegistryA30.node.h b/artifacts/rahal/lib/rawEvidence/persistence/scratchRegistryA30.node.h
+index acf90e5..c9686cc 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/scratchRegistryA30.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/scratchRegistryA30.node.h
+@@ -39,6 +39,10 @@ static int registry_writable35=0;
+ static int registry_recovery_blocked35=0;
+ static int registry_published35=0;
+ static int object_fds30[A30_OBJECTS]={-1,-1,-1,-1};
++/* A failed close may or may not have consumed the FD. Never retry its number
++ * or let a later in-process completion turn that uncertainty into release.
++ * A new recovery process must independently prove all former holders gone. */
++static unsigned object_close_uncertain37[A30_OBJECTS];
+ static const char *cleanup_reason30="A30_CLEANUP_UNPROVED";
+ static int cleanup_refused30=0;
+ static int refuse30(const char *reason){cleanup_reason30=reason;return 0;}
+@@ -76,6 +80,21 @@ static int absolute_dir30(const char *path){
+     fd=next;part=strtok_r(NULL,"/",&save);
+   }return fd;
+ }
++/* Exact fixed-size registry I/O, not an unbounded retry loop. Positive short
++ * transfers advance by their ACTUAL returned length; only EINTR is retried,
++ * at most eight times. Persistence/close errors are never retried as success. */
++static int registry_io37(int fd,void *buffer,size_t length,int writing){
++  size_t at=0;unsigned interrupted=0;
++  if(length>sizeof(A30Registry))return 0;
++  while(at<length){
++    ssize_t n=writing?pwrite(fd,(char*)buffer+at,length-at,(off_t)at):
++      pread(fd,(char*)buffer+at,length-at,(off_t)at);
++    if(n<0&&errno==EINTR&&interrupted++<8)continue;
++    if(n<=0||(size_t)n>length-at)return 0;
++    at+=(size_t)n;
++  }
++  return 1;
++}
+ static int registry_save30(void){
+   if(!registry_writable35||registry_recovery_blocked35||registry30.magic!=0x41333052||registry30.version!=2)
+     return refuse30("A35_REGISTRY_NOT_WRITABLE_QUARANTINED");
+@@ -86,7 +105,7 @@ static int registry_save30(void){
+       return refuse30("A35_EXISTING_REGISTRY_REQUIRES_RECOVERY");
+     }
+   }else{
+-    int prior=openat(root,A30_REGISTRY,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
++    int prior=openat(root,A30_REGISTRY,O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
+     uint32_t header[2]={0};struct stat current;
+     int valid=prior>=0&&!fstat(prior,&current)&&S_ISREG(current.st_mode)&&
+       current.st_size==sizeof(registry30)&&current.st_nlink==1&&current.st_uid==geteuid()&&
+@@ -97,7 +116,7 @@ static int registry_save30(void){
+   }
+   int fd=openat(root,A30_REGISTRY_TMP,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+   if(fd<0)return refuse30("A30_REGISTRY_DURABILITY");
+-  int good=write(fd,&registry30,sizeof(registry30))==sizeof(registry30)&&!fsync(fd);
++  int good=registry_io37(fd,&registry30,sizeof(registry30),1)&&!fsync(fd);
+   if(close(fd))good=0;
+   int published=good?(int)syscall(SYS_renameat2,root,A30_REGISTRY_TMP,root,A30_REGISTRY,
+     registry_published35?0U:1U):-1; /* RENAME_NOREPLACE on first publication */
+@@ -110,8 +129,9 @@ static int registry_save30(void){
+ }
+ static int register_root30(const A27Message *m,const int *fds,unsigned n){
+   if(n!=2||scratch>=0||registry30.magic||m->owner!=state.owner||
++    !memchr(m->path,0,sizeof(m->path))||
+     strncmp(m->path,"rahal-v2-stage-",15)||strchr(m->path,'/')||
+-    !memchr(m->path,0,sizeof(m->path))||strlen(m->path)>=sizeof(registry30.name))
++    strlen(m->path)>=sizeof(registry30.name))
+     return refuse30("A30_ROOT_CREATION_EVENT");
+   A30Identity parent,dir;struct stat named;
+   if(!identity30(fds[0],&parent)||!identity30(fds[1],&dir)||
+@@ -128,7 +148,11 @@ static int register_root30(const A27Message *m,const int *fds,unsigned n){
+   snprintf(registry30.rootRole,sizeof(registry30.rootRole),"private-Scratch-root");
+   snprintf(registry30.name,sizeof(registry30.name),"%s",m->path);
+   scratch=fds[1];close(fds[0]);
+-  return registry_save30();
++  /* Registration precedes possible cleanup; namespace durability additionally
++   * needs the actual creation parent synced, not just the registry parent. */
++  if(!registry_save30())return 0;
++  if(fsync(stage))return refuse30("A37_ROOT_CREATION_PARENT_SYNC_UNCERTAIN");
++  return 1;
+ }
+ static int role30(const char *name){
+   for(unsigned n=0;n<3;n++)if(!strcmp(name,a27_names[n]))return (int)n;
+@@ -165,11 +189,13 @@ static int register_file30(const A27Message *m,const int *fds,unsigned n){
+  * transferred descriptor matching a registered object can update this state.
+  * A lost completion retains an in-flight intent for quarantine/recovery. */
+ static int copy_progress34(const A27Message *m,const int *fds,unsigned n){
+-  if(n!=1||m->owner!=state.owner||registry30.removed||registry30.lifecycle34>=A34_CLOSE_UNCERTAIN||registry30.transition34==UINT64_MAX)
++  if(n!=1||m->owner!=state.owner||registry30.removed||registry30.count>A30_OBJECTS||
++    !memchr(m->phase,0,sizeof(m->phase))||
++    registry30.lifecycle34>=A34_CLOSE_UNCERTAIN||registry30.transition34==UINT64_MAX)
+     return refuse30("A34_COPY_MESSAGE");
+-  A30Object *o=NULL;
++  A30Object *o=NULL;unsigned object_index=A30_OBJECTS;
+   for(unsigned k=0;k<registry30.count;k++)if(registry30.objects[k].openedFd==m->originalFd&&
+-    same30(fds[0],&registry30.objects[k].identity,0))o=&registry30.objects[k];
++    same30(fds[0],&registry30.objects[k].identity,0)){o=&registry30.objects[k];object_index=k;}
+   if(!o)return refuse30("A34_UNREGISTERED_COPY_DESCRIPTOR");
+   int role=role30(o->name);
+   if(role<0||role>2||(role==2&&m->type!=A34_RESERVE_IO))return refuse30("A34_COPY_ROLE");
+@@ -194,7 +220,17 @@ static int copy_progress34(const A27Message *m,const int *fds,unsigned n){
+   o->progress34.allocatedBlocks=(uint64_t)st.st_blocks;
+   registry30.lifecycle34=o->progress34.phase;
+   if(m->type==A34_COPY_IO)registry30.transition34++;
+-  close(fds[0]);
++  /* This transferred duplicate is also a live holder. Failure cannot be
++   * acknowledged as durable progress or retried against a reused FD number.
++   * Persist uncertainty where possible; failed persistence already blocks
++   * recovery/release. ABI V2 is unchanged. A new process must re-prove all
++   * holders gone; this flag is never cleared by a same-process retry. */
++  if(close(fds[0])){
++    object_close_uncertain37[object_index]=1;
++    registry30.lifecycle34=A34_CLOSE_UNCERTAIN;
++    (void)registry_save30();
++    return refuse30("A38_PROGRESS_DESCRIPTOR_CLOSE_UNCERTAIN");
++  }
+   return registry_save30();
+ }
+ static int copied_lifecycle30(void){
+@@ -270,25 +306,32 @@ static int owner_fds_closed30(int recovering){
+   snprintf(path,sizeof(path),"/proc/%ld/fd",(long)state.owner);
+   DIR *dir=opendir(path);if(!dir)return refuse30("A30_FD_SCAN");
+   struct dirent *entry;unsigned count=0;int good=1;
++  errno=0;
+   while((entry=readdir(dir))){
+     if(entry->d_name[0]=='.')continue;
+     if(++count>128){good=refuse30("A30_FD_SCAN_LIMIT");break;}
+     char file[512];snprintf(file,sizeof(file),"%s/%s",path,entry->d_name);
+     ssize_t n=readlink(file,link,sizeof(link)-1);
+-    if(n<0){if(errno==ENOENT)continue;good=refuse30("A30_FD_SCAN");break;}
++    if(n<0){good=refuse30("A30_FD_SCAN");break;}
+     link[n]=0;struct stat s;
+     if(!strncmp(link,prefix,strlen(prefix))){good=refuse30("A30_OPEN_SCRATCH_DESCRIPTOR");break;}
+-    if(!stat(file,&s))for(unsigned k=0;k<registry30.count;k++)
++    if(stat(file,&s)){good=refuse30("A37_FD_IDENTITY_UNOBSERVED");break;}
++    for(unsigned k=0;k<registry30.count;k++)
+       if(s.st_dev==registry30.objects[k].identity.dev&&s.st_ino==registry30.objects[k].identity.ino)
+         good=refuse30("A30_OPEN_SCRATCH_DESCRIPTOR");
+     if(!good)break;
+-  }closedir(dir);return good;
++    errno=0;
++  }
++  if(good&&errno)good=refuse30("A37_FD_ENUMERATION_INCOMPLETE");
++  if(closedir(dir)&&good)good=refuse30("A37_FD_DIRECTORY_CLOSE_UNCERTAIN");
++  return good;
+ }
+ /* Internal Guardian completion, never an admission API. A state=2 durable
+  * intent remains charged until absence, sync, own-FD close and journal commit. */
+ static int complete_unlink36(unsigned k){
+   if(k>=registry30.count||registry30.objects[k].state!=2||scratch<0)
+     return refuse30("A361_UNLINK_COMPLETION_STATE");
++  if(object_close_uncertain37[k])return refuse30("A37_PRIOR_OBJECT_CLOSE_UNCERTAIN");
+   A30Object *o=&registry30.objects[k];struct stat named;
+   if(!fstatat(scratch,o->name,&named,AT_SYMLINK_NOFOLLOW)||errno!=ENOENT)
+     return refuse30("A361_UNLINK_ABSENCE_UNPROVED");
+@@ -301,13 +344,18 @@ static int complete_unlink36(unsigned k){
+   if(fsync(scratch))return refuse30("A361_UNLINK_DIRECTORY_SYNC");
+   if(object_fds30[k]>=0){
+     int closing=object_fds30[k];object_fds30[k]=-1;
+-    if(close(closing))return refuse30("A361_OBJECT_CLOSE_UNCERTAIN");
++    if(close(closing)){
++      object_close_uncertain37[k]=1;
++      return refuse30("A361_OBJECT_CLOSE_UNCERTAIN");
++    }
+   }
+   o->state=3;
+   return registry_save30();
+ }
+ static int cleanup30(int recovering){
+   if(registry_recovery_blocked35)return refuse30("A35_INCOMPATIBLE_REGISTRY_LEASE_RETAINED");
++  for(unsigned k=0;k<A30_OBJECTS;k++)
++    if(object_close_uncertain37[k])return refuse30("A37_PRIOR_OBJECT_CLOSE_UNCERTAIN");
+   if(cleanup_refused30&&!recovering)return refuse30("A30_PRIOR_CLEANUP_REFUSAL");
+   if(!registry30.magic)return refuse30("A30_REGISTRY_REQUIRED");
+   if(!intact())return refuse30("A30_SOURCE_NOT_INTACT");
+@@ -361,14 +409,14 @@ static int cleanup30(int recovering){
+   struct stat gone;if(!fstatat(stage,registry30.name,&gone,AT_SYMLINK_NOFOLLOW)||errno!=ENOENT)
+     return refuse30("A30_ROOT_NOT_GONE");
+   for(unsigned k=0;k<registry30.count;k++)
+-    if(object_fds30[k]>=0)return refuse30("A361_RELEASE_WITH_OPEN_OBJECT");
++    if(object_fds30[k]>=0||object_close_uncertain37[k])return refuse30("A361_RELEASE_WITH_OPEN_OBJECT");
+   registry30.removed=1;registry30.lifecycle34=A34_RELEASED;if(!registry_save30())return 0;
+   dprintf(1,"{\"event\":\"scratch-cleaned-native\",\"registeredObjects\":%u,\"recursive\":false,\"directoryFsynced\":true,\"parentFsynced\":true}\n",registry30.count);
+   return 1;
+ }
+ static int registry_restore30(void){
+   registry_writable35=0;registry_recovery_blocked35=0;registry_published35=0;
+-  int fd=openat(root,A30_REGISTRY,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);struct stat st;
++  int fd=openat(root,A30_REGISTRY,O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);struct stat st;
+   if(fd<0){
+     if(errno==ENOENT)return 1;
+     registry_recovery_blocked35=1;return refuse30("A30_REGISTRY_OPEN");
+@@ -385,8 +433,8 @@ static int registry_restore30(void){
+   }
+   A30Registry candidate;
+   int good=!fstat(fd,&st)&&S_ISREG(st.st_mode)&&st.st_size==sizeof(registry30)&&st.st_nlink==1&&
+-    st.st_uid==geteuid()&&(st.st_mode&0777)==0600&&read(fd,&candidate,sizeof(candidate))==sizeof(candidate);
+-  close(fd);
++    st.st_uid==geteuid()&&(st.st_mode&0777)==0600&&registry_io37(fd,&candidate,sizeof(candidate),0);
++  if(close(fd))good=0;
+   if(!good)return refuse30("A35_REGISTRY_TRUNCATED_OR_METADATA_QUARANTINED");
+   registry30=candidate;
+   if(!good||registry30.magic!=0x41333052||registry30.version!=2||registry30.count>A30_OBJECTS||
+@@ -414,11 +462,19 @@ static int registry_restore30(void){
+     for(unsigned j=0;j<k;j++)if(!strcmp(o->name,registry30.objects[j].name))return refuse30("A30_REGISTRY_DUPLICATE");
+     if(registry30.removed&&o->state!=3)return refuse30("A35_REMOVED_ROOT_WITH_LIVE_OBLIGATION");
+   }
+-  if(registry30.removed==1){registry_writable35=1;registry_published35=1;registry_recovery_blocked35=0;return 1;}
++  if(!same30(stage,&registry30.parent,1))return refuse30("A37_RECOVERY_PARENT_IDENTITY");
++  if(registry30.removed==1){
++    struct stat named;
++    if(registry30.lifecycle34!=A34_RELEASED||
++      !fstatat(stage,registry30.name,&named,AT_SYMLINK_NOFOLLOW)||errno!=ENOENT||fsync(stage))
++      return refuse30("A37_RELEASED_ROOT_ABSENCE_UNPROVED");
++    registry_writable35=1;registry_published35=1;registry_recovery_blocked35=0;return 1;
++  }
+   scratch=openat(stage,registry30.name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+   if(scratch<0&&errno==ENOENT&&registry30.removed==2){
+     if(fsync(stage))return refuse30("A30_PARENT_SYNC");
+-    registry_writable35=1;registry_published35=1;registry_recovery_blocked35=0;registry30.removed=1;return registry_save30();
++    registry_writable35=1;registry_published35=1;registry_recovery_blocked35=0;
++    registry30.removed=1;registry30.lifecycle34=A34_RELEASED;return registry_save30();
+   }
+   if(scratch<0||!root_intact30())return refuse30("A30_RECOVERY_ROOT");
+   for(unsigned k=0;k<registry30.count;k++){
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts
+index cf03a19..8226086 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts
+@@ -294,6 +294,8 @@ function readSourceIdentity(path: string) {
+ }
+ function captureBytes(source: string, identity: V2InspectionFileIdentities['main'],
+   bytes: Buffer, verify: () => void, destination?: string, pinned?:{input?:number;output?:number}) {
++  insist(identity.bytes>=0n&&identity.bytes<=BigInt(Number.MAX_SAFE_INTEGER)&&bytes.length>0,
++    'V2_SOURCE_COPY_NUMERIC_BOUND');
+   const input = pinned?.input ?? openSync(source, fs.O_RDONLY | fs.O_NOFOLLOW | fs.O_NONBLOCK);
+   try {
+     const s = fstatSync(input, { bigint: true });
+@@ -571,12 +573,20 @@ async function inspectBoundedCore(binding:FixtureBinding,policy:Policy,config:A2
+   const deadline=performance.now()+policy.inspectionLeaseBudgetMs;
+   const lease=acquire(binding,true,policy.inspectionLockWaitMs);
+   state.inspecting=true;
+-  let workerClosed=true,cleanupConfirmed=false,releaseStarted=false,stagingStarted=false;
++  let workerClosed=true,cleanupConfirmed=false,releaseStarted=false,stagingStarted=false,closeUncertain=false;
+   let guardianProof:unknown;
+   const sources:(number|undefined)[]=[],outputs:(number|undefined)[]=[];
+   let reservation:Readonly<Record<string,bigint>>|undefined;
+   const closeFiles=(fds:(number|undefined)[])=>{
+-    for(let n=0;n<fds.length;n++)if(fds[n]!==undefined){closeSync(fds[n]!);fds[n]=undefined;}
++    const failures:unknown[]=[];
++    for(let n=0;n<fds.length;n++)if(fds[n]!==undefined){
++      // close(2) errors do not establish whether the numeric slot was consumed.
++      // Remove it before the syscall; never retry a potentially reused number.
++      // The invocation-local uncertainty also forbids staging/lease release.
++      const fd=fds[n]!;fds[n]=undefined;
++      try{closeSync(fd);}catch(error){closeUncertain=true;failures.push(error);}
++    }
++    if(failures.length)throw new AggregateError(failures,'V2_INSPECTION_CLOSE_UNCERTAIN');
+   };
+   const verify=()=>{lease.verify();insist(performance.now()<deadline,'V2_INSPECTION_LEASE_DEADLINE');};
+   let checkOriginal:(()=>void)|undefined;
+@@ -613,7 +623,7 @@ async function inspectBoundedCore(binding:FixtureBinding,policy:Policy,config:A2
+       verifyV2InspectionFileContinuity(baseline,readSourceIdentity(original));verify();
+     };
+     stagingStarted=true;
+-    const result=await withOwnedStaging(()=>workerClosed,async scratch=>{
++    const result=await withOwnedStaging(()=>workerClosed&&!closeUncertain,async scratch=>{
+       if(native){
+         // Conservative SHM extent: SQLite's minimum 512-byte database page +
+         // 24-byte WAL frame header, 4062 frames per 32-KiB index region.
+@@ -665,7 +675,7 @@ async function inspectBoundedCore(binding:FixtureBinding,policy:Policy,config:A2
+   } catch(error) {
+     // Cleanup is an explicit success signal, never inferred from an exception
+     // class or diagnostic text. Failed post-success cleanup also retains lease.
+-    if(!releaseStarted&&workerClosed&&(cleanupConfirmed||!stagingStarted)&&checkOriginal) {
++    if(!releaseStarted&&!closeUncertain&&workerClosed&&(cleanupConfirmed||!stagingStarted)&&checkOriginal) {
+       try {
+         checkOriginal();closeFiles(sources);lease.release();state.inspecting=false;
+         if(native&&reservation&&error instanceof A22Refusal)Object.assign(error,{audit:Object.freeze({
+diff --git a/scripts/p212/README-a37.md b/scripts/p212/README-a37.md
+new file mode 100644
+index 0000000..c16d142
+--- /dev/null
++++ b/scripts/p212/README-a37.md
+@@ -0,0 +1,67 @@
++# A37.1 U2 checkpoint tooling
++
++These tools operate only in the current Replit project. They do not create an
++external workspace, install packages, boot a guest, change security policy,
++start the API, open application databases, or activate U3/U4.
++
++## Execution
++
++1. `python3 scripts/p212/checkpoint-a37.py baseline`
++2. `python3 scripts/p212/checkpoint-a37.py preflight`
++3. `python3 scripts/p212/checkpoint-a37.py research`
++4. `python3 scripts/p212/run-a37.py round-<fresh-name>`
++5. `python3 scripts/p212/package-a37.py round-<successful-stable-name>`
++
++Existing output names refuse overwrite. The baseline must run before
++implementation: it rejects changes to any of the original A361 source entries.
++It distinguishes newly added evidence tooling from the historical 206 entries.
++Do not rerun that historical comparison after making legitimate source changes
++and treat the expected divergence as a lost baseline.
++
++The runner uses the exact approved executable and support library, verified by
++two hash implementations before/after. `LD_LIBRARY_PATH` is command-scoped.
++Every child has an explicit environment without live database credentials.
++Fixtures are fresh mode-0700 `/tmp/rahal-p212-a37-*` directories; each SQLite
++target is created exclusively and checked for continuity. No arbitrary DB path
++argument exists. Registered fixture files are retained for evidence.
++
++## What changed
++
++- Real Guardian registry persistence handles positive short I/O and at most
++  eight EINTR retries. Zero transfer, other errors and failed persistence refuse;
++  failed pending files remain available for recovery/quarantine.
++- The Scratch creation parent is synced after durable registration.
++- An ambiguous Guardian close cannot become a successful in-process retry.
++- Restoring a released-root record additionally checks the actual parent,
++  released lifecycle and durable root absence.
++- Owner descriptor enumeration refuses incomplete observation.
++- The actual retained Owner copier removes numeric FDs before close, retains
++  invocation uncertainty after error, and disallows staging/lease release.
++- Native row bounds are checked before explicit column_text, validation and
++  copying. SQLite column_bytes may itself allocate; global R3 remains unproved.
++
++Linker fault wrappers exist only in test executables. They are not compiled into
++the production Guardian. They test real helper code and disposable filesystem
++objects, not the complete actual Owner/Guardian process lifecycle.
++
++## Interpretation
++
++Successful focused commands do **not** mean SOURCE COMPLETE, TEST VERIFIED, or
++UNIT CLOSED. The catalog diagnostic and native boundary tests do not issue
++application admission, memory admission, native materialization, or a disk
++reservation. Kernel capability exit 77 is preserved as unavailable evidence.
++
++No installed system QEMU and no accessible KVM device were observed at the
++initial preflight. The standard installer changes project configuration and
++restarts workflows; those operations are prohibited here, so it was not used.
++TCG boot compatibility was not tested. This is a limit of the inspected
++authorized tool environment, not proof that the platform can never run TCG.
++
++Source-derived R3 unknowns and all ten R5 obligations remain explicit. Guest
++filesystem capacity, if later tested, cannot establish physical allocation or
++quota of Replit's outer remote backing storage.
++
++Do not run the full unit acceptance suite while source remains incomplete and
++then call it accepted with mandatory skips. Preserve U1 CLOSED, U2 OPEN,
++U3/U4 NOT_ACTIVATED and all current refusals until exact closure requirements
++are met. No historical receipt is rebound to new source.
+diff --git a/scripts/p212/catalog-qualification-a361.ts b/scripts/p212/catalog-qualification-a361.ts
+index c82e8ff..586c25c 100644
+--- a/scripts/p212/catalog-qualification-a361.ts
++++ b/scripts/p212/catalog-qualification-a361.ts
+@@ -22,7 +22,7 @@ const sqlite=createRequire(import.meta.url)('node:sqlite') as {
+ };
+ const hash=(b:Uint8Array|string)=>createHash('sha256').update(b).digest('hex');
+ const root=process.env.RAHAL_P212_TEST_ROOT!;
+-assert(root?.startsWith('/tmp/rahal-p212-a361-')&&realpathSync(root)===root);
++assert(/^\/tmp\/rahal-p212-(?:a361|a37|a38)-[a-zA-Z0-9_-]+$/.test(root??'')&&realpathSync(root)===root);
+ assert(lstatSync(root).isDirectory()&&(lstatSync(root).mode&0o777)===0o700);
+ assert(!Object.hasOwn(process.env,'DATABASE_URL')&&!Object.hasOwn(process.env,'MIGRATION_DATABASE_URL'));
+ assert.equal(process.version,'v26.13.0');assert.equal(process.arch,'x64');assert.equal(process.platform,'linux');
+@@ -186,7 +186,7 @@ cases.push({name:'same-engine-online-backup-main',result:'VERIFIED_ISOLATED',pag
+ const readerPath=process.env.RAHAL_P212_READER_PATH!,readerHash=process.env.RAHAL_P212_READER_SHA256!;
+ const workspace=fileURLToPath(new URL('../../',import.meta.url));
+ assert(readerPath.startsWith(workspace)&&
+-  /^generated-artifacts\/p212-a361\/round-[a-z0-9-]+\/catalog-reader\.so$/.test(readerPath.slice(workspace.length)));
++  /^generated-artifacts\/p212-(?:a361|a37|a38)\/round-[a-z0-9-]+\/catalog-reader\.so$/.test(readerPath.slice(workspace.length)));
+ assert(/^[a-f0-9]{64}$/.test(readerHash)&&realpathSync(readerPath)===readerPath);
+ const readerFd=openSync(readerPath,constants.O_RDONLY|constants.O_NOFOLLOW);
+ const diagnosticMapsBefore=readFileSync('/proc/self/maps','utf8');
+@@ -202,7 +202,7 @@ try{
+     db.loadExtension('/proc/self/fd/'+readerFd,'sqlite3_catalogreader28_init');
+     db.enableLoadExtension(false);
+     assert.throws(()=>db.loadExtension('/proc/self/fd/'+readerFd,'sqlite3_catalogreader28_init'));
+-    assert.throws(()=>get(db,"SELECT load_extension('not-a-library')"));
++    assert.throws(()=>get(db,"SELECT load_extension(?,?)",'/proc/self/fd/'+readerFd,'sqlite3_catalogreader28_init'));
+     run(db,'ATTACH DATABASE ? AS scratch',destination);
+     db.exec('PRAGMA trusted_schema=OFF;PRAGMA query_only=ON;PRAGMA scratch.mmap_size=0;BEGIN');
+     const acquired=acquirePrivateRowBody28(db);
+@@ -217,6 +217,16 @@ try{
+ }finally{closeSync(readerFd);}
+ const mutations=[
+   ['missing-index',V2_RETAINED_SCHEMA_SQL+`;DROP INDEX ${CATALOG_DECLARATIONS34.explicitIndexes[0].name};`],
++  ['extra-index',V2_RETAINED_SCHEMA_SQL+';CREATE INDEX a38_extra_index ON rides(next_ordinal);'],
++  ['missing-table',V2_RETAINED_SCHEMA_SQL+';DROP TABLE rides;'],
++  ['extra-table',V2_RETAINED_SCHEMA_SQL+';CREATE TABLE a38_extra_table(id INTEGER PRIMARY KEY);'],
++  ['missing-autoindex',V2_RETAINED_SCHEMA_SQL.replace('key TEXT PRIMARY KEY COLLATE BINARY','key TEXT NOT NULL COLLATE BINARY')],
++  ['missing-fk',V2_RETAINED_SCHEMA_SQL.replace(/,\n  CONSTRAINT fk_sessions_scope FOREIGN KEY [^\n]+/,'')],
++  ['column-order',V2_RETAINED_SCHEMA_SQL.replace('key TEXT PRIMARY KEY COLLATE BINARY,\n  account_key TEXT NOT NULL COLLATE BINARY',
++    'account_key TEXT NOT NULL COLLATE BINARY,\n  key TEXT PRIMARY KEY COLLATE BINARY')],
++  ['changed-collation',V2_RETAINED_SCHEMA_SQL.replace('incarnation TEXT NOT NULL COLLATE BINARY','incarnation TEXT NOT NULL COLLATE NOCASE')],
++  ['wrong-fk-action',V2_RETAINED_SCHEMA_SQL.replace('ON DELETE NO ACTION','ON DELETE RESTRICT')],
++  ['generated-hidden',V2_RETAINED_SCHEMA_SQL.replace(') STORED',') VIRTUAL')],
+   ['unexpected-trigger',V2_RETAINED_SCHEMA_SQL+';CREATE TRIGGER a361_unexpected AFTER INSERT ON rides BEGIN SELECT 1;END;'],
+   ['altered-check',V2_RETAINED_SCHEMA_SQL.replace('CHECK (','CHECK (1 OR ')],
+   ['wrong-fk-timing',V2_RETAINED_SCHEMA_SQL.replace('DEFERRABLE INITIALLY DEFERRED','NOT DEFERRABLE INITIALLY IMMEDIATE')],
+@@ -234,7 +244,24 @@ for(const [name,ddl] of mutations){
+     refused=true;detail={error:message};
+   }
+   assert(refused,'MUTATED_CATALOG_ACCEPTED:'+name);
+-  cases.push({name,result:'REFUSED_AS_REQUIRED',detail,after:verify(path)});
++  // Independently exercise the production SAME-engine native stream on every
++  // mutation. The earlier scalar diagnostic is not substituted for this path.
++  const before=verify(path),ctx=create(name+'-native.sqlite');
++  const db=new sqlite.Database(ctx,{readOnly:true,allowExtension:true,defensive:true});
++  const fd=openSync(readerPath,constants.O_RDONLY|constants.O_NOFOLLOW);
++  let nativeError='';
++  try{
++    assert.equal(hash(readFileSync(fd)),readerHash);
++    db.loadExtension('/proc/self/fd/'+fd,'sqlite3_catalogreader28_init');db.enableLoadExtension(false);
++    try{
++      run(db,'ATTACH DATABASE ? AS scratch',path);
++      db.exec('PRAGMA trusted_schema=OFF;PRAGMA query_only=ON;PRAGMA scratch.mmap_size=0;BEGIN');
++      acquirePrivateRowBody28(db);
++    }catch(error){nativeError=error instanceof Error?error.message:String(error);}
++    assert.match(nativeError,/A34_EXACT_PHYSICAL_INVENTORY|A28_INCOMPLETE_PROJECTION|A28_PHYSICAL_CATALOG_INCOMPATIBLE|A28_CATALOG_PREPARE|too many schema objects/i,
++      'UNEXPECTED_NATIVE_NEGATIVE_FAILURE:'+name+':'+nativeError);
++  }finally{db.close();closeSync(fd);assert.deepEqual(verify(path),before);}
++  cases.push({name,result:'REFUSED_AS_REQUIRED',detail,nativeError,nativeSourceUnchanged:true,after:verify(path)});
+ }
+ // Actual COMMIT behavior, auxiliary two-table fixtures. This is deliberately
+ // NOT labeled as a test of all 39 frozen-schema FK insertion paths.
+diff --git a/scripts/p212/checkpoint-a37.py b/scripts/p212/checkpoint-a37.py
+new file mode 100644
+index 0000000..b68141b
+--- /dev/null
++++ b/scripts/p212/checkpoint-a37.py
+@@ -0,0 +1,283 @@
++"""A37.1 read-only inspection and immutable evidence collection.
++
++Only new files under generated-artifacts/p212-a37 are written. No package
++installation, security-policy change, VM boot, application or database startup.
++All child environments are explicit; authenticated endpoints are not used.
++"""
++import csv
++import datetime
++import hashlib
++import json
++import os
++import pathlib
++import re
++import shutil
++import subprocess
++import sys
++import time
++import urllib.error
++import urllib.request
++import zipfile
++
++ROOT = pathlib.Path(__file__).resolve().parents[2]
++OUT = ROOT / "generated-artifacts/p212-a37"
++ENV = {"PATH": os.environ["PATH"], "GIT_OPTIONAL_LOCKS": "0", "HOME": "/tmp"}
++os.chdir(ROOT)
++sha = lambda p: hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
++records = []
++
++
++def save(path, value):
++    target = OUT / path
++    target.parent.mkdir(parents=True, exist_ok=True)
++    with target.open("x") as f:
++        f.write(json.dumps(value, indent=2) + "\n")
++
++
++def run(label, args, timeout=30):
++    started = time.monotonic()
++    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
++    try:
++        p = subprocess.run(args, env=ENV, capture_output=True, timeout=timeout)
++        code, stdout, stderr = p.returncode, p.stdout, p.stderr
++    except (OSError, subprocess.TimeoutExpired) as error:
++        code, stdout = 127 if isinstance(error, OSError) else 124, b""
++        stderr = str(error).encode()
++    paths = {}
++    for suffix, data in [("stdout", stdout), ("stderr", stderr)]:
++        path = OUT / "raw" / (label + "." + suffix)
++        path.parent.mkdir(parents=True, exist_ok=True)
++        with path.open("xb") as f:
++            f.write(data)
++        paths[suffix] = {"path": str(path.relative_to(ROOT)), "sha256": sha(path)}
++    executable = shutil.which(args[0], path=ENV["PATH"])
++    row = {"label": label, "command": args, "cwd": str(ROOT), "timestamp": now,
++           "durationSeconds": time.monotonic() - started, "exitCode": code,
++           "environment": ENV, "environmentSHA256": hashlib.sha256(
++               json.dumps(ENV, sort_keys=True).encode()).hexdigest(),
++           "tool": {"resolved": str(pathlib.Path(executable).resolve()), "sha256": sha(executable)}
++           if executable else None, **paths}
++    records.append(row)
++    return code, stdout.decode(errors="replace")
++
++
++def identity():
++    code, text = run("live-source", ["node", "--input-type=module", "-e",
++        "import{sourceIdentity}from'./scripts/p212/source-identity.mjs';console.log(JSON.stringify(sourceIdentity()))"])
++    if code:
++        raise RuntimeError("SOURCE_IDENTITY_FAILED")
++    return json.loads(text)
++
++
++def baseline():
++    prior = ROOT / "generated-artifacts/p212-a361/final"
++    expected = json.loads((prior / "source-manifest.json").read_text())
++    current = identity()
++    changes = [{"path": p, "expected": h, "actual": current["files"].get(p)}
++               for p, h in expected["files"].items() if current["files"].get(p) != h]
++    archive = prior / "A361-complete-source-and-evidence.zip"
++    assert sha(archive) == "092ed7167d900509a8d0b59a7a49afbbdf67e4fb6b5a43aa7800aff19ecd5d63"
++    payloads = json.loads((prior / "archive-content-manifest.json").read_text())
++    # Accept no archive members omitted from the separately delivered manifest.
++    manifest = payloads["entries"] if isinstance(payloads, dict) and "entries" in payloads else payloads
++    with zipfile.ZipFile(archive) as z:
++        assert z.testzip() is None
++        embedded = [n for n in z.namelist() if n.endswith("/A35-complete-source-and-evidence.zip")]
++        assert len(embedded) == 1
++        assert hashlib.sha256(z.read(embedded[0])).hexdigest() == \
++            "8872d6c41f32226ebb46ad2bc2b71ea2e7b0655ed6c67670906a47b2b92b1856"
++        # Manifest schema is checked rather than assumed.
++        if isinstance(manifest, list):
++            for row in manifest:
++                name = row.get("path", row.get("name"))
++                assert name in z.namelist() and hashlib.sha256(z.read(name)).hexdigest() == row["sha256"]
++        else:
++            raise RuntimeError("UNKNOWN_A361_PAYLOAD_MANIFEST_SCHEMA")
++    preservation = {}
++    for name in ["protected", "health", "historical"]:
++        rows = json.loads((prior / (name + "-preservation.json")).read_text())
++        observations = [{**r, "observedA37": sha(ROOT / r["path"])} for r in rows]
++        bad = [r["path"] for r in observations if r["observedA37"] != r["expected"]]
++        save("baseline/" + name + "-preservation.json", observations)
++        preservation[name] = {"count": len(rows), "mismatches": bad}
++        assert not bad
++    git = {}
++    for label, args in {
++        "branch": ["branch", "--show-current"], "head": ["rev-parse", "HEAD"],
++        "parent": ["rev-parse", "HEAD^"], "status": ["status", "--porcelain=v1"],
++        "staged": ["diff", "--cached", "--name-status"], "changed": ["diff", "--name-status"],
++        "ancestry": ["merge-base", "--is-ancestor", "a7b5c0c679135e95d30f1d6ecaa8991b99f7d56c", "HEAD"],
++        "descendant": ["log", "--format=%H %P %s", "a7b5c0c679135e95d30f1d6ecaa8991b99f7d56c..HEAD"]
++    }.items():
++        code, text = run("baseline-" + label, ["git", *args])
++        git[label] = {"exitCode": code, "output": text}
++        assert code == 0
++    sizes = json.loads((prior / "changed-files.json").read_text())
++    for row in sizes:
++        assert sha(ROOT / row["path"]) == row["sha256"]
++        assert (ROOT / row["path"]).stat().st_size == row["bytes"]
++    save("baseline/live-baseline.json", {
++        "historicalSource": expected, "liveSource": current, "historicalEntryDifferences": changes,
++        "newEvidenceTools": sorted(set(current["files"]) - set(expected["files"])),
++        "a361ArchiveSHA256": sha(archive), "payloadEntriesVerified": len(manifest),
++        "a361ChangedEntriesVerified": len(sizes), "preservation": preservation, "git": git,
++        "historicalReceiptsRebound": False,
++        "note": "Original 206-entry bytes verified separately from newly added A37 evidence tool."})
++    assert not changes
++
++
++def read_metadata(label, path):
++    return run(label, ["cat", path])
++
++
++def preflight():
++    for label, args in [
++        ("uname", ["uname", "-a"]), ("architecture", ["uname", "-m"]),
++        ("limits", ["cat", "/proc/self/limits"]), ("disk", ["df", "-Pk", str(ROOT), "/tmp"]),
++        ("inodes", ["df", "-Pi", str(ROOT), "/tmp"]),
++        ("workspace-stat", ["stat", "-f", "-c", "%T %s %b %f %a %c %d", str(ROOT), "/tmp"]),
++    ]:
++        run(label, args)
++    for label, path in {
++        "kernel": "/proc/version", "mountinfo": "/proc/self/mountinfo",
++        "mounts": "/proc/mounts", "membership": "/proc/self/cgroup",
++        "ptrace-scope": "/proc/sys/kernel/yama/ptrace_scope",
++        "memory-max": "/sys/fs/cgroup/memory.max", "memory-current": "/sys/fs/cgroup/memory.current",
++        "cpu-max": "/sys/fs/cgroup/cpu.max", "pids-max": "/sys/fs/cgroup/pids.max",
++        "controllers": "/sys/fs/cgroup/cgroup.controllers",
++        "os-release": "/etc/os-release"
++    }.items():
++        read_metadata(label, path)
++    # Whitelist kernel arguments: unknown argument values are never copied.
++    raw_cmdline = pathlib.Path("/proc/cmdline").read_text()
++    cmdline = [p if p in ["ro", "rw", "quiet"] or p.startswith(("console=", "panic=", "loglevel="))
++               else p.split("=", 1)[0] + "=<REDACTED>" for p in raw_cmdline.split()]
++    status = [l for l in pathlib.Path("/proc/self/status").read_text().splitlines()
++              if l.startswith(("Cap", "Seccomp", "NoNewPrivs", "TracerPid", "NSpid"))]
++    kvm = {"exists": os.path.lexists("/dev/kvm")}
++    try:
++        st = os.lstat("/dev/kvm")
++        kvm["metadata"] = {"dev": st.st_dev, "rdev": st.st_rdev, "mode": st.st_mode,
++                           "uid": st.st_uid, "gid": st.st_gid}
++        fd = os.open("/dev/kvm", os.O_RDWR | os.O_CLOEXEC)
++        os.close(fd)
++        kvm["openedWithoutPolicyChange"] = True
++    except OSError as error:
++        kvm.update({"openedWithoutPolicyChange": False, "errno": error.errno})
++    qemu = shutil.which("qemu-system-x86_64")
++    if qemu:
++        run("qemu-version", [qemu, "--version"])
++        run("qemu-accelerators", [qemu, "-accel", "help"])
++    # No negative claim about TCG's underlying compatibility without a binary.
++    # The only approved installer changes project config and restarts workflows.
++    # Both are prohibited here; do not invoke it or sideload a bypass package.
++    decision = {
++        "label": "REPLIT_FULL_VM_UNAVAILABLE",
++        "scope": "current inspected and authorized tool environment, not platform-wide",
++        "kvm": kvm, "qemuSystemBinary": qemu, "tcgBootAttempted": False,
++        "tcgKernelCompatibility": "UNKNOWN", "guestStarted": False,
++        "reason": "No accessible KVM device or installed QEMU system binary. Standard package installer changes configuration and restarts workflows, prohibited by this directive."
++                  if not qemu else "QEMU found; guest selection requires a separate resource/image evaluation; this collector never boots a guest.",
++        "capacityStatus": "NOT_RESERVED", "outerQuotaCowPhysicalGuarantee": None,
++        "guestDependentEvidence": "NOT_AVAILABLE_IN_REPLIT",
++        "cmdlineRedacted": cmdline, "securityStatus": status,
++        "namespaces": {p.name: os.readlink(p) for p in pathlib.Path("/proc/self/ns").iterdir()},
++        "diskDisplayedFreeIsReservation": False,
++        "scratchCandidate": "/tmp", "actualAcceptedScratchRoot": "NOT_BOUND_BY_PREFLIGHT",
++        "statxEvidence": "pending source-bound native path probe; stat -f is not statx",
++        "installationOrSecurityChanges": False}
++    if qemu:
++        decision["label"] = "UNRESOLVED_REQUIRES_GUEST_EVALUATION"
++        decision["guestDependentEvidence"] = "NOT_QUALIFIED"
++    save("environment/replit-preflight.json", decision)
++    save("environment/ubuntu-guest-manifest.json", {
++        "started": False, "imageDownloaded": False, "imageVerified": False,
++        "kernel": None, "filesystem": None, "blockTopology": None,
++        "reason": decision["reason"], "evidence": "environment/replit-preflight.json"})
++
++
++def fetch(label, url, maximum=1048576):
++    started = time.monotonic()
++    request = urllib.request.Request(url, headers={"User-Agent": "RAHAL-U2-public-source-review",
++                                                  "Accept": "application/vnd.github+json"})
++    row = {"url": url, "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
++           "request": {"method": "GET", "credentials": False}, "maximumBytes": maximum}
++    try:
++        with urllib.request.urlopen(request, timeout=20) as response:
++            data = response.read(maximum + 1)
++            row.update({"status": response.status, "truncated": len(data) > maximum})
++            data = data[:maximum]
++        target = OUT / "research/raw" / label
++        target.parent.mkdir(parents=True, exist_ok=True)
++        with target.open("xb") as f:
++            f.write(data)
++        row.update({"path": str(target.relative_to(ROOT)), "sha256": sha(target)})
++        result = data
++    except (OSError, urllib.error.URLError) as error:
++        row.update({"errorType": type(error).__name__, "error": str(error)})
++        result = None
++    row["durationSeconds"] = time.monotonic() - started
++    save("research/requests/" + label + ".json", row)
++    return result
++
++
++def research():
++    rows = []
++    for repo, files, use, gap, limitation in [
++        ("qemu/qemu", ["README.rst", "COPYING", "docs/system/introduction.rst"],
++         "Full-system TCG/KVM reference only; no installation or code imported", "U2.5/U2.7",
++         "No installed system emulator; host physical backing cannot be proved by a guest"),
++        ("checkpoint-restore/criu", ["README.md", "COPYING", "criu/seize.c"],
++         "Review task-freeze sequencing only", "U2.5", "Not an RAHAL process-tree proof"),
++        ("linux-test-project/ltp", ["README.md", "COPYING", "testcases/kernel/syscalls/kcmp/kcmp01.c"],
++         "Kernel conformance comparison only", "U2.5", "No guest; privileged tests not executed"),
++        ("kdave/xfstests", ["README", "LICENSES/GPL-2.0", "tests/generic/013"],
++         "Destructive filesystem testing rejected on project volume", "U2.7",
++         "No disposable bounded guest block device available"),
++        ("albertito/libfiu", ["README", "LICENSE", "libfiu/fiu.h"],
++         "No import; narrow compile-time/link-time owned test hooks preferred", "U2.4",
++         "User-space injection is not physical power loss"),
++        ("utsaslab/crashmonkey", ["README.md", "LICENSE"],
++         "Optional comparison only; not adopted", "U2.7", "Kernel module compatibility unqualified")
++    ]:
++        name = repo.replace("/", "__")
++        data = fetch(name + "-discovery.json", "https://api.github.com/repos/" + repo + "/commits?per_page=1")
++        commit = json.loads(data)[0]["sha"] if data else None
++        reviewed = []
++        if commit:
++            assert re.fullmatch(r"[0-9a-f]{40}", commit)
++            for number, file in enumerate(files):
++                raw = fetch(name + "-" + str(number) + ".txt",
++                    "https://raw.githubusercontent.com/" + repo + "/" + commit + "/" + file)
++                reviewed.append({"file": file, "retrieved": raw is not None,
++                                 "sha256": hashlib.sha256(raw).hexdigest() if raw else None})
++        rows.append({"url": "https://github.com/" + repo, "resolvedCommit": commit,
++                     "discovery": "default-branch discovery then immutable SHA requests, not floating source reuse",
++                     "license": "see exact retained license file; no code adopted" if commit else "UNAVAILABLE",
++                     "filesReviewed": reviewed, "technique": use, "gap": gap,
++                     "versionCompatibility": "NOT_QUALIFIED_NO_UPSTREAM_TOOL_EXECUTED",
++                     "limitation": limitation, "importedFiles": []})
++    for name, url in [
++        ("ubuntu-releases", "https://releases.ubuntu.com/24.04/SHA256SUMS"),
++        ("ubuntu-signature", "https://releases.ubuntu.com/24.04/SHA256SUMS.gpg"),
++        ("replit-architecture", "https://frontier.replit.com/sandbox-engine-microvms-part-1/"),
++        ("sqlite-backup", "https://sqlite.org/backup.html"),
++        ("linux-ptrace", "https://man7.org/linux/man-pages/man2/ptrace.2.html"),
++        ("linux-kcmp", "https://man7.org/linux/man-pages/man2/kcmp.2.html"),
++        ("linux-statx", "https://man7.org/linux/man-pages/man2/statx.2.html"),
++        ("linux-fsync", "https://man7.org/linux/man-pages/man2/fsync.2.html")
++    ]:
++        fetch(name + ".raw", url)
++    save("research/repository-review.json", rows)
++    target = OUT / "research/repository-review.csv"
++    with target.open("x") as f:
++        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
++        writer.writeheader()
++        writer.writerows({k: json.dumps(v) if isinstance(v, list) else v for k, v in r.items()} for r in rows)
++
++
++mode = sys.argv[1] if len(sys.argv) == 2 else ""
++try:
++    {"baseline": baseline, "preflight": preflight, "research": research}[mode]()
++finally:
++    save("commands/" + mode + ".json", records)
+diff --git a/scripts/p212/close-uncertainty-a37.c b/scripts/p212/close-uncertainty-a37.c
+new file mode 100644
+index 0000000..d6b5177
+--- /dev/null
++++ b/scripts/p212/close-uncertainty-a37.c
+@@ -0,0 +1,33 @@
++/* Regression: retrying an ambiguous own-FD close cannot publish completion.
++ * Production helper on actual unlinked file; not all-holder release proof. */
++#define main retained_guardian_main37
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c"
++#undef main
++#include <assert.h>
++static int target37=-1;
++int __real_close(int);
++int __wrap_close(int fd){
++  if(fd==target37){errno=EINTR;return -1;}
++  return __real_close(fd);
++}
++int main(void){
++  char dir[]="/tmp/rahal-p212-a37-close-XXXXXX";assert(mkdtemp(dir));
++  root=open(dir,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);assert(root>=0);
++  assert(!mkdirat(root,"scratch",0700));
++  scratch=openat(root,"scratch",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);assert(scratch>=0);
++  target37=openat(scratch,"catalog.sqlite",O_CREAT|O_EXCL|O_RDWR|O_NOFOLLOW|O_CLOEXEC,0600);assert(target37>=0);
++  registry30=(A30Registry){.magic=0x41333052,.version=2,.count=1};registry_writable35=1;
++  A30Object *o=&registry30.objects[0];o->state=2;strcpy(o->name,"catalog.sqlite");
++  assert(identity30(target37,&o->identity));object_fds30[0]=target37;
++  assert(registry_save30()&&!unlinkat(scratch,o->name,0));
++  assert(!complete_unlink36(0)&&object_close_uncertain37[0]&&o->state==2);
++  assert(!complete_unlink36(0)&&!strcmp(cleanup_reason30,"A37_PRIOR_OBJECT_CLOSE_UNCERTAIN")&&o->state==2);
++  assert(!cleanup30(1)&&!strcmp(cleanup_reason30,"A37_PRIOR_OBJECT_CLOSE_UNCERTAIN"));
++  int fd=openat(root,A30_REGISTRY,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);A30Registry retained;
++  assert(fd>=0&&read(fd,&retained,sizeof(retained))==sizeof(retained)&&retained.objects[0].state==2);
++  assert(!__real_close(fd)&&!__real_close(target37));
++  assert(!fsync(scratch)&&!__real_close(scratch)&&!unlinkat(root,"scratch",AT_REMOVEDIR));
++  assert(!unlinkat(root,A30_REGISTRY,0)&&!fsync(root)&&!__real_close(root)&&!rmdir(dir));
++  puts("{\"case\":\"repeated-ambiguous-close\",\"passed\":true,\"durableState\":2,\"allActorLifecycle\":false}");
++  return 0;
++}
+diff --git a/scripts/p212/export-a37.ts b/scripts/p212/export-a37.ts
+new file mode 100644
+index 0000000..ee4920d
+--- /dev/null
++++ b/scripts/p212/export-a37.ts
+@@ -0,0 +1,38 @@
++/** Source-derived U2 matrices; unknown terms remain explicit nulls. */
++import {readFileSync} from 'node:fs';
++import {resourceProof34,phaseResourceMatrix35,diskObligationMatrix35} from '../../artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts';
++import {expectedCatalog36} from '../../artifacts/rahal/lib/rawEvidence/persistence/catalogManifestA36.node.ts';
++import {V2_DESIGN_GUARD_SPECIFICATION} from '../../artifacts/rahal/lib/rawEvidence/persistence/guardSpecification.node.ts';
++const round=process.argv[2];
++if(!/^generated-artifacts\/p212-a37\/round-[a-z0-9-]+$/.test(round))throw Error('A37_MATRIX_ROUND_REQUIRED');
++const read=(name:string)=>JSON.parse(readFileSync(round+'/'+name,'utf8'));
++const physical=read('physical-catalog.stdout');
++const prior=JSON.parse(readFileSync('generated-artifacts/p212-a35/final/reachable-copy-inventory.json','utf8'));
++console.log(JSON.stringify({
++  memory:resourceProof34(),r3:phaseResourceMatrix35(),r5:diskObligationMatrix35(),
++  a37AdditionalAllocationObligations:[
++    {source:'scratchRegistryA30.node.h',site:'object_close_uncertain37',instancesPerGuardian:1,payloadBytes:16,
++      maximumGuardians:null,allocatorOverhead:null,peakAcrossActors:null,status:'NOT_WHOLE_ENGINE_BOUNDED'},
++    {source:'storeOwnership.node.ts',site:'closeFiles/failures',entriesPerCallAtMost:3,
++      retainedErrorGraphBytes:null,allocatorOverhead:null,release:'GC not a proved release event',status:'UNKNOWN'}
++  ],
++  actualStaticPayloads:{tracer:read('layout-check.stdout'),guardian:read('guardian-layout-check.stdout'),
++    meaning:'sizeof payload only; not preventive whole-engine capacity'},
++  r4:['Owner','Guardian','Worker','tracer','broker','supervisor','recovery helper','Node','PT_INTERP',
++    'libc','libatomic','libstdc++','libgcc_s','N-API addon','catalog reader DSO'].map(actor=>({
++      actor,preExecCausalTrace:'NOT_QUALIFIED',fdtableAndMMSharers:'NOT_QUALIFIED',
++      backingIdentity:'UNKNOWN',privateCowRelocation:'NOT_QUALIFIED',allLifetimeClosure:false})),
++  catalog:{expected:expectedCatalog36(),observed:physical.cases[0].counts,
++    foreignKeyColumnRows:physical.cases[0].foreignKeyColumnRows,
++    exactDefinitions:physical.cases[0].comparison.status,
++    nativeReader:physical.cases.find((c:{name:string})=>c.name==='actual-same-engine-native-row-reader'),
++    all39ForeignKeyCommitInsertionScenarios:'NOT_QUALIFIED',actualSafeOwnerPath:'NOT_QUALIFIED'},
++  guard:{phase:'U2_PRE_ENFORCEMENT_CATALOG',physicalTriggers:[],U3Enforced:false,
++    historicalProposals:V2_DESIGN_GUARD_SPECIFICATION,notInstalled:true},
++  copy:prior.map((row:Record<string,unknown>)=>({...row,
++    realActorQualification:'OPEN: no integrated retained Owner/Guardian lifecycle receipt',
++    a37Change:row.stage==='metadata'?'uncertain own-FD close cannot be retried into release; restored released-root absence/parent checked':
++      row.stage==='durability'?'bounded fixed-size registry pwrite/pread; actual creation parent fsync after registration':
++      'existing route preserved; helpers and reader regressions do not qualify actual actor route'})),
++  remainingAdmission:{memory:'REFUSED',disk:'NOT_RESERVED',runtime:'UNKNOWN',accountingComplete:false}
++},null,2));
+diff --git a/scripts/p212/package-a37.py b/scripts/p212/package-a37.py
+new file mode 100644
+index 0000000..047bb03
+--- /dev/null
++++ b/scripts/p212/package-a37.py
+@@ -0,0 +1,311 @@
++"""Deterministic complete source/evidence checkpoint. Never a unit closer."""
++import csv
++import hashlib
++import io
++import json
++import os
++import pathlib
++import re
++import subprocess
++import sys
++import zipfile
++
++ROOT = pathlib.Path(__file__).resolve().parents[2]
++os.chdir(ROOT)
++BASE = ROOT / "generated-artifacts/p212-a37"
++name = sys.argv[1] if len(sys.argv) == 2 else ""
++assert re.fullmatch(r"round-[a-z0-9-]+", name)
++ROUND = BASE / name
++OUT = BASE / "final"
++ENV = {"PATH": os.environ["PATH"], "GIT_OPTIONAL_LOCKS": "0"}
++sha = lambda p: hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
++
++
++def git(*args):
++    return subprocess.check_output(["git", *args], env=ENV, text=True)
++
++
++def save(name, data):
++    with (OUT / name).open("x") as f:
++        f.write(json.dumps(data, indent=2) + "\n")
++
++
++def csvfile(name, rows):
++    assert rows, "EMPTY_MATRIX"
++    keys = list(dict.fromkeys(k for row in rows for k in row))
++    with (OUT / name).open("x") as f:
++        writer = csv.DictWriter(f, fieldnames=keys)
++        writer.writeheader()
++        writer.writerows({k: json.dumps(v) if isinstance(v, (dict, list)) else
++            "UNKNOWN" if v is None else v for k, v in r.items()} for r in rows)
++
++
++source = json.loads(subprocess.check_output(["node", "--input-type=module", "-e",
++    "import{sourceIdentity}from'./scripts/p212/source-identity.mjs';console.log(JSON.stringify(sourceIdentity()))"],
++    env=ENV, text=True))
++baseline = json.loads((BASE / "baseline/live-baseline.json").read_text())
++receipt = json.loads((ROUND / "receipt.json").read_text())
++assert receipt["source"] == source and receipt["sourceStable"] and receipt["focusedCommandsAsExpected"]
++assert git("rev-parse", "HEAD") == baseline["git"]["head"]["output"]
++assert git("branch", "--show-current") == baseline["git"]["branch"]["output"]
++assert git("diff", "--cached", "--name-status") == baseline["git"]["staged"]["output"]
++git("diff", "--check")
++preservation = {}
++for category in ["protected", "health", "historical"]:
++    rows = json.loads((BASE / ("baseline/" + category + "-preservation.json")).read_text())
++    checks = [{**r, "observedFinalA37": sha(ROOT / r["path"])} for r in rows]
++    assert all(r["expected"] == r["observedFinalA37"] for r in checks)
++    preservation[category] = checks
++prior = ROOT / "generated-artifacts/p212-a361/final"
++archive = prior / "A361-complete-source-and-evidence.zip"
++assert sha(archive) == "092ed7167d900509a8d0b59a7a49afbbdf67e4fb6b5a43aa7800aff19ecd5d63"
++prior_manifest = json.loads((prior / "archive-content-manifest.json").read_text())
++prior_generated = [r for r in prior_manifest if r["path"].startswith("generated-artifacts/")]
++for row in prior_generated:
++    assert sha(ROOT / row["path"]) == row["sha256"]
++
++head = baseline["git"]["head"]["output"].strip()
++untracked = list(filter(None, git("ls-files", "--others", "--exclude-standard", "-z").split("\0")))
++changed = sorted(set(filter(None, git("diff", head, "--name-only", "-z").split("\0"))) | set(untracked))
++assert changed and all(p.startswith(("artifacts/rahal/lib/rawEvidence/persistence/", "scripts/p212/")) for p in changed)
++OUT.mkdir(exist_ok=False)
++for category, rows in preservation.items():
++    save(category + "-preservation.json", rows)
++save("a361-generated-preservation.json", prior_generated)
++save("source-manifest.json", source)
++save("changed-files.json", [{"path": p, "bytes": (ROOT / p).stat().st_size, "sha256": sha(ROOT / p)} for p in changed])
++crosswalk = [{"path": p, "a361": baseline["historicalSource"]["files"].get(p), "a37": h,
++              "result": "NEW" if p not in baseline["historicalSource"]["files"] else
++              "UNCHANGED" if h == baseline["historicalSource"]["files"][p] else "CHANGED"}
++             for p, h in source["files"].items()]
++save("source-crosswalk.json", crosswalk)
++csvfile("source-crosswalk.csv", crosswalk)
++
++
++def diff(base):
++    result = git("diff", base, "--binary", "--")
++    for p in untracked:
++        item = subprocess.run(["git", "diff", "--no-index", "--binary", "--", "/dev/null", p],
++                              env=ENV, capture_output=True, text=True)
++        assert item.returncode in (0, 1)
++        result += item.stdout
++    return result
++
++
++for name, data in {
++    "a37-only.diff": diff(head),
++    "complete-source.diff": diff("d443f9bdea3b012bf9f64b0f771ef391ea49a60a"),
++    "git-name-status.txt": git("diff", head, "--name-status") +
++        "".join("A\t" + p + " (untracked)\n" for p in untracked),
++    "git-stat.txt": git("diff", head, "--stat") + "\nUntracked source files:\n" + "\n".join(untracked) + "\n"
++}.items():
++    with (OUT / name).open("x") as f:
++        f.write(data)
++
++matrices = json.loads((ROUND / "matrices.stdout").read_text())
++save("matrices.json", matrices)
++for name, key in [("r3-maximum-live.csv", "r3"), ("r4-actors.csv", "r4"),
++                  ("r5-physical-obligations.csv", "r5"), ("copy-paths.csv", "copy")]:
++    csvfile(name, matrices[key])
++save("r3-additional-obligations.json", matrices["a37AdditionalAllocationObligations"])
++save("guard-phase-and-proposals.json", matrices["guard"])
++save("catalog.json", matrices["catalog"])
++csvfile("catalog.csv", [{"kind": k, "inventory": v, "actualSafeOwnerPath": "NOT_QUALIFIED"}
++                       for k, v in matrices["catalog"]["expected"].items()])
++
++fault_rows = []
++for actor in ["Owner", "Guardian", "Worker", "tracer", "broker", "supervisor", "recovery helper"]:
++    for scenario in ["normal finish", "death before create", "death after create before registration",
++                     "death after registration", "death during reservation", "death during read",
++                     "death after write chunk", "death after file sync", "death before directory sync",
++                     "death after directory sync", "death before verification", "death after verification",
++                     "death during close", "death after unlink before journal", "restart",
++                     "repeated recovery", "double cleanup", "quarantine ambiguous ownership"]:
++        fault_rows.append({"actor": actor, "scenario": scenario, "result": "NOT_RUN_SOURCE_INCOMPLETE",
++            "actualActorReceipt": None, "helperEvidenceIsSubstitute": False,
++            "remaining": "retained all-actor pipeline, pre-exec causal closure and accounting not qualified"})
++for scenario in ["ENOSPC", "EDQUOT", "EINTR", "EIO", "short read", "short write", "failed fdatasync",
++                 "failed file fsync", "failed parent fsync", "close error", "unlink error", "rmdir error",
++                 "rename error", "partial journal write", "journal reopen error", "retained FD after unlink",
++                 "duplicated descriptor", "inherited descriptor", "SCM_RIGHTS", "stale alias",
++                 "shared FD table", "shared mmspace"]:
++    fault_rows.append({"actor": "actual integrated process tree", "scenario": scenario,
++        "result": "NOT_RUN_SOURCE_INCOMPLETE", "actualActorReceipt": None,
++        "helperEvidenceIsSubstitute": False, "remaining": "full native lifecycle and bounded storage suite outstanding"})
++csvfile("actor-lifecycle-and-faults.csv", fault_rows)
++save("actor-lifecycle-and-faults.json", fault_rows)
++
++requirements = []
++gaps = [
++    ("U2.1", "PARTIAL", "physical-catalog", "9/46/8/39 actual diagnostic definitions; retained Owner path unqualified"),
++    ("U2.2", "SOURCE_PRESERVED", "physical-catalog", "U2 observed zero triggers; final retained actor phase suite unqualified"),
++    ("U2.3", "OPEN", "reader-boundaries", "bounds and known-valid extension refusal tested; retained MAIN/WAL/SHM fence, restart and recovery incomplete"),
++    ("U2.4", "OPEN", "registry-io-0", "18 registry cases plus ambiguous-close/helper regressions; not actual all-actor lifecycle"),
++    ("U2.5", "OPEN", "owned-child-capabilities", "owned-child subset available; kcmp ENOSYS and map_files EPERM; all-actor causal/COW closure unqualified"),
++    ("U2.6", "OPEN", "layout-check", "184 R3 phase rows retain unknown overhead/maxima/overlap; additional Owner error retention explicitly unknown"),
++    ("U2.7", "OPEN", "path-metadata", "path statx observed; outer quota/CoW/physical allocation unproved; no bounded guest ENOSPC"),
++    ("U2.8", "PARTIAL", "registry-io-8", "V1/unknown/truncated registry immutability focused tests; full integrated fixture suite incomplete"),
++    ("U2.9", "OPEN", None, "mandatory suite not run because source incomplete; focused successes are not acceptance"),
++    ("U2.10", "CHECKPOINT_BOUND_ONLY", None, "new receipts bind current source; no final closure identity"),
++    ("U2.11", "VERIFIED_FOR_CHECKPOINT", None, "4256 protected/113 Health/8293 historical files and A361 generated payloads unchanged"),
++    ("U3", "NOT_ACTIVATED", None, "predecessor U2 open; no U3 changes"),
++    ("U4", "NOT_ACTIVATED", None, "predecessors not closed; no U4 changes")]
++for requirement, result, label, gap in gaps:
++    record = next((r for r in receipt["records"] if r["label"] == label), None)
++    evidence_path = str((ROUND / "receipt.json").relative_to(ROOT))
++    requirements.append({"requirement": requirement, "result": result, "remaining": gap,
++        "sourceIdentity": source["sha256"], "sourceManifest": "source-manifest.json",
++        "command": record["command"] if record else None, "exitCode": record["exitCode"] if record else None,
++        "stdout": record["stdout"] if record else None, "stderr": record["stderr"] if record else None,
++        "receipt": evidence_path, "receiptSHA256": sha(ROUND / "receipt.json"),
++        "runtime": receipt["runtime"], "environment": receipt["environment"],
++        "scope": "focused checkpoint, never mandatory integrated acceptance"})
++save("requirements-to-evidence.json", requirements)
++csvfile("requirements-to-evidence.csv", requirements)
++
++research = json.loads((BASE / "research/repository-review.json").read_text())
++licenses = ["GPL-2.0 license text; QEMU contains per-file exceptions",
++            "GPL-2.0; README notes LGPL/Expat components",
++            "GPL-2.0 license text; per-file audit not completed",
++            "GPL-2.0 license text; per-file audit not completed",
++            "BOLA Buena Onda License Agreement v1.1", "Apache-2.0"]
++for row, license in zip(research, licenses):
++    row["licenseObserved"] = license
++    row["sourceCopiedIntoApplication"] = False
++    row["releaseHistoryIssuesAndPRReview"] = "NOT_COMPLETED_NOT_AN_ADOPTED_DEPENDENCY"
++save("repository-review-observations.json", research)
++csvfile("repository-review-observations.csv", research)
++physical = json.loads((ROUND / "physical-catalog.stdout").read_text())
++boundaries = json.loads((ROUND / "reader-boundaries.stdout").read_text())
++report = {
++    "label": "A37.1 U2 SOURCE CHECKPOINT — NOT DIRECTIVE COMPLETION",
++    "branch": git("branch", "--show-current").strip(), "head": head,
++    "sourceIdentity": source["sha256"], "sourceEntries": len(source["files"]), "changedFiles": changed,
++    "units": {"U1": {"state": "CLOSED", "priorClosurePreserved": True},
++              "U2": {"state": "OPEN", "SOURCE COMPLETE": False, "BUILD VERIFIED": True,
++                     "buildScope": "affected sources only", "TEST VERIFIED": False, "UNIT CLOSED": False},
++              "U3": {"state": "NOT_ACTIVATED", "SOURCE COMPLETE": False, "BUILD VERIFIED": False,
++                     "TEST VERIFIED": False, "UNIT CLOSED": False},
++              "U4": {"state": "NOT_ACTIVATED", "SOURCE COMPLETE": False, "BUILD VERIFIED": False,
++                     "TEST VERIFIED": False, "UNIT CLOSED": False}},
++    "applicationAdmission": "CLOSED", "nativeMaterialization": "REFUSED",
++    "capacityStatus": "NOT_RESERVED", "accounting.complete": False,
++    "environment": json.loads((BASE / "environment/replit-preflight.json").read_text()),
++    "nativePathEvidence": {"receipt": str((ROUND / "path-metadata.stdout").relative_to(ROOT)),
++                          "sha256": sha(ROUND / "path-metadata.stdout"),
++                          "actualAcceptedScratchRootBound": False, "reservationProved": False,
++                          "note": "Adds actual statx evidence after initial read-only collector; initial receipt left unchanged"},
++    "focusedChecks": {"registryCases": 18, "ambiguousCloseRegression": 1, "unlinkCases": 5,
++                     "readerBoundaries": boundaries["passed"], "catalogBackupNativeAuxiliaryCases": physical["passed"],
++                     "progressAndEmitter": "passed auxiliary helpers, not actor acceptance"},
++    "caveats": ["column_bytes may allocate inside SQLite before explicit column_text; R3 remains unproved",
++                "TCG not boot-tested; no installed QEMU, no /dev/kvm; standard installer prohibited by config/restart boundary",
++                "kernel capability exit 77 is unresolved required evidence, not a PASS",
++                "research partially reviewed, no upstream code adopted; no guest image signature verified because no image used",
++                "initial harness failure retained; first successful regression predates final source and is not final-source acceptance",
++                "no all-actor lifecycle, final 39-edge transaction suite, complete R3/R5 derivation or full mandatory acceptance"],
++    "preservation": {k: len(v) for k, v in preservation.items()},
++    "a361GeneratedPayloadsPreserved": len(prior_generated),
++    "requirements": requirements, "prohibitedActionsPerformed": False
++}
++save("report.json", report)
++with (OUT / "report.md").open("x") as f:
++    f.write("# A37.1 U2 implementation checkpoint — not unit closure\n\n")
++    f.write(f"Branch: `{report['branch']}`. Preserved HEAD: `{head}`.\n\n")
++    f.write(f"Source SHA-256: `{source['sha256']}` ({len(source['files'])} entries).\n\n")
++    f.write(f"{len(changed)} changed/new files, complete current source files and both diffs included.\n\n")
++    f.write("U1 CLOSED; U2 OPEN; U3/U4 NOT_ACTIVATED. U2 SOURCE COMPLETE=false; "
++            "BUILD VERIFIED=true for affected sources only; TEST VERIFIED=false; UNIT CLOSED=false.\n\n")
++    f.write("Application admission CLOSED; native materialization REFUSED; capacity NOT_RESERVED; accounting incomplete.\n\n")
++    f.write("## Implemented and tested\n\n"
++            "Bounded registry I/O, creation-parent durability, ambiguous-close quarantine, released-root recovery "
++            "identity, incomplete FD-scan refusal, retained Owner numeric-FD close handling, and native reader byte checks.\n\n")
++    f.write("Focused checks: 18 registry cases, one repeated ambiguous-close case, five unlink cases, "
++            "five same-engine reader boundaries, nine catalog/backup/native/auxiliary cases, progress/emitter checks. "
++            "Strict C and affected-storage TypeScript checks passed. See exact commands and raw stdout/stderr.\n\n")
++    f.write("## Remaining conditions\n\n")
++    for r in requirements:
++        f.write(f"- **{r['requirement']} {r['result']}**: {r['remaining']}.\n")
++    f.write("\n## Limits and preservation\n\n")
++    for line in report["caveats"]:
++        f.write("- " + line + ".\n")
++    f.write("\nAll 4,256 protected, 113 Health and 8,293 historical files rehashed. "
++            "A361 archive and generated payloads preserved. No commits, pushes, migrations, deployments, "
++            "API restarts, live DB access, policy changes, or U3/U4 activation performed.\n\n")
++    f.write("## Changed files\n\n" + "\n".join("- `" + p + "`" for p in changed) + "\n")
++
++# Assemble complete source + evidence + the immutable historical archive.
++payload = {}
++def add(name, path):
++    data = pathlib.Path(path).read_bytes()
++    assert name not in payload or payload[name] == data
++    payload[name] = data
++
++for p in source["files"]:
++    add(p, ROOT / p)
++for p in changed:
++    add(p, ROOT / p)
++for p in sorted(BASE.rglob("*")):
++    if p.is_file():
++        add(str(p.relative_to(ROOT)), p)
++add(str(archive.relative_to(ROOT)), archive)
++for p in [
++    "attached_assets/RAHAL_P2.12_A37.1_MASTER_REPLIT_ONLY_SEQUENTIAL_CLOSURE_1795294665949.md",
++    "attached_assets/README-SEND-TO-REPLIT-A37.1_1795294665948.txt",
++    "attached_assets/RAHAL_P2.12_A36.1_MASTER_SEQUENTIAL_EXECUTION_AND_CLOSURE_1795287781339.md"]:
++    add(p, ROOT / p)
++fixture_rows = []
++for path in sorted(BASE.glob("round-*/*-fixture.json")):
++    info = json.loads(path.read_text())
++    directory = pathlib.Path(info["path"])
++    assert re.fullmatch(r"/tmp/rahal-p212-a37-[a-zA-Z0-9_-]+", str(directory))
++    st = directory.lstat()
++    assert directory.resolve() == directory and st.st_mode & 0o777 == 0o700
++    assert st.st_dev == info["dev"] and st.st_ino == info["ino"]
++    for item in sorted(directory.iterdir()):
++        s = item.lstat()
++        assert item.is_file() and not item.is_symlink() and s.st_nlink == 1 and s.st_uid == os.getuid()
++        assert re.fullmatch(r"[a-z0-9-]+\.sqlite|sqlite-targets\.jsonl", item.name)
++        assert s.st_size <= 8388608
++        key = "fixtures/" + path.parent.name + "/" + directory.name + "/" + item.name
++        add(key, item)
++        fixture_rows.append({"path": str(item), "archivePath": key, "bytes": s.st_size, "sha256": sha(item)})
++save("fixture-content-manifest.json", fixture_rows)
++add(str((OUT / "fixture-content-manifest.json").relative_to(ROOT)), OUT / "fixture-content-manifest.json")
++
++
++def construct():
++    stream = io.BytesIO()
++    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
++        for name, data in sorted(payload.items()):
++            entry = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
++            entry.create_system = 3
++            entry.external_attr = 0o100644 << 16
++            entry.compress_type = zipfile.ZIP_DEFLATED
++            z.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
++    return stream.getvalue()
++
++
++first, second = construct(), construct()
++assert first == second
++manifest = [{"path": p, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
++            for p, data in sorted(payload.items())]
++save("archive-content-manifest.json", manifest)
++target = OUT / "A37-complete-source-and-evidence.zip"
++with target.open("xb") as f:
++    f.write(first)
++with zipfile.ZipFile(target) as z:
++    assert z.testzip() is None and set(z.namelist()) == set(payload)
++    for row in manifest:
++        data = z.read(row["path"])
++        assert len(data) == row["bytes"] and hashlib.sha256(data).hexdigest() == row["sha256"]
++    for p, digest in source["files"].items():
++        assert hashlib.sha256(z.read(p)).hexdigest() == digest
++save("archive-verification.json", {"sha256": sha(target), "bytes": len(first),
++    "entries": len(manifest), "independentConstructionsIdentical": True,
++    "everyPayloadHashVerified": True, "sourceEntriesVerified": len(source["files"]),
++    "manifestIsExternalSidecar": True, "sourceIdentity": source["sha256"]})
++with (OUT / "A37-complete-source-and-evidence.zip.sha256").open("x") as f:
++    f.write(sha(target) + "  " + target.name + "\n")
++print(json.dumps({"archive": str(target.relative_to(ROOT)), "sha256": sha(target),
++                  "source": source["sha256"], "changed": len(changed), "entries": len(manifest)}))
+diff --git a/scripts/p212/path-preflight-a37.c b/scripts/p212/path-preflight-a37.c
+new file mode 100644
+index 0000000..83055dd
+--- /dev/null
++++ b/scripts/p212/path-preflight-a37.c
+@@ -0,0 +1,36 @@
++/* Read-only native metadata of explicitly selected files/directories; not capacity
++ * reservation, actual Scratch binding or a kernel backing-identity proof. */
++#define _GNU_SOURCE
++#include <sys/stat.h>
++#include <sys/statvfs.h>
++#include <sys/syscall.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <stdio.h>
++#include <errno.h>
++#include <string.h>
++#include <stdint.h>
++#include <stdlib.h>
++int main(int argc,char **argv){
++  if(argc<2||argc>8)return 2;
++  for(int n=1;n<argc;n++){
++    /* Output paths are diagnostic fixed arguments, never arbitrary JSON. */
++    if(strchr(argv[n],'"')||strchr(argv[n],'\\')||strchr(argv[n],'\n'))return 2;
++    int fd=open(argv[n],O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
++    if(fd<0){printf("{\"path\":\"%s\",\"openErrno\":%d}\n",argv[n],errno);continue;}
++    struct stat s;struct statx x;struct statvfs v;
++    if(fstat(fd,&s)||(!S_ISDIR(s.st_mode)&&!S_ISREG(s.st_mode))||fstatvfs(fd,&v)){close(fd);return 3;}
++    memset(&x,0,sizeof(x));errno=0;
++    int rc=(int)syscall(SYS_statx,fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,
++      STATX_BASIC_STATS|STATX_MNT_ID,&x),err=rc?errno:0;
++    printf("{\"path\":\"%s\",\"fd\":%d,\"stat\":{\"dev\":%llu,\"inode\":%llu,\"blocks\":%llu},"
++      "\"statx\":{\"result\":%d,\"errno\":%d,\"mask\":%u,\"devMajor\":%u,\"devMinor\":%u,\"inode\":%llu,"
++      "\"mountIdValid\":%s,\"mountId\":%llu},\"vfs\":{\"unit\":%lu,\"blocksAvailable\":%lu,\"inodesAvailable\":%lu},"
++      "\"reservationProved\":false}\n",argv[n],fd,(unsigned long long)s.st_dev,(unsigned long long)s.st_ino,
++      (unsigned long long)s.st_blocks,rc,err,x.stx_mask,x.stx_dev_major,x.stx_dev_minor,(unsigned long long)x.stx_ino,
++      !rc&&(x.stx_mask&STATX_MNT_ID)?"true":"false",(unsigned long long)x.stx_mnt_id,
++      v.f_frsize,v.f_bavail,v.f_favail);
++    if(close(fd))return 4;
++  }
++  return 0;
++}
+diff --git a/scripts/p212/progress-boundaries-a37.c b/scripts/p212/progress-boundaries-a37.c
+new file mode 100644
+index 0000000..20842ba
+--- /dev/null
++++ b/scripts/p212/progress-boundaries-a37.c
+@@ -0,0 +1,23 @@
++/* Frozen production copy-progress transitions; auxiliary boundary checks. */
++#include <stdint.h>
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/scratchProgressA34.node.h"
++int main(void){
++  A34Progress p={.phase=A34_REGISTERED},before;
++  assert(!allocation_entry34(&p,65,64)&&allocation_entry34(&p,64,64));
++  assert(!allocation_exit34(&p,4096)&&allocation_exit34(&p,0));
++  assert(progress_entry34(&p,0,64,64));before=p;
++  assert(!progress_exit34(&p,0,4096)&&!memcmp(&before,&p,sizeof(p)));
++  assert(!progress_exit34(&p,65,0)&&!memcmp(&before,&p,sizeof(p)));
++  assert(!progress_exit34(&p,1,4)&&!memcmp(&before,&p,sizeof(p)));
++  assert(progress_exit34(&p,17,0)&&p.writtenEnd==17);
++  assert(!progress_entry34(&p,16,1,64)&&!progress_entry34(&p,17,48,64));
++  assert(progress_entry34(&p,17,47,64)&&progress_exit34(&p,0,4));
++  assert(p.writtenEnd==17&&p.lastErrno==4&&p.phase==A34_COPY_FAILED);
++  assert(progress_entry34(&p,17,47,64)&&progress_exit34(&p,47,0)&&p.writtenEnd==64);
++  assert(!progress_entry34(&p,64,1,64));
++  puts("{\"passed\":true,\"scope\":\"copy-progress-boundaries-not-actor-lifecycle\"}");
++  return 0;
++}
+diff --git a/scripts/p212/reader-boundaries-a37.ts b/scripts/p212/reader-boundaries-a37.ts
+new file mode 100644
+index 0000000..fbda3ca
+--- /dev/null
++++ b/scripts/p212/reader-boundaries-a37.ts
+@@ -0,0 +1,99 @@
++/** Same-engine native reader boundaries on current-test registered files.
++ * Not retained Owner/Guardian qualification or whole-engine R3 admission. */
++import assert from 'node:assert/strict';
++import {createRequire} from 'node:module';
++import {createHash} from 'node:crypto';
++import {closeSync,constants,fstatSync,lstatSync,openSync,readFileSync,realpathSync} from 'node:fs';
++import {join} from 'node:path';
++import {fileURLToPath} from 'node:url';
++import {V2_RETAINED_SCHEMA_SQL,V2_METADATA} from '../../artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.ts';
++type Statement={get(...args:unknown[]):Record<string,unknown>|undefined;close():void};
++type DB={prepare(sql:string):Statement;exec(sql:string):void;close():void;loadExtension(path:string,entry:string):void;enableLoadExtension(v:boolean):void};
++const sqlite=createRequire(import.meta.url)('node:sqlite') as {Database:new(path:string,options:object)=>DB};
++const root=process.env.RAHAL_P212_TEST_ROOT!,reader=process.env.RAHAL_P212_READER_PATH!;
++const workspace=fileURLToPath(new URL('../../',import.meta.url));
++const hash=(data:Uint8Array)=>createHash('sha256').update(data).digest('hex');
++assert(/^\/tmp\/rahal-p212-(?:a37|a38)-[a-zA-Z0-9_-]+$/.test(root)&&realpathSync(root)===root);
++assert((lstatSync(root).mode&0o777)===0o700);
++assert(reader.startsWith(workspace)&&/^generated-artifacts\/p212-(?:a37|a38)\/round-[a-z0-9-]+\/catalog-reader\.so$/.test(reader.slice(workspace.length)));
++assert(realpathSync(reader)===reader);
++assert(!Object.hasOwn(process.env,'DATABASE_URL')&&!Object.hasOwn(process.env,'MIGRATION_DATABASE_URL'));
++assert.equal(hash(readFileSync('/proc/self/exe')),'0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b');
++const readerFd=openSync(reader,constants.O_RDONLY|constants.O_NOFOLLOW),rs=fstatSync(readerFd,{bigint:true});
++assert(rs.isFile()&&rs.nlink===1n&&(rs.mode&0o222n)===0n&&rs.uid===BigInt(process.getuid!()));
++assert.equal(hash(readFileSync(readerFd)),process.env.RAHAL_P212_READER_SHA256);
++const loaded='/proc/self/fd/'+readerFd,registered=new Map<string,{dev:bigint;ino:bigint}>();
++function create(name:string){
++  assert(/^[a-z0-9-]+\.sqlite$/.test(name));const path=join(root,name);
++  const fd=openSync(path,constants.O_CREAT|constants.O_EXCL|constants.O_RDWR|constants.O_NOFOLLOW,0o600);
++  try{const s=fstatSync(fd,{bigint:true});assert(s.isFile()&&s.nlink===1n);registered.set(path,{dev:s.dev,ino:s.ino});}
++  finally{closeSync(fd);}
++  return path;
++}
++function verify(path:string){
++  const expected=registered.get(path),s=lstatSync(path,{bigint:true});assert(expected);
++  assert(s.isFile()&&s.nlink===1n&&s.dev===expected.dev&&s.ino===expected.ino&&realpathSync(path)===path);
++  return {sha256:hash(readFileSync(path)),dev:String(s.dev),ino:String(s.ino),bytes:String(s.size)};
++}
++function get(db:DB,sql:string,...args:unknown[]){
++  const statement=db.prepare(sql);try{return statement.get(...args);}finally{statement.close();}
++}
++const cases:unknown[]=[];
++try{
++  for(const name of ['cell-max','cell-plus-one','invalid-utf8','aggregate-plus-one','schema-plus-one']){
++    const source=create('boundary-'+name+'.sqlite');
++    let ddl=V2_RETAINED_SCHEMA_SQL;
++    if(name==='aggregate-plus-one'){
++      const comment='/*'+ 'x'.repeat(7200)+'*/';
++      ddl=ddl.replace(/(CREATE (?:UNIQUE )?INDEX \S+)( ON )/g,'$1 '+comment+'$2');
++      assert.notEqual(ddl,V2_RETAINED_SCHEMA_SQL);
++    }
++    let db=new sqlite.Database(source,{allowExtension:false,enableForeignKeyConstraints:true});
++    try{
++      db.exec(`PRAGMA page_size=4096;${ddl};PRAGMA application_id=${V2_METADATA.application_id};PRAGMA user_version=2;`);
++      const incarnation=name==='cell-max'?'x'.repeat(32768):name==='cell-plus-one'?'x'.repeat(32769):'bounded-fixture';
++      get(db,'INSERT INTO meta VALUES(1,2,?,?,?,?,?)',V2_METADATA.schema_identity,incarnation,1,1,'{}');
++      if(name==='invalid-utf8')db.exec("UPDATE meta SET incarnation=CAST(x'80' AS TEXT)");
++      if(name==='schema-plus-one')db.exec('CREATE VIEW a37_extra AS SELECT 1');
++    }finally{db.close();}
++    const before=verify(source),context=create('context-'+name+'.sqlite');
++    db=new sqlite.Database(context,{readOnly:true,allowExtension:true,defensive:true});
++    let chunks=0,bodyBytes=0,error:string|undefined;
++    try{
++      assert.equal(get(db,'SELECT sqlite_version() AS v')?.v,'3.54.0');
++      assert.equal(get(db,'SELECT sqlite_source_id() AS v')?.v,
++        '2026-10-09 15:46:58 be8d059e9a49089ab2dce5ed26dd87aaf598fdc5fbe0b107c0dd758464bcd5e3');
++      db.loadExtension(loaded,'sqlite3_catalogreader28_init');db.enableLoadExtension(false);
++      // Known valid module and entrypoint, not a nonexistent-path negative.
++      assert.throws(()=>get(db,'SELECT load_extension(?,?)',loaded,'sqlite3_catalogreader28_init'),
++        /not authorized|extension loading is disabled/i);
++      try{
++        get(db,'ATTACH DATABASE ? AS scratch',source);
++        db.exec('PRAGMA trusted_schema=OFF;PRAGMA query_only=ON;PRAGMA scratch.mmap_size=0;BEGIN');
++        assert.equal(get(db,'SELECT a28_catalog_begin() AS v')?.v,65536);
++        for(;;){
++          const chunk=get(db,'SELECT a28_catalog_next() AS v')?.v;
++          if(chunk===null)break;
++          assert(chunk instanceof Uint8Array&&chunk.byteLength>0&&chunk.byteLength<=65536);
++          assert(++chunks<=8192+86);bodyBytes+=chunk.byteLength;assert(bodyBytes<=262144-32);
++        }
++        assert.equal(typeof get(db,'SELECT a28_catalog_finish() AS v')?.v,'string');
++      }catch(e){error=e instanceof Error?e.message:String(e);}
++      if(name==='cell-max')assert.equal(error,undefined);
++      if(name==='cell-plus-one')assert.match(error??'',/A28_CELL_BOUND/);
++      if(name==='invalid-utf8')assert.match(error??'',/A28_INVALID_UTF8/);
++      if(name==='aggregate-plus-one')assert.match(error??'',/A28_TOTAL_OBSERVATION_BOUND/);
++      if(name==='schema-plus-one')assert.match(error??'',/too many schema objects/i);
++      cases.push({name,passed:true,chunks,bodyBytes,expectedRefusal:error??null,
++        sourceBefore:before,extensionLoadingDisabledWithValidArtifact:true});
++    }finally{db.close();assert.deepEqual(verify(source),before);}
++  }
++  assert.equal(hash(readFileSync(reader)),process.env.RAHAL_P212_READER_SHA256);
++  console.log(JSON.stringify({cases,passed:cases.length,failed:0,skipped:0,
++    runtime:process.version,extensionSHA256:process.env.RAHAL_P212_READER_SHA256,
++    extensionPin:{path:reader,fd:readerFd,dev:String(rs.dev),ino:String(rs.ino),mode:String(rs.mode),
++      uid:String(rs.uid),links:String(rs.nlink),bytes:String(rs.size),backingMappingProof:false},
++    sourceUnchanged:true,actualOwnerGuardianLifecycle:false,wholeEngineR3:false,
++    applicationAdmission:'CLOSED',nativeMaterialization:'REFUSED',capacityStatus:'NOT_RESERVED',
++    accounting:{complete:false},U2:'OPEN',U3:'NOT_ACTIVATED',U4:'NOT_ACTIVATED'},null,2));
++}finally{closeSync(readerFd);}
+diff --git a/scripts/p212/registry-io-a37.c b/scripts/p212/registry-io-a37.c
+new file mode 100644
+index 0000000..8320e61
+--- /dev/null
++++ b/scripts/p212/registry-io-a37.c
+@@ -0,0 +1,134 @@
++/* Production Guardian helpers, real private files, test-link-only injection.
++ * No hook is built into the production Guardian. NOT all-actor acceptance. */
++#define main retained_guardian_main37
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c"
++#undef main
++#include <assert.h>
++static int test_mode37,calls37,write_fd37=-1,close_failed37,parent_synced37,journal_synced37;
++ssize_t __real_pwrite(int,const void*,size_t,off_t);
++ssize_t __real_pread(int,void*,size_t,off_t);
++int __real_fsync(int);
++int __real_close(int);
++ssize_t __wrap_pwrite(int fd,const void *p,size_t n,off_t at){
++  write_fd37=fd;calls37++;
++  if(test_mode37==0){if(calls37==1){errno=EINTR;return -1;}if(n>17)n=17;}
++  if(test_mode37==1)return 0;
++  if(test_mode37==2){if(calls37>1){errno=EIO;return -1;}if(n>17)n=17;}
++  if(test_mode37==3){errno=EINTR;return -1;}
++  ssize_t result=__real_pwrite(fd,p,n,at);
++  if(test_mode37==7)assert(!mkdirat(root,A30_REGISTRY,0700));
++  return result;
++}
++ssize_t __wrap_pread(int fd,void *p,size_t n,off_t at){
++  if(test_mode37==11){
++    calls37++;
++    if(calls37==1){errno=EINTR;return -1;}
++    if(n>13)n=13;
++  }
++  return __real_pread(fd,p,n,at);
++}
++int __wrap_fsync(int fd){
++  if(test_mode37>=15&&test_mode37<=16){
++    if(fd==root)journal_synced37=1;
++    if(fd==stage){
++      assert(journal_synced37);parent_synced37++;
++      if(test_mode37==16){errno=EIO;return -1;}
++    }
++  }
++  if((test_mode37==4&&fd==write_fd37)||(test_mode37==6&&fd==root)){
++    errno=EIO;return -1;
++  }
++  return __real_fsync(fd);
++}
++int __wrap_close(int fd){
++  if(test_mode37==5&&fd==write_fd37&&!close_failed37){
++    close_failed37=1;errno=EINTR;return -1;
++  }
++  return __real_close(fd);
++}
++int main(int argc,char **argv){
++  assert(argc==2);test_mode37=atoi(argv[1]);assert(test_mode37>=0&&test_mode37<=17);
++  char directory[]="/tmp/rahal-p212-a37-registry-XXXXXX";assert(mkdtemp(directory));
++  root=open(directory,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);assert(root>=0);
++  if(test_mode37>=15){
++    assert(!mkdirat(root,"stage",0700));
++    stage=openat(root,"stage",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);assert(stage>=0);
++    state.owner=getpid();struct stat parent;assert(!fstat(stage,&parent));
++    state.stageDev=parent.st_dev;state.stageIno=parent.st_ino;
++    assert(!mkdirat(stage,"rahal-v2-stage-test",0700));
++    int fds[2]={dup(stage),openat(stage,"rahal-v2-stage-test",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC)};
++    assert(fds[0]>=0&&fds[1]>=0);
++    A27Message message={.owner=state.owner};strcpy(message.path,"rahal-v2-stage-test");
++    if(test_mode37==17)memset(message.path,'x',sizeof(message.path));
++    int result=register_root30(&message,fds,2),initial=test_mode37;
++    if(initial==15)assert(result&&parent_synced37==1&&registry_published35);
++    if(initial==16)assert(!result&&parent_synced37==1&&registry_published35&&
++      !strcmp(cleanup_reason30,"A37_ROOT_CREATION_PARENT_SYNC_UNCERTAIN"));
++    if(initial==17)assert(!result&&!registry30.magic&&!parent_synced37);
++    test_mode37=20;
++    if(initial!=17){assert(!__real_close(scratch)&&!unlinkat(root,A30_REGISTRY,0));}
++    else assert(!__real_close(fds[0])&&!__real_close(fds[1]));
++    assert(!unlinkat(stage,"rahal-v2-stage-test",AT_REMOVEDIR)&&!__real_fsync(stage)&&!__real_close(stage));
++    assert(!unlinkat(root,"stage",AT_REMOVEDIR)&&!__real_fsync(root)&&!__real_close(root)&&!rmdir(directory));
++    printf("{\"case\":%d,\"passed\":true,\"actualRootRegistrationHelper\":true,\"allActorLifecycle\":false}\n",initial);
++    return 0;
++  }
++  stage=dup(root);assert(stage>=0);
++  registry30=(A30Registry){.magic=0x41333052,.version=2,.removed=1,.lifecycle34=A34_RELEASED};
++  assert(identity30(stage,&registry30.parent));strcpy(registry30.name,"rahal-v2-stage-test");
++  registry_writable35=1;
++  int initial_mode=test_mode37;
++  if(test_mode37>=8){
++    test_mode37=20;assert(registry_save30());test_mode37=initial_mode;
++    int fd=openat(root,A30_REGISTRY,O_RDWR|O_NOFOLLOW|O_CLOEXEC);assert(fd>=0);
++    A30Registry bytes=registry30;
++    if(test_mode37==8)bytes.version=1;
++    if(test_mode37==10)bytes.version=99;
++    if(test_mode37==12){assert(!mkdirat(stage,registry30.name,0700));}
++    if(test_mode37==13)bytes.parent.ino++;
++    if(test_mode37==14)bytes.lifecycle34=A34_CLEANING;
++    assert(__real_pwrite(fd,&bytes,sizeof(bytes),0)==sizeof(bytes));
++    if(test_mode37==9)assert(!ftruncate(fd,12));
++    assert(!__real_fsync(fd)&&!__real_close(fd));
++    struct stat before,after;assert(!fstatat(root,A30_REGISTRY,&before,AT_SYMLINK_NOFOLLOW));
++    unsigned char original[sizeof(bytes)],current[sizeof(bytes)];
++    fd=openat(root,A30_REGISTRY,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);assert(fd>=0);
++    ssize_t size=__real_pread(fd,original,sizeof(original),0);assert(size>0);assert(!__real_close(fd));
++    int result;
++    if(test_mode37==11){
++      /* Exact-I/O helper only: header parser's separate refusal isn't hidden. */
++      fd=openat(root,A30_REGISTRY,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);assert(fd>=0);
++      result=registry_io37(fd,current,(size_t)size,0);assert(!__real_close(fd));
++      assert(result&&!memcmp(original,current,(size_t)size));
++    }else{
++      memset(&registry30,0,sizeof(registry30));result=registry_restore30();
++      assert(!result&&!registry_writable35&&registry_recovery_blocked35);
++    }
++    fd=openat(root,A30_REGISTRY,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);assert(fd>=0);
++    assert(__real_pread(fd,current,sizeof(current),0)==size&&!memcmp(original,current,(size_t)size));
++    assert(!__real_close(fd)&&!fstatat(root,A30_REGISTRY,&after,AT_SYMLINK_NOFOLLOW));
++    assert(before.st_dev==after.st_dev&&before.st_ino==after.st_ino&&before.st_size==after.st_size);
++    if(initial_mode==12)assert(!unlinkat(stage,"rahal-v2-stage-test",AT_REMOVEDIR));
++  }else{
++    int result=registry_save30();
++    if(!test_mode37){
++      assert(result&&registry_published35&&!registry_recovery_blocked35);
++      int fd=openat(root,A30_REGISTRY,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);A30Registry readback;
++      assert(fd>=0&&registry_io37(fd,&readback,sizeof(readback),0)&&!memcmp(&readback,&registry30,sizeof(readback)));
++      assert(!__real_close(fd));
++    }else{
++      assert(!result&&registry_recovery_blocked35&&!registry_published35);
++      if(test_mode37==3)assert(calls37==9);
++      if(test_mode37==5)assert(close_failed37&&!__real_close(write_fd37));
++    }
++  }
++  /* Delete only exact registered files in this case's fresh directory. */
++  test_mode37=20;
++  struct stat s;
++  if(!fstatat(root,A30_REGISTRY_TMP,&s,AT_SYMLINK_NOFOLLOW))assert(!unlinkat(root,A30_REGISTRY_TMP,0));
++  if(!fstatat(root,A30_REGISTRY,&s,AT_SYMLINK_NOFOLLOW))
++    assert(!unlinkat(root,A30_REGISTRY,S_ISDIR(s.st_mode)?AT_REMOVEDIR:0));
++  assert(!__real_fsync(root)&&!__real_close(stage)&&!__real_close(root)&&!rmdir(directory));
++  printf("{\"case\":%d,\"passed\":true,\"productionRegistryHelper\":true,\"actualFiles\":true,\"allActorLifecycle\":false}\n",initial_mode);
++  return 0;
++}
+diff --git a/scripts/p212/run-a37.py b/scripts/p212/run-a37.py
+new file mode 100644
+index 0000000..a210ea7
+--- /dev/null
++++ b/scripts/p212/run-a37.py
+@@ -0,0 +1,174 @@
++"""Affected-source builds and bounded disposable U2 regression checks only."""
++import datetime
++import hashlib
++import json
++import os
++import pathlib
++import re
++import shutil
++import subprocess
++import sys
++import tempfile
++import time
++
++ROOT = pathlib.Path(__file__).resolve().parents[2]
++os.chdir(ROOT)
++name = sys.argv[1] if len(sys.argv) == 2 else ""
++assert re.fullmatch(r"round-[a-z0-9-]+", name), "FRESH_ROUND_REQUIRED"
++OUT = ROOT / "generated-artifacts/p212-a37" / name
++OUT.mkdir(exist_ok=False)
++ENV = {"PATH": os.environ["PATH"], "HOME": "/tmp", "TMPDIR": "/tmp", "GIT_OPTIONAL_LOCKS": "0"}
++sha = lambda p: hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
++identity_args = ["node", "--input-type=module", "-e",
++    "import{sourceIdentity}from'./scripts/p212/source-identity.mjs';console.log(JSON.stringify(sourceIdentity()))"]
++identity = lambda: json.loads(subprocess.check_output(identity_args, env=ENV, text=True))
++source = identity()
++records = []
++
++
++def run(label, args, env=None, expected=(0,), discover=True):
++    args = [str(a) for a in args]
++    inputs = {p for p in args if pathlib.Path(p).is_file()}
++    if discover and args[0] == "cc" and any(a.endswith(".c") for a in args):
++        code, text = run(label + "-inputs", ["cc", *[a for a in args if a.startswith(("-I", "-D"))],
++            "-M", next(a for a in args if a.endswith(".c"))], discover=False)
++        if code:
++            return code, text
++        inputs.update(text.replace("\\\n", " ").split(":", 1)[1].split())
++    if discover and label == "storage-types":
++        code, text = run(label + "-inputs", [*args, "--listFilesOnly"], discover=False)
++        if code:
++            return code, text
++        inputs.update(p for p in text.splitlines() if pathlib.Path(p).is_file())
++    hashes = {p: sha(p) for p in sorted(inputs)}
++    tool = shutil.which(args[0], path=ENV["PATH"])
++    start = time.monotonic()
++    timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
++    try:
++        p = subprocess.run(args, env=env or ENV, capture_output=True, timeout=180)
++        code, stdout, stderr = p.returncode, p.stdout, p.stderr
++    except (OSError, subprocess.TimeoutExpired) as error:
++        code, stdout, stderr = 124, b"", str(error).encode()
++    paths = {}
++    for suffix, data in [("stdout", stdout), ("stderr", stderr)]:
++        path = OUT / (label + "." + suffix)
++        with path.open("xb") as f:
++            f.write(data)
++        paths[suffix] = {"path": str(path.relative_to(ROOT)), "sha256": sha(path)}
++    artifact = args[args.index("-o") + 1] if "-o" in args else None
++    records.append({"label": label, "command": args, "timestamp": timestamp,
++        "elapsedSeconds": time.monotonic() - start, "exitCode": code,
++        "expectedExitCodes": list(expected), "asExpected": code in expected,
++        "cwd": str(ROOT), "environment": env or ENV, "environmentSHA256": hashlib.sha256(
++            json.dumps(env or ENV, sort_keys=True).encode()).hexdigest(),
++        "sourceIdentity": source["sha256"], "inputs": hashes,
++        "inputsStable": all(sha(p) == h for p, h in hashes.items()),
++        "tool": {"path": str(pathlib.Path(tool).resolve()), "sha256": sha(tool)} if tool else None,
++        "artifact": {"path": artifact, "sha256": sha(artifact)} if artifact and pathlib.Path(artifact).is_file() else None,
++        **paths})
++    print(label, code, flush=True)
++    return code, stdout.decode(errors="replace")
++
++
++node = ROOT / "generated-artifacts/p212-a33/runtime-recovery-public-verifier/runtime/node-v26.13.0-linux-x64/bin/node"
++support = pathlib.Path("/nix/store/55byk2fn6548ni8ibgd2dyzpmk4z180w-gcc-12.2.0-lib/lib/libatomic.so.1")
++pins = [(node, "0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b"),
++        (support, "39ee6c3b4cc4ad39b797c561df097360dd4e45b6dfb78fe252910710b810e621")]
++runtime = {}
++
++
++def verify_runtime(stage):
++    result = []
++    for number, (p, expected) in enumerate(pins):
++        code, text = run(stage + "-runtime-" + str(number), ["sha256sum", str(p)])
++        assert not code and text.split()[0] == sha(p) == expected
++        result.append({"path": str(p), "resolved": str(p.resolve()), "sha256": expected})
++    runtime[stage] = result
++
++
++try:
++    verify_runtime("before")
++    for label, args in [("compiler", ["cc", "--version"]), ("linker", ["ld", "--version"]),
++                         ("node-elf", ["readelf", "-h", "-n", str(node)]),
++                         ("support-elf", ["readelf", "-h", "-n", str(support)])]:
++        run(label, args)
++    flags = ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"]
++    native = "artifacts/rahal/lib/rawEvidence/persistence/"
++    specs = [
++        ("guardian", native + "inspectionGuardianA27.node.c", ["-ldl"]),
++        ("tracer", native + "runtimeTraceA28.node.c", []),
++        ("registry-io", "scripts/p212/registry-io-a37.c",
++         ["-Wl,--wrap=pwrite", "-Wl,--wrap=pread", "-Wl,--wrap=fsync", "-Wl,--wrap=close", "-ldl"]),
++        ("uncertain-close", "scripts/p212/close-uncertainty-a37.c", ["-Wl,--wrap=close", "-ldl"]),
++        ("unlink", "scripts/p212/unlink-lifecycle-a361.c", ["-Wl,--wrap=fsync", "-Wl,--wrap=close", "-ldl"]),
++        ("progress", "scripts/p212/progress-boundaries-a37.c", []),
++        ("emitter", "scripts/p212/trace-events-a361.c", []),
++        ("paths", "scripts/p212/path-preflight-a37.c", []),
++        ("capabilities", "scripts/p212/capabilities-a361.c", []),
++        ("layout", "scripts/p212/resource-layout-a361.c", []),
++        ("guardian-layout", "scripts/p212/native-layout-a34.c", ["-ldl"]),
++    ]
++    built = {}
++    for label, path, extra in specs:
++        built[label] = run(label + "-build", ["cc", *flags, path, "-o", str(OUT / label), *extra])[0] == 0
++    for label, count in [("registry-io", 18), ("unlink", 5)]:
++        if built[label]:
++            for case in range(count):
++                run(label + "-" + str(case), [OUT / label, str(case)])
++    for label in ["uncertain-close", "progress", "emitter", "layout", "guardian-layout"]:
++        if built[label]:
++            run(label + "-check", [OUT / label])
++    if built["paths"]:
++        run("path-metadata", [OUT / "paths", ROOT, "/tmp"])
++    if built["capabilities"]:
++        run("owned-child-capabilities", [OUT / "capabilities"], expected=(0, 77))
++    includes = "generated-artifacts/p212-a33/runtime-recovery-public-verifier/headers/node-v26.13.0/include/node"
++    run("lease-build", ["cc", *flags, "-fPIC", "-shared", "-I" + includes,
++        native + "inspectionLeaseA27.node.c", "-o", str(OUT / "lease.node"), "-ldl", "-pthread"])
++    reader = OUT / "catalog-reader.so"
++    code, _ = run("reader-build", ["cc", *flags, "-fPIC", "-shared",
++        "-Igenerated-artifacts/p212-a34/sqlite-sdk", native + "catalogReaderA28.node.c", "-o", str(reader)])
++    if not code:
++        reader.chmod(0o444)
++        if built["paths"]:
++            run("runtime-path-metadata", [OUT / "paths", node, support.resolve(), reader])
++    run("storage-types", ["pnpm", "exec", "tsc", "--strict", "--noEmit", "--allowImportingTsExtensions",
++        "--moduleResolution", "bundler", "--module", "esnext", "--target", "es2022",
++        "--skipLibCheck", "--esModuleInterop", "--typeRoots", "artifacts/rahal/node_modules/@types",
++        "--types", "node", "--lib", "es2022", native + "storeOwnership.node.ts",
++        "scripts/p212/reader-boundaries-a37.ts", "scripts/p212/catalog-qualification-a361.ts",
++        "scripts/p212/export-a37.ts"])
++    if not code:
++        scoped = {**ENV, "LD_LIBRARY_PATH": str(support.parent), "RAHAL_P212_READER_PATH": str(reader),
++                  "RAHAL_P212_READER_SHA256": sha(reader)}
++        for label, script in [("physical-catalog", "catalog-qualification-a361.ts"),
++                              ("reader-boundaries", "reader-boundaries-a37.ts")]:
++            fixture = pathlib.Path(tempfile.mkdtemp(prefix="rahal-p212-a37-"))
++            with (OUT / (label + "-fixture.json")).open("x") as f:
++                json.dump({"path": str(fixture), "dev": fixture.stat().st_dev,
++                           "ino": fixture.stat().st_ino, "retained": True, "mode": oct(fixture.stat().st_mode)}, f)
++            run(label, [str(node), "--experimental-strip-types", "scripts/p212/" + script],
++                {**scoped, "RAHAL_P212_TEST_ROOT": str(fixture)})
++        run("matrices", [str(node), "--experimental-strip-types", "scripts/p212/export-a37.ts",
++            str(OUT.relative_to(ROOT))], {**ENV, "LD_LIBRARY_PATH": str(support.parent)})
++    for path in ["checkpoint-a37.py", "run-a37.py", "package-a37.py"]:
++        if pathlib.Path("scripts/p212", path).exists():
++            run("parse-" + path, ["python3", "-c", "import ast,sys;ast.parse(open(sys.argv[1]).read())",
++                "scripts/p212/" + path])
++    run("diff-check", ["git", "diff", "--check"])
++except Exception as error:
++    import traceback
++    records.append({"label": "runner-error", "asExpected": False, "error": repr(error),
++                    "traceback": traceback.format_exc()})
++finally:
++    verify_runtime("after")
++    final = identity()
++    ok = final == source and all(r["asExpected"] and r.get("inputsStable", True) for r in records)
++    with (OUT / "receipt.json").open("x") as f:
++        json.dump({"source": source, "sourceStable": final == source, "runtime": runtime, "records": records,
++                   "focusedCommandsAsExpected": ok, "fullMandatoryAcceptance": False,
++                   "environment": "REPLIT_HOST_NOT_GUEST", "actualAllActorLifecycle": False,
++                   "U1": "CLOSED", "U2": "OPEN", "U3": "NOT_ACTIVATED", "U4": "NOT_ACTIVATED",
++                   "applicationAdmission": "CLOSED", "nativeMaterialization": "REFUSED",
++                   "capacityStatus": "NOT_RESERVED", "accounting.complete": False}, f, indent=2)
++sys.exit(0 if ok else 1)
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/catalogLimitsA38.node.h b/artifacts/rahal/lib/rawEvidence/persistence/catalogLimitsA38.node.h
+new file mode 100644
+index 0000000..5057b17
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/catalogLimitsA38.node.h
+@@ -0,0 +1,36 @@
++/* Exact-connection catalog limits, not a whole-engine reservation.
++ * Applied before Reader allocation and before the private scratch ATTACH.
++ * Query text is generated by query(), never supplied by an SQL caller.
++ * These are refusal thresholds, not a promise to admit every database below
++ * them. The exact accepted catalog is separately compared.
++ * No heap-limit claim: MEMSTATUS/PCACHE configuration is not yet proved. */
++#ifndef RAHAL_CATALOG_LIMITS_A38
++#define RAHAL_CATALOG_LIMITS_A38
++typedef struct { int id, maximum; } A38CatalogLimit;
++static const A38CatalogLimit catalog_limits38[] = {
++  {SQLITE_LIMIT_LENGTH,65536},
++  {SQLITE_LIMIT_SQL_LENGTH,65536},
++  {SQLITE_LIMIT_COLUMN,64},
++  {SQLITE_LIMIT_EXPR_DEPTH,64},
++  {SQLITE_LIMIT_COMPOUND_SELECT,8},
++  {SQLITE_LIMIT_VDBE_OP,250000},
++  /* Frozen generated row projections use two json_object args per field. */
++  {SQLITE_LIMIT_FUNCTION_ARG,128},
++  {SQLITE_LIMIT_ATTACHED,1},
++  {SQLITE_LIMIT_VARIABLE_NUMBER,16},
++  {SQLITE_LIMIT_TRIGGER_DEPTH,0},
++  {SQLITE_LIMIT_SCHEMA,64}
++};
++static int catalog_limits38_check(sqlite3 *db,int configure){
++  for(unsigned i=0;i<sizeof(catalog_limits38)/sizeof(catalog_limits38[0]);i++){
++    int id=catalog_limits38[i].id,cap=catalog_limits38[i].maximum;
++    int current=sqlite3_limit(db,id,-1);
++    /* Never relax a stricter pre-existing limit or partially configure the
++     * remaining profile after a mismatch. A failed installation is refused. */
++    if(current<cap)return 0;
++    if(configure)sqlite3_limit(db,id,cap);
++    if(sqlite3_limit(db,id,-1)!=cap)return 0;
++  }
++  return 1;
++}
++#endif
+diff --git a/scripts/p212/README-a38.md b/scripts/p212/README-a38.md
+new file mode 100644
+index 0000000..676bbe7
+--- /dev/null
++++ b/scripts/p212/README-a38.md
+@@ -0,0 +1,33 @@
++# A38.1 U2 source checkpoint
++
++This source increment does **not** close U2 or activate U3/U4.
++
++Run `python3 scripts/p212/run-a38.py round-<fresh-name>` for the affected-source
++build and focused diagnostics. Each round directory must be new. Production
++builds contain no diagnostic SQL mutator or link-time failure wrappers.
++The full mandatory all-actor acceptance suite is still incomplete.
++
++The runner reuses A37's command recorder through asserted explicit template
++expansions; both runner sources and expanded commands/input hashes are retained.
++Child commands have CPU 60 seconds, file size 16 MiB, descriptor count 256,
++no core dumps and command timeout 120 seconds. These caps are diagnostic
++containment, **not** proven preventive whole-engine R3/R5 admission. SQLite
++fixtures are created exclusively under fresh private current-test directories.
++They are retained with inode/hash records in the evidence archive.
++
++`package-a38.py round-<fresh-name>` packages only a successful, source-stable
++final round. It rehashes all protected/historical inventory and all retained
++A37/A361 generated files, includes full current source, changed files, both
++diffs and the complete immutable A37 ZIP. It constructs two deterministic
++archives and independently validates every payload and source entry.
++
++`preflight-a38.py` was executed once. **Do not rerun Nix evaluation** in this
++role: the nominal evaluation command attempted an automatic internal Nix
++store-schema migration and failed creating its store directory. That failure
++is disclosed in the raw receipt and final report, not classified as proof that
++all Nix operations are read-only. No package shell/build/image was installed.
++
++`research-a38.py` performs only bounded unauthenticated public HTTP reads.
++Pinned source/license rechecks and release/issue/PR/advisory samples are
++reference review, not adoption, exhaustive security review or qualification.
++The Node 26.13.1 security delta does not change the frozen qualification pin.
+diff --git a/scripts/p212/broker-rights-a38.c b/scripts/p212/broker-rights-a38.c
+new file mode 100644
+index 0000000..b3777c6
+--- /dev/null
++++ b/scripts/p212/broker-rights-a38.c
+@@ -0,0 +1,58 @@
++/* Actual kernel SCM_RIGHTS transport between owned disposable processes.
++ * This tests broker protocol ownership, NOT complete tracer/OFD lineage. */
++#define _GNU_SOURCE
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/inspectionBrokerA27.node.h"
++#include <assert.h>
++static unsigned inventory38(void){
++  unsigned n=0;for(int i=0;i<256;i++)if(fcntl(i,F_GETFD)>=0)n++;return n;
++}
++int main(int argc,char **argv){
++  assert(argc==2);int mode=atoi(argv[1]);assert(mode>=0&&mode<=9);
++  alarm(10);
++  char directory[]="/tmp/rahal-p212-a38-rights-XXXXXX";assert(mkdtemp(directory));
++  int dir=open(directory,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);assert(dir>=0);
++  int object=openat(dir,"object",O_CREAT|O_EXCL|O_RDWR|O_CLOEXEC|O_NOFOLLOW,0600);assert(object>=0);
++  struct stat original;assert(!fstat(object,&original));
++  int pair[2];assert(!socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,pair));
++  pid_t child=fork();assert(child>=0);
++  if(!child){
++    assert(!close(pair[0]));
++    if(mode==9){close(pair[1]);_exit(0);}
++    A27Message m={.magic=A27_MAGIC,.type=A27_ACK,.owner=getpid()};
++    unsigned char payload[sizeof(m)+8];memset(payload,0,sizeof(payload));memcpy(payload,&m,sizeof(m));
++    if(mode==2)((A27Message*)payload)->magic=0;
++    size_t length=mode==3?sizeof(m)-1:mode==4?sizeof(payload):mode==7?0:sizeof(m);
++    unsigned number=mode==0?0:mode==5?4:mode==6?8:mode==8?2:3;
++    char ancillary[2*CMSG_SPACE(8*sizeof(int))];memset(ancillary,0,sizeof(ancillary));
++    struct iovec io={payload,length};struct msghdr h={.msg_iov=&io,.msg_iovlen=1};
++    if(number){
++      h.msg_control=ancillary;
++      h.msg_controllen=mode==8?2*CMSG_SPACE(sizeof(int)):CMSG_SPACE(number*sizeof(int));
++      struct cmsghdr *c=CMSG_FIRSTHDR(&h);assert(c);
++      c->cmsg_level=SOL_SOCKET;c->cmsg_type=SCM_RIGHTS;c->cmsg_len=CMSG_LEN((mode==8?1:number)*sizeof(int));
++      int values[8];for(unsigned i=0;i<8;i++)values[i]=object;
++      memcpy(CMSG_DATA(c),values,(mode==8?1:number)*sizeof(int));
++      if(mode==8){c=CMSG_NXTHDR(&h,c);assert(c);c->cmsg_level=SOL_SOCKET;c->cmsg_type=SCM_RIGHTS;
++        c->cmsg_len=CMSG_LEN(sizeof(int));memcpy(CMSG_DATA(c),&object,sizeof(object));}
++    }
++    assert(sendmsg(pair[1],&h,MSG_NOSIGNAL)==(ssize_t)length);close(pair[1]);_exit(0);
++  }
++  assert(!close(pair[1])&&!close(object));unsigned before=inventory38();
++  A27Message m;memset(&m,0,sizeof(m));int fds[3]={99,99,99};unsigned count=99;
++  int result=a27_recv(pair[0],&m,fds,&count),error=result<0?errno:0;
++  if(mode==0||mode==1||mode==8){
++    unsigned expected=mode==0?0:mode==8?2:3;
++    assert(!result&&count==expected&&inventory38()==before+expected);
++    for(unsigned i=0;i<count;i++){
++      struct stat s;assert(!fstat(fds[i],&s)&&s.st_dev==original.st_dev&&s.st_ino==original.st_ino);
++      assert(fcntl(fds[i],F_GETFD)&FD_CLOEXEC);assert(!close(fds[i]));
++    }
++  }else if(mode==9)assert(result==1&&!count);
++  else assert(result==-1&&error==EBADMSG&&!count&&fds[0]==-1&&fds[1]==-1&&fds[2]==-1);
++  assert(inventory38()==before);
++  int status;assert(waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status));
++  assert(!close(pair[0])&&!unlinkat(dir,"object",0)&&!fsync(dir)&&!close(dir)&&!rmdir(directory));
++  printf("{\"case\":%d,\"passed\":true,\"receiverPid\":%ld,\"senderPid\":%ld,\"recvResult\":%d,\"errno\":%d,\"acceptedDescriptors\":%u,\"fdInventoryReturnedToBaseline\":true,\"realScmRights\":true,\"allActorTraceClosure\":false,\"currentTestFilesRemoved\":true}\n",
++    mode,(long)getpid(),(long)child,result,error,count);
++  return 0;
++}
+diff --git a/scripts/p212/catalog-layout-a38.c b/scripts/p212/catalog-layout-a38.c
+new file mode 100644
+index 0000000..91d26fc
+--- /dev/null
++++ b/scripts/p212/catalog-layout-a38.c
+@@ -0,0 +1,10 @@
++#include <stdio.h>
++#include <sqlite3ext.h>
++SQLITE_EXTENSION_INIT1
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/catalogLimitsA38.node.h"
++int main(void){
++  (void)&catalog_limits38_check;
++  printf("{\"profileEntries\":%zu,\"staticProfileBytes\":%zu,\"instanceLimitProved\":false,\"wholeEngineR3\":false}\n",
++    sizeof(catalog_limits38)/sizeof(catalog_limits38[0]),sizeof(catalog_limits38));
++  return 0;
++}
+diff --git a/scripts/p212/copy-close-a38.c b/scripts/p212/copy-close-a38.c
+new file mode 100644
+index 0000000..3c5178b
+--- /dev/null
++++ b/scripts/p212/copy-close-a38.c
+@@ -0,0 +1,54 @@
++/* Real production copy-progress helper with disposable files. NOT a complete
++ * Owner/Guardian actor test. Link-time close injection is test-only. */
++#define main retained_guardian_main38
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c"
++#undef main
++#include <assert.h>
++static int mode38,target38=-1,calls38;
++int __real_close(int);
++int __wrap_close(int fd){
++  if(fd==target38&&mode38>=1&&mode38<=3){
++    calls38++;
++    /* Target this one transferred close, not a later journal open that
++     * legitimately receives the same numeric FD after a consumed close. */
++    target38=-1;
++    if(mode38==1)assert(!__real_close(fd));
++    errno=mode38==1?EINTR:mode38==2?EIO:EBADF;return -1;
++  }
++  return __real_close(fd);
++}
++int main(int argc,char **argv){
++  assert(argc==2);mode38=atoi(argv[1]);assert(mode38>=0&&mode38<=5);
++  char directory[]="/tmp/rahal-p212-a38-copy-XXXXXX";assert(mkdtemp(directory));
++  root=open(directory,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);assert(root>=0);
++  int fd=openat(root,a27_names[0],O_CREAT|O_EXCL|O_RDWR|O_CLOEXEC|O_NOFOLLOW,0600);assert(fd>=0);
++  int transferred=dup(fd);assert(transferred>=0);target38=transferred;
++  state.owner=getpid();state.sources[0].size=64;
++  registry30=(A30Registry){.magic=0x41333052,.version=2,.count=1,.lifecycle34=A34_REGISTERED};
++  A30Object *o=&registry30.objects[0];assert(identity30(fd,&o->identity));
++  strcpy(o->name,a27_names[0]);o->openedFd=99;o->state=1;o->progress34.phase=A34_REGISTERED;
++  object_fds30[0]=fd;registry_writable35=1;
++  A27Message m={.owner=state.owner,.type=A34_RESERVE_IO,.originalFd=99,.bytes34=64};
++  strcpy(m.phase,"allocation-entry");
++  if(mode38==4)memset(m.phase,'x',sizeof(m.phase));
++  if(mode38==5)registry30.count=A30_OBJECTS+1;
++  int result=copy_progress34(&m,&transferred,1);
++  if(!mode38)assert(result&&registry_published35&&!object_close_uncertain37[0]);
++  else if(mode38<=3){
++    assert(!result&&calls38==1&&object_close_uncertain37[0]&&registry_published35);
++    assert(registry30.lifecycle34==A34_CLOSE_UNCERTAIN);
++    assert(!strcmp(cleanup_reason30,"A38_PROGRESS_DESCRIPTOR_CLOSE_UNCERTAIN"));
++    int journal=openat(root,A30_REGISTRY,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);assert(journal>=0);
++    A30Registry saved;assert(pread(journal,&saved,sizeof(saved),0)==sizeof(saved));assert(!__real_close(journal));
++    assert(saved.lifecycle34==A34_CLOSE_UNCERTAIN&&saved.objects[0].progress34.allocationInFlight);
++    assert(!copy_progress34(&m,&transferred,1)&&calls38==1);
++    assert(!cleanup30(1)&&calls38==1);
++  }else assert(!result&&!calls38&&!registry_published35&&!o->progress34.allocationInFlight);
++  int initial=mode38;mode38=9;
++  if(initial>=2)assert(!__real_close(transferred));
++  assert(!__real_close(fd));
++  if(registry_published35)assert(!unlinkat(root,A30_REGISTRY,0));
++  assert(!unlinkat(root,a27_names[0],0)&&!fsync(root)&&!__real_close(root)&&!rmdir(directory));
++  printf("{\"case\":%d,\"passed\":true,\"actualCopyProgressHelper\":true,\"allActorLifecycle\":false,\"closeAttempts\":%d,\"currentTestFilesRemoved\":true}\n",initial,calls38);
++  return 0;
++}
+diff --git a/scripts/p212/export-a38.ts b/scripts/p212/export-a38.ts
+new file mode 100644
+index 0000000..fbc6896
+--- /dev/null
++++ b/scripts/p212/export-a38.ts
+@@ -0,0 +1,39 @@
++/** Preserve every A37 row. Unknown whole-engine quantities remain unknown. */
++import {readFileSync} from 'node:fs';
++import {resourceProof34,phaseResourceMatrix35,diskObligationMatrix35} from '../../artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts';
++import {expectedCatalog36} from '../../artifacts/rahal/lib/rawEvidence/persistence/catalogManifestA36.node.ts';
++import {V2_DESIGN_GUARD_SPECIFICATION} from '../../artifacts/rahal/lib/rawEvidence/persistence/guardSpecification.node.ts';
++const round=process.argv[2];
++if(!/^generated-artifacts\/p212-a38\/round-[a-z0-9-]+$/.test(round))throw Error('A38_MATRIX_ROUND_REQUIRED');
++const read=(name:string)=>JSON.parse(readFileSync(round+'/'+name,'utf8'));
++const prior=JSON.parse(readFileSync('generated-artifacts/p212-a37/final/matrices.json','utf8'));
++const physical=read('physical-catalog.stdout');
++console.log(JSON.stringify({
++  memory:resourceProof34(),r3:phaseResourceMatrix35(),r5:diskObligationMatrix35(),
++  a37AdditionalAllocationObligations:prior.a37AdditionalAllocationObligations,
++  a38AdditionalAllocationObligations:[
++    {source:'catalogLimitsA38.node.h',site:'catalog_limits38',allocationClass:'static const',
++      maximumPayloadBytesPerDSO:read('catalog-layout-check.stdout').staticProfileBytes,maximumInstances:null,metadataBytes:null,
++      overlap:'all Reader lifetimes; DSO count not proven',status:'NOT_WHOLE_ENGINE_BOUNDED'},
++    {source:'scratchRegistryA30.node.h',site:'copy_progress34',allocationClass:'stack locals',
++      existingUncertaintyArrayReused:true,maximumStackOverheadBytes:null,maximumInstances:null,
++      status:'UNKNOWN_WHOLE_ENGINE_OVERHEAD'},
++    {source:'inspectionBrokerA27.node.h',site:'a27_recv_mode/received',allocationClass:'stack int arena',
++      capacity:'sizeof(CMSG_SPACE(3*sizeof(int)))/sizeof(int) entries; sizeof captured by build inputs',
++      maximumInstances:null,maximumStackOverheadBytes:null,
++      release:'Visible rejected rights closed once; ambiguous cleanup close remains failure',
++      status:'UNKNOWN_WHOLE_ENGINE_OVERHEAD'}
++  ],
++  actualStaticPayloads:{tracer:read('layout-check.stdout'),guardian:read('guardian-layout-check.stdout'),
++    meaning:'sizeof payload only; not preventive whole-engine admission'},
++  r4:prior.r4,catalog:{expected:expectedCatalog36(),observed:physical.cases[0].counts,
++    foreignKeyColumnRows:physical.cases[0].foreignKeyColumnRows,exactDefinitions:physical.cases[0].comparison.status,
++    actualSafeOwnerPath:'NOT_QUALIFIED',all39ForeignKeyCommitInsertionScenarios:'NOT_QUALIFIED'},
++  guard:{phase:'U2_PRE_ENFORCEMENT_CATALOG',physicalTriggers:[],U3Enforced:false,
++    historicalProposals:V2_DESIGN_GUARD_SPECIFICATION,notInstalled:true},
++  copy:prior.copy.map((r:Record<string,unknown>)=>({...r,a38Change:
++    'actual copy-progress helper now persists transferred-FD close uncertainty and refuses ACK/release; actor suite still open'})),
++  wholeEngineFormula:{expression:'fixed_runtime_and_engine_base + max_over_reachable_phase_overlaps(sum(payload_max_i * enforced_instance_max_i + metadata_max_i))',
++    peakBytes:null,finite:false,admission:'REFUSED',unknowns:'actor maxima, allocator/kernel overhead, runtime/COW and lifetimes'},
++  remainingAdmission:{memory:'REFUSED',disk:'NOT_RESERVED',runtime:'UNKNOWN',accountingComplete:false}
++},null,2));
+diff --git a/scripts/p212/package-a38.py b/scripts/p212/package-a38.py
+new file mode 100644
+index 0000000..eae0c83
+--- /dev/null
++++ b/scripts/p212/package-a38.py
+@@ -0,0 +1,261 @@
++"""Complete deterministic A38 checkpoint package; refuses to issue closure.
++All current source, changed files, diffs, raw rounds, fixtures, populated
++matrices and the immutable A37 archive are included with independent hashes.
++"""
++import csv
++import hashlib
++import io
++import json
++import os
++import pathlib
++import re
++import subprocess
++import sys
++import zipfile
++
++ROOT=pathlib.Path(__file__).resolve().parents[2]
++os.chdir(ROOT)
++BASE=ROOT/"generated-artifacts/p212-a38"
++name=sys.argv[1] if len(sys.argv)==2 else ""
++assert re.fullmatch(r"round-[a-z0-9-]+",name)
++ROUND=BASE/name
++OUT=BASE/"final"
++ENV={"PATH":os.environ["PATH"],"HOME":"/tmp","GIT_OPTIONAL_LOCKS":"0"}
++sha=lambda p:hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
++def git(*args):
++    return subprocess.check_output(["git",*args],env=ENV,text=True)
++def save(name,value):
++    with (OUT/name).open("x") as f:json.dump(value,f,indent=2);f.write("\n")
++def text(name,value):
++    with (OUT/name).open("x") as f:f.write(value)
++def table(name,rows):
++    assert rows,"EMPTY_MATRIX"
++    keys=list(dict.fromkeys(k for r in rows for k in r))
++    with (OUT/name).open("x") as f:
++        writer=csv.DictWriter(f,fieldnames=keys);writer.writeheader()
++        writer.writerows({k:json.dumps(v) if isinstance(v,(list,dict)) else "UNKNOWN" if v is None else v
++                         for k,v in r.items()} for r in rows)
++source=json.loads(subprocess.check_output(["node","--input-type=module","-e",
++    "import{sourceIdentity}from'./scripts/p212/source-identity.mjs';console.log(JSON.stringify(sourceIdentity()))"],
++    env=ENV,text=True))
++baseline=json.loads((BASE/"baseline/receipt.json").read_text())
++receipt=json.loads((ROUND/"receipt.json").read_text())
++assert receipt["source"]==source and receipt["sourceStable"] and receipt["focusedCommandsAsExpected"]
++assert git("rev-parse","HEAD")==baseline["git"]["head"]
++assert git("branch","--show-current")==baseline["git"]["branch"]
++assert git("diff","--cached","--name-status")==baseline["git"]["staged"]
++git("diff","--check")
++head=baseline["git"]["head"].strip()
++untracked=list(filter(None,git("ls-files","--others","--exclude-standard","-z").split("\0")))
++changed=sorted(set(filter(None,git("diff",head,"--name-only","-z").split("\0")))|set(untracked))
++assert changed and all(p.startswith(("artifacts/rahal/lib/rawEvidence/persistence/","scripts/p212/")) for p in changed)
++preservation={}
++for category in ["protected","health","historical"]:
++    rows=json.loads((BASE/("baseline/"+category+"-preservation.json")).read_text())
++    checks=[{**r,"observedFinalA38":sha(ROOT/r["path"])} for r in rows]
++    assert all(r["observedFinalA38"]==r["expected"] for r in checks)
++    preservation[category]=checks
++retained=json.loads((BASE/"baseline/retained-payloads.json").read_text())
++for r in retained:
++    assert (ROOT/r["path"]).stat().st_size==r["bytes"] and sha(ROOT/r["path"])==r["sha256"]
++prior=ROOT/"generated-artifacts/p212-a37/final"
++archive=prior/"A37-complete-source-and-evidence.zip"
++assert sha(archive)=="34a7c52fbff2870b370afa528f946bf355506c96b477ea2577bf5c336eec1ee5"
++OUT.mkdir(exist_ok=False)
++for category,rows in preservation.items():save(category+"-preservation.json",rows)
++save("a37-a361-retained-preservation.json",retained)
++save("source-manifest.json",source)
++save("source-byte-manifest.json",[{"path":p,"sha256":h,"bytes":(ROOT/p).stat().st_size}
++                                  for p,h in source["files"].items()])
++save("changed-files.json",[{"path":p,"state":"NEW" if p in untracked else "MODIFIED",
++    "bytes":(ROOT/p).stat().st_size,"sha256":sha(ROOT/p)} for p in changed])
++crosswalk=[{"path":p,"a37":baseline["source"]["files"].get(p),"a38":source["files"].get(p),
++    "result":"NEW" if p not in baseline["source"]["files"] else "DELETED" if p not in source["files"] else
++    "UNCHANGED" if source["files"][p]==baseline["source"]["files"][p] else "CHANGED"}
++    for p in sorted(set(source["files"])|set(baseline["source"]["files"]))]
++save("source-crosswalk.json",crosswalk);table("source-crosswalk.csv",crosswalk)
++def diff(base):
++    value=git("diff",base,"--binary","--")
++    for p in untracked:
++        r=subprocess.run(["git","diff","--no-index","--binary","--","/dev/null",p],env=ENV,capture_output=True,text=True)
++        assert r.returncode in (0,1);value+=r.stdout
++    return value
++text("a38-incremental.diff",diff(head))
++text("cumulative-from-a37-parent.diff",diff("f43ebd0d60c6932ea0ff706464f51e291e93276a"))
++text("git-name-status.txt",git("diff",head,"--name-status")+"".join("A\t"+p+" (untracked)\n" for p in untracked))
++text("git-stat.txt",git("diff",head,"--stat")+"\nUntracked:\n"+"\n".join(untracked)+"\n")
++save("git-state.json",{"branch":git("branch","--show-current").strip(),"head":head,
++    "parents":git("log","-6","--format=%H %P %s"),"workingTree":git("status","--porcelain=v1"),
++    "clean":not bool(git("status","--porcelain=v1")),"operations":"read-only inspection only; no commit/push"})
++
++matrices=json.loads((ROUND/"matrices.stdout").read_text())
++def bind(row):
++    location=row.get("sourceLocation","")
++    filename,symbol=(location.split("#",1)+[""])[:2]
++    path=ROOT/filename if filename.startswith("artifacts/") else ROOT/"artifacts/rahal/lib/rawEvidence/persistence"/filename
++    if not filename or not path.is_file():return {**row,"sourceBinding":None,"locationStatus":"UNRESOLVED"}
++    lines=path.read_text().splitlines();term=symbol.split("/")[0]
++    matches=[i+1 for i,l in enumerate(lines) if term and term in l]
++    return {**row,"sourceBinding":{"path":str(path.relative_to(ROOT)),"sha256":sha(path),
++        "symbol":symbol,"matchingLines":matches,"exactFunctionRangeProved":False},
++        "locationStatus":"SOURCE_HASH_BOUND_RANGE_OPEN","maximumTests":"NOT_RUN_GLOBAL_BOUND_UNKNOWN"}
++matrices["r3"]=[bind(r) for r in matrices["r3"]]
++save("matrices.json",matrices)
++for name,key in [("r3-resource-overlap.csv","r3"),("r4-inventory-NOT-CLOSURE-GRAPH.csv","r4"),
++                 ("r5-physical-obligations.csv","r5"),("copy-paths.csv","copy")]:table(name,matrices[key])
++save("r3-additional-obligations.json",matrices["a37AdditionalAllocationObligations"]+matrices["a38AdditionalAllocationObligations"])
++save("r3-peak-formula.json",matrices["wholeEngineFormula"])
++save("catalog.json",matrices["catalog"]);save("guard-phase.json",matrices["guard"])
++table("catalog.csv",[{"kind":k,"inventory":v,"actualRetainedOwnerPath":"NOT_QUALIFIED"}
++                     for k,v in matrices["catalog"]["expected"].items()])
++actor=json.loads((prior/"actor-lifecycle-and-faults.json").read_text())
++for row in actor:
++    row["a38SourceIdentity"]=source["sha256"]
++    row["a38Scope"]="Actual integrated acceptance remains NOT_RUN; focused transport/copy helpers are not replacements"
++save("actor-lifecycle-and-faults.json",actor);table("actor-lifecycle-and-faults.csv",actor)
++executed=[{"test":r["label"],"command":r["command"],"exitCode":r["exitCode"],
++    "expectedExitCodes":r["expectedExitCodes"],"commandAsExpected":r["asExpected"],
++    "rawStdout":r["stdout"],"rawStderr":r["stderr"],"sourceIdentity":source["sha256"],
++    "kernelCapabilityUnavailableIsNotPass":r["label"]=="owned-child-capabilities" and r["exitCode"]==77}
++    for r in receipt["records"] if "command" in r]
++save("executed-commands.json",executed);table("executed-commands.csv",executed)
++requirements=json.loads((prior/"requirements-to-evidence.json").read_text())
++updates={
++ "U2.1":("PARTIAL","18 physical catalog/backup/native/auxiliary cases; retained Owner and all 39 FK COMMIT routes still unqualified"),
++ "U2.3":("OPEN","11 exact-connection limit readbacks/drift cases, 4 type/giant-value cases; no complete retained MAIN/WAL/SHM path"),
++ "U2.4":("OPEN","6 actual copy-progress close cases and 10 real-process SCM_RIGHTS transport cases; not all-actor acceptance"),
++ "U2.5":("OPEN","kcmp ENOSYS; map_files open EPERM; SCM_RIGHTS broker hardening is not full causal transfer/mapping/runtime closure"),
++ "U2.6":("OPEN","11 preventive SQLite connection caps installed/read back before scratch ATTACH; 184 rows plus added obligations still have unknown global maxima/overhead"),
++ "U2.7":("OPEN","All 10 R5 terms retain unknown physical/quota/COW bounds; outer remote storage reservation/release NOT_PROVEN"),
++ "U2.9":("OPEN","Complete mandatory integrated suite NOT_RUN: source incomplete and mandatory proofs unresolved"),
++ "U2.10":("CHECKPOINT_BOUND_ONLY","Final affected-source check receipts and archive binding only, not unit closure"),
++ "U2.11":("VERIFIED_FOR_CHECKPOINT","Complete baseline protected, Health, historical and A37/A361 retained inventories rehashed")
++}
++for row in requirements:
++    key=row["requirement"]
++    if key in updates:row["result"],row["remaining"]=updates[key]
++    row.update(sourceIdentity=source["sha256"],receipt=str((ROUND/"receipt.json").relative_to(ROOT)),
++        receiptSHA256=sha(ROUND/"receipt.json"),command=None,exitCode=None,stdout=None,stderr=None,
++        runtime=receipt["runtime"],scope="A38 checkpoint only; see executed-commands for fresh actual results")
++for key in ["U3.1 Guard catalog","U3.2 Same-connection native authority","U3.3 Loaders/G1-G10",
++            "U4.1 Concurrency","U4.2 Transaction/replay","U4.3 MAIN/WAL/SHM",
++            "U4.4 Failures/death","U4.5 Crash semantics","U4.6 Final acceptance"]:
++    requirements.append({"requirement":key,"result":"NOT_ACTIVATED","remaining":"Predecessor U2 remains OPEN",
++                         "sourceIdentity":source["sha256"],"evidence":None})
++save("requirements-to-evidence.json",requirements);table("requirements-to-evidence.csv",requirements)
++environment=json.loads((BASE/"environment/a38-vm-decision.json").read_text())
++environment["nixEvaluationActualResult"]={
++ "exitCode":next(r["exitCode"] for r in json.loads((BASE/"commands/preflight.json").read_text()) if r["label"]=="nix-ephemeral-readonly"),
++ "detail":"Nix attempted automatic internal store-schema migration, then failed creating /mnt/cacache/nix/store with Permission denied; no retry or package install",
++ "storeMutationSuccess":"NOT_ESTABLISHED; do not equate command intent with non-mutating behavior",
++ "raw":"generated-artifacts/p212-a38/raw/nix-ephemeral-readonly.stderr"}
++environment["privateBuildPrerequisites"]="meson, pkg-config and ninja not available in inspected PATH; no build or dependency installation attempted"
++save("environment-decision.json",environment)
++physical=json.loads((ROUND/"physical-catalog.stdout").read_text())
++profile=json.loads((ROUND/"reader-profile.stdout").read_text())
++report={
++ "label":"A38.1 U2 implementation checkpoint — directive NOT COMPLETE","source":source["sha256"],
++ "sourceEntries":len(source["files"]),"branch":git("branch","--show-current").strip(),"head":head,
++ "changedFiles":changed,"U1":"CLOSED","U2":"OPEN","U3":"NOT_ACTIVATED","U4":"NOT_ACTIVATED","P2.12":"OPEN",
++ "SOURCE COMPLETE":False,"BUILD VERIFIED":"affected sources only","TEST VERIFIED":False,"UNIT CLOSED":False,
++ "applicationAdmission":"CLOSED","nativeMaterialization":"REFUSED","capacityStatus":"NOT_RESERVED","accounting.complete":False,
++ "runtimeClosureComplete":False,"mappingClassification":"UNPROVEN","R3":"OPEN","R5":"OPEN",
++ "outerRemoteStorageReservationProven":False,"outerRemoteStorageReleaseProven":False,
++ "focusedCases":{"registry":18,"ambiguousClose":1,"unlink":5,"copyProgressClose":6,"brokerRights":10,
++     "readerBoundaries":5,"readerProfileAndTypes":profile["passed"],"catalogBackupNativeAuxiliary":physical["passed"],
++     "progressAndEmitter":"auxiliary checks; see raw output"},
++ "preservation":{k:len(v) for k,v in preservation.items()},"a37A361RetainedFiles":len(retained),
++ "environment":environment,"guestStarted":False,"fullAcceptance":"NOT_RUN_SOURCE_INCOMPLETE",
++ "attempts":"initial build/test harness failures and selected recovery runs retained; only final round binds final source",
++ "warnings":"Node MODULE_TYPELESS_PACKAGE_JSON and ELF note warnings retained; strict affected C builds clean",
++ "research":"Bounded metadata samples and pinned license/source reverification retained; no upstream framework/code adopted; not comprehensive security clearance",
++ "requirements":requirements,
++ "prohibitedActions":"No Git writes, project configuration changes, workflow/API restarts, application migrations, deployment, live DB/credentials, policy changes or privilege escalation. Nix internal store-schema attempt disclosed separately."
++}
++save("report.json",report)
++text("report.md","# A38.1 U2 checkpoint — NOT directive completion\n\n"
++ f"Branch `{report['branch']}`; preserved HEAD `{head}`.\n\n"
++ f"Source identity `{source['sha256']}` ({len(source['files'])} entries). {len(changed)} changed/new files.\n\n"
++ "**U1 CLOSED; U2 OPEN; U3/U4 NOT_ACTIVATED; P2.12 OPEN.** Source incomplete; affected build verified only; "
++ "full TEST VERIFIED=false; UNIT CLOSED=false. Admission CLOSED, native materialization REFUSED, capacity NOT_RESERVED, accounting incomplete.\n\n"
++ "## Source changes\n\nNative SQLite catalog profile now installs and reads back 11 limits before Reader allocation/private scratch ATTACH; "
++ "begin refuses profile drift without silently restoring a modified limit. No global hard-heap or whole-engine admission is claimed. "
++ "Actual Guardian copy-progress now persists transferred-descriptor close uncertainty and refuses acknowledgement/release. "
++ "Broker receives SCM_RIGHTS with close-on-exec, accounts for padding and closes visible received rights on malformed/truncated messages, "
++ "including zero-byte payloads. A cleanup close error remains EIO, never a confirmed release. These are not full tracer lineage.\n\n"
++ "## Executed checks\n\n"+json.dumps(report["focusedCases"],indent=2)+"\n\n"
++ "Strict C builds and scoped storage TypeScript, Python parse and git diff --check passed on the final source. "
++ "Capability exit 77 is retained as unavailable evidence, not test PASS. Historical failed attempts remain unchanged. "
++ "See executed-commands.csv and raw stdout/stderr for every command and return code.\n\n"
++ "## Mandatory remaining conditions\n\n"+"\n".join("- **"+r["requirement"]+" "+r["result"]+"**: "+r["remaining"] for r in requirements)+"\n\n"
++ "## Environment and proof boundaries\n\nNo /dev/kvm; no QEMU system binary in inspected PATH/store. "
++ "Nix eval attempted its own store-schema migration and failed with Permission denied; no retries/installs. "
++ "Meson/pkg-config/ninja prerequisites unavailable. Pinned QEMU/Nix closure not realized; TCG boot NOT_TESTED. "
++ "No guest image allocated; safe authoritative outer quota/COW budget unknown. This is not a platform-wide impossibility assertion. "
++ "kcmp remains ENOSYS and map_files backing open EPERM. Causal all-actor descriptor, VMA, private COW and loaded interpreter closure remain incomplete. "
++ "Guest-only capacity would not prove Replit remote reservation or reclamation.\n\n"
++ "R3 retains unknown base/overhead/instance/overlap quantities and an unknown peak. All 10 R5 physical terms remain unproved. "
++ "No finite preventive whole-engine budget or reservation was fabricated. The mandatory integrated acceptance suite is NOT_RUN because source is incomplete; "
++ "focused successes cannot close U2. Consequently U3/U4 were not started.\n\n"
++ "## Security/reference review\n\nOfficial Node 26.13.1 security/SQLite 3.54.1 delta retained separately; qualification stays 26.13.0/3.54.0. "
++ "Production upgrade requires a separate Owner decision and affected requalification. Six pinned upstream projects contributed reference material only. "
++ "Release/issue/PR/advisory samples are bounded and not a security clearance; no upstream framework executed/imported.\n\n"
++ "## Preservation\n\n"+json.dumps(report["preservation"])+f"; {len(retained)} retained A37/A361 files rehashed. "
++ "Complete historical A37 archive included unchanged. "+report["prohibitedActions"]+"\n\n"
++ "## Changed files\n\n"+"\n".join("- `"+p+"`" for p in changed)+"\n")
++
++payload={}
++def add(name,path):
++    data=pathlib.Path(path).read_bytes()
++    assert name not in payload or payload[name]==data
++    payload[name]=data
++for p in set(source["files"])|set(changed):add(p,ROOT/p)
++for p in sorted(BASE.rglob("*")):
++    if p.is_file():add(str(p.relative_to(ROOT)),p)
++add(str(archive.relative_to(ROOT)),archive)
++for p in sorted((ROOT/"attached_assets").glob("*A38*")):
++    if p.is_file():add(str(p.relative_to(ROOT)),p)
++fixtures=[]
++for f in sorted(BASE.glob("round-*/*-fixture.json")):
++    info=json.loads(f.read_text());directory=pathlib.Path(info["path"]);st=directory.lstat()
++    assert re.fullmatch(r"/tmp/rahal-p212-a38-[a-zA-Z0-9_-]+",str(directory))
++    assert directory.resolve()==directory and st.st_mode&0o777==0o700
++    assert st.st_dev==info["dev"] and st.st_ino==info["ino"]
++    for p in sorted(directory.iterdir()):
++        s=p.lstat()
++        assert p.is_file() and not p.is_symlink() and s.st_nlink==1 and s.st_uid==os.getuid()
++        assert s.st_size<=8388608 and re.fullmatch(r"[a-z0-9-]+\.(sqlite|json|jsonl)",p.name)
++        key="fixtures/"+f.parent.name+"/"+directory.name+"/"+p.name
++        add(key,p);fixtures.append({"path":str(p),"archivePath":key,"bytes":s.st_size,"sha256":sha(p),"retained":True})
++save("fixture-content-manifest.json",fixtures)
++add(str((OUT/"fixture-content-manifest.json").relative_to(ROOT)),OUT/"fixture-content-manifest.json")
++manifest=[{"path":p,"bytes":len(data),"sha256":hashlib.sha256(data).hexdigest()} for p,data in sorted(payload.items())]
++# Embedded manifest excludes itself; every actual payload is also verified by
++# the external sidecar, which includes the embedded manifest's bytes/hash.
++payload["A38-embedded-content-manifest.json"]=(json.dumps(manifest,indent=2)+"\n").encode()
++def construct():
++    stream=io.BytesIO()
++    with zipfile.ZipFile(stream,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=9) as z:
++        for name,data in sorted(payload.items()):
++            assert not pathlib.PurePosixPath(name).is_absolute() and ".." not in pathlib.PurePosixPath(name).parts
++            entry=zipfile.ZipInfo(name,date_time=(2026,1,1,0,0,0));entry.create_system=3
++            entry.external_attr=0o100644<<16;entry.compress_type=zipfile.ZIP_DEFLATED
++            z.writestr(entry,data,compress_type=zipfile.ZIP_DEFLATED,compresslevel=9)
++    return stream.getvalue()
++first,second=construct(),construct();assert first==second
++target=OUT/"A38-complete-source-and-evidence.zip"
++with target.open("xb") as f:f.write(first)
++sidecar=[{"path":p,"bytes":len(data),"sha256":hashlib.sha256(data).hexdigest()} for p,data in sorted(payload.items())]
++save("archive-content-manifest.json",sidecar)
++with zipfile.ZipFile(target) as z:
++    assert z.testzip() is None and len(z.namelist())==len(sidecar)
++    for row in sidecar:
++        data=z.read(row["path"]);assert len(data)==row["bytes"] and hashlib.sha256(data).hexdigest()==row["sha256"]
++    for p,digest in source["files"].items():assert hashlib.sha256(z.read(p)).hexdigest()==digest
++save("archive-verification.json",{"sha256":sha(target),"bytes":len(first),"entries":len(sidecar),
++    "twoIndependentConstructionsIdentical":True,"everyPayloadHashVerified":True,
++    "sourceEntriesVerified":len(source["files"]),"sourceIdentity":source["sha256"],
++    "embeddedManifestExcludesItself":True,"externalSidecarIncludesEmbeddedManifest":True})
++text(target.name+".sha256",sha(target)+"  "+target.name+"\n")
++print(json.dumps({"archive":str(target.relative_to(ROOT)),"sha256":sha(target),
++    "entries":len(sidecar),"changedFiles":len(changed),"sourceIdentity":source["sha256"]}))
+diff --git a/scripts/p212/preflight-a38.py b/scripts/p212/preflight-a38.py
+new file mode 100644
+index 0000000..76ba501
+--- /dev/null
++++ b/scripts/p212/preflight-a38.py
+@@ -0,0 +1,59 @@
++"""Fresh bounded capability receipts; no installation/configuration changes.
++Historical A37 collector functions are reused without executing its dispatch.
++The A38 decision additionally evaluates already-working Nix and source-build
++prerequisites. No guest or remote reservation is fabricated from these probes.
++"""
++import ast
++import hashlib
++import json
++import os
++import pathlib
++import shutil
++import subprocess
++import sys
++
++ROOT = pathlib.Path(__file__).resolve().parents[2]
++OUT = ROOT / "generated-artifacts/p212-a38"
++old = ROOT / "scripts/p212/checkpoint-a37.py"
++tree = ast.parse(old.read_text(), str(old))
++# Reuse definitions, not A37's top-level mode dispatch or its output directory.
++definitions = [node for node in tree.body if isinstance(node, (ast.Import, ast.ImportFrom, ast.FunctionDef))]
++scope = {"__file__": str(old)}
++exec(compile(ast.Module(body=definitions, type_ignores=[]), str(old), "exec"), scope)
++scope.update(ROOT=ROOT, OUT=OUT, ENV={"PATH": os.environ["PATH"], "HOME": "/tmp",
++    "GIT_OPTIONAL_LOCKS": "0"}, records=[], sha=lambda p: hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest())
++os.chdir(ROOT)
++run, save = scope["run"], scope["save"]
++scope["preflight"]()
++for label, args in [
++    ("nix-version", ["nix", "--version"]),
++    ("nix-ephemeral-readonly", ["nix", "--extra-experimental-features", "nix-command",
++         "eval", "--offline", "--expr", "builtins.nixVersion"]),
++    ("source-build-python", ["python3", "--version"]),
++    ("source-build-ninja", ["ninja", "--version"]),
++    ("source-build-meson", ["meson", "--version"]),
++    ("source-build-glib", ["pkg-config", "--modversion", "glib-2.0"]),
++    ("source-build-pixman", ["pkg-config", "--modversion", "pixman-1"]),
++]:
++    run(label, args, timeout=25)
++for name in ["memory.peak", "memory.swap.max", "pids.current"]:
++    run("cgroup-" + name.replace(".", "-"), ["cat", "/sys/fs/cgroup/" + name])
++store = pathlib.Path("/nix/store")
++found = sorted(str(p) for p in store.glob("*-qemu*/bin/qemu-system-x86_64"))
++decision = {
++    "scope": "current permitted Replit context", "existingQemuInPath": shutil.which("qemu-system-x86_64"),
++    "existingQemuInStore": found, "guestBootAttempted": False, "guestIdentity": None,
++    "kvm": json.loads((OUT/"environment/replit-preflight.json").read_text())["kvm"],
++    "ephemeralNix": "read-only evaluation result retained; no shell dependency installation attempted",
++    "privateSourceBuild": "prerequisite command results retained; no source build attempted",
++    "imageAllocation": "REFUSED: authoritative outer quota/COW budget not established",
++    "largeStoreOrBuildAllocation": "REFUSED: dependency closure and bounded build budget not established",
++    "tcgCompatibility": "UNKNOWN_NOT_BOOT_TESTED", "outerRemoteReservation": None,
++    "installationOrConfigurationChanges": False,
++    "note": "A37 installer-only reason is historical, not the A38 alternative analysis. "
++            "An available Nix executable alone proves neither a pinned QEMU closure nor capacity. "
++            "No platform-wide impossibility claim."
++}
++save("environment/a38-vm-decision.json", decision)
++save("commands/preflight.json", scope["records"])
++print(json.dumps(decision, indent=2))
+diff --git a/scripts/p212/reader-limits-a38.c b/scripts/p212/reader-limits-a38.c
+new file mode 100644
+index 0000000..21ce7bf
+--- /dev/null
++++ b/scripts/p212/reader-limits-a38.c
+@@ -0,0 +1,25 @@
++/* Disposable diagnostic extension. Production reader compiled verbatim;
++ * these two diagnostic SQL functions exist only in this test translation unit.
++ * No DB open, second engine, heap-limit toggle or trusted authority issuer. */
++#define sqlite3_catalogreader28_init sqlite3_readerlimits38_init
++#include "../../artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c"
++#undef sqlite3_catalogreader28_init
++static void limit38(sqlite3_context *c,int n,sqlite3_value **v){
++  (void)n;int id=sqlite3_value_int(v[0]);
++  int cap=-1;
++  for(unsigned i=0;i<sizeof(catalog_limits38)/sizeof(catalog_limits38[0]);i++)
++    if(catalog_limits38[i].id==id)cap=catalog_limits38[i].maximum;
++  if(cap<0){sqlite3_result_error(c,"A38_TEST_UNKNOWN_LIMIT",-1);return;}
++  if(sqlite3_value_type(v[1])!=SQLITE_NULL){
++    int lower=sqlite3_value_int(v[1]);
++    if(lower<0||lower>cap+1){sqlite3_result_error(c,"A38_TEST_LIMIT_RANGE",-1);return;}
++    sqlite3_limit(sqlite3_context_db_handle(c),id,lower);
++  }
++  sqlite3_result_int(c,sqlite3_limit(sqlite3_context_db_handle(c),id,-1));
++}
++__attribute__((visibility("default")))
++int sqlite3_testlimits38_init(sqlite3 *db,char **error,const sqlite3_api_routines *api){
++  int rc=sqlite3_readerlimits38_init(db,error,api);if(rc!=SQLITE_OK)return rc;
++  return sqlite3_create_function_v2(db,"a38_test_limit",2,SQLITE_UTF8|SQLITE_DIRECTONLY,
++    NULL,limit38,NULL,NULL,NULL);
++}
+diff --git a/scripts/p212/reader-profile-a38.ts b/scripts/p212/reader-profile-a38.ts
+new file mode 100644
+index 0000000..70644b1
+--- /dev/null
++++ b/scripts/p212/reader-profile-a38.ts
+@@ -0,0 +1,113 @@
++/** Real file-backed same-engine profile/type/giant-value diagnostics.
++ * Uses the production reader plus a separately built diagnostic extension.
++ * Never a substitute for retained Owner/all-actor or whole-engine admission. */
++import assert from 'node:assert/strict';
++import {createRequire} from 'node:module';
++import {createHash} from 'node:crypto';
++import {closeSync,constants,fstatSync,lstatSync,openSync,readFileSync,realpathSync} from 'node:fs';
++import {join} from 'node:path';
++import {fileURLToPath} from 'node:url';
++import {V2_RETAINED_SCHEMA_SQL,V2_METADATA} from '../../artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.ts';
++type DB={prepare(sql:string):{get(...v:unknown[]):Record<string,unknown>|undefined;close():void};exec(sql:string):void;close():void;loadExtension(p:string,e:string):void;enableLoadExtension(v:boolean):void};
++const sqlite=createRequire(import.meta.url)('node:sqlite') as {Database:new(p:string,o:object)=>DB};
++const root=process.env.RAHAL_P212_TEST_ROOT!,workspace=fileURLToPath(new URL('../../',import.meta.url));
++assert(/^\/tmp\/rahal-p212-a38-[a-zA-Z0-9_-]+$/.test(root)&&realpathSync(root)===root);
++assert((lstatSync(root).mode&0o777)===0o700);
++assert(!Object.hasOwn(process.env,'DATABASE_URL')&&!Object.hasOwn(process.env,'MIGRATION_DATABASE_URL'));
++const hash=(data:Uint8Array)=>createHash('sha256').update(data).digest('hex');
++assert.equal(hash(readFileSync('/proc/self/exe')),'0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b');
++const registered=new Map<string,{dev:bigint;ino:bigint}>();
++function create(name:string){
++  assert(/^[a-z0-9-]+\.sqlite$/.test(name));const path=join(root,name);
++  const fd=openSync(path,constants.O_CREAT|constants.O_EXCL|constants.O_RDWR|constants.O_NOFOLLOW,0o600);
++  try{const s=fstatSync(fd,{bigint:true});assert(s.isFile()&&s.nlink===1n);registered.set(path,{dev:s.dev,ino:s.ino});}
++  finally{closeSync(fd);}return path;
++}
++function verify(path:string){
++  const e=registered.get(path),s=lstatSync(path,{bigint:true});assert(e&&s.isFile()&&s.nlink===1n);
++  assert(s.dev===e.dev&&s.ino===e.ino&&realpathSync(path)===path);
++  assert(s.size<=8388608n);return {sha256:hash(readFileSync(path)),dev:String(s.dev),ino:String(s.ino),bytes:String(s.size)};
++}
++function get(db:DB,sql:string,...v:unknown[]){
++  const s=db.prepare(sql);try{return s.get(...v);}finally{s.close();}
++}
++const pins:number[]=[];
++function pin(key:string,filename:string){
++  const p=process.env[key]!;
++  assert(p.startsWith(workspace)&&new RegExp('^generated-artifacts/p212-a38/round-[a-z0-9-]+/'+filename+'$').test(p.slice(workspace.length)));
++  assert.equal(realpathSync(p),p);
++  const fd=openSync(p,constants.O_RDONLY|constants.O_NOFOLLOW),s=fstatSync(fd,{bigint:true});pins.push(fd);
++  assert(s.isFile()&&s.nlink===1n&&(s.mode&0o222n)===0n&&s.uid===BigInt(process.getuid!()));
++  assert.equal(hash(readFileSync(fd)),process.env[key+'_SHA256']);return '/proc/self/fd/'+fd;
++}
++const reader=pin('RAHAL_P212_READER_PATH','catalog-reader\\.so'),
++  diagnostic=pin('RAHAL_P212_LIMITS_PATH','reader-limits\\.so');
++const limits=[
++  [0,65536,'length'],[1,65536,'sql-length'],[2,64,'column'],[3,64,'expr-depth'],
++  [4,8,'compound-select'],[5,250000,'vdbe-op'],[6,128,'function-arg'],[7,1,'attached'],
++  [9,16,'variable-number'],[10,0,'trigger-depth'],[13,64,'schema'],
++] as const;
++const cases:unknown[]=[];
++function seed(name:string,change?:string){
++  const p=create(name+'.sqlite'),db=new sqlite.Database(p,{allowExtension:false});
++  try{
++    // STRICT TEXT itself refuses BLOB/INTEGER. To reach the reader's actual
++    // storage-class guard, deliberately alter this one disposable declaration
++    // to STRICT ANY; do not disable defensive/trusted-schema controls.
++    const ddl=name==='blob-type'||name==='integer-type'||name==='giant-blob'?
++      V2_RETAINED_SCHEMA_SQL.replace('incarnation TEXT NOT NULL COLLATE BINARY','incarnation ANY NOT NULL COLLATE BINARY'):
++      V2_RETAINED_SCHEMA_SQL;
++    db.exec(`PRAGMA page_size=4096;${ddl};PRAGMA application_id=${V2_METADATA.application_id};PRAGMA user_version=2;`);
++    get(db,'INSERT INTO meta VALUES(1,2,?,?,?,?,?)',V2_METADATA.schema_identity,'a38-bounded-fixture',1,1,'{}');
++    if(change)db.exec(change);
++  }finally{db.close();}verify(p);return p;
++}
++const source=seed('profile-source'),before=verify(source);
++try{
++  for(const [id,cap,label] of limits){
++    const ctx=create('profile-'+label+'.sqlite'),db=new sqlite.Database(ctx,{readOnly:true,allowExtension:true,defensive:true});
++    try{
++      db.loadExtension(diagnostic,'sqlite3_testlimits38_init');db.enableLoadExtension(false);
++      const readback=limits.map(([n,v,k])=>{assert.equal(get(db,'SELECT a38_test_limit(?,NULL) AS v',n)?.v,v);return {id:n,maximum:v,name:k};});
++      get(db,'ATTACH DATABASE ? AS scratch',source);
++      const changed=cap===0?1:cap-1;
++      assert.equal(get(db,'SELECT a38_test_limit(?,?) AS v',id,changed)?.v,changed);
++      db.exec('PRAGMA trusted_schema=OFF;PRAGMA query_only=ON;BEGIN');
++      assert.throws(()=>get(db,'SELECT a28_catalog_begin()'),/A38_CATALOG_LIMIT_PROFILE_CHANGED/);
++      cases.push({name:'native-profile-readback-and-drift-'+label,passed:true,readback,
++        changedLimit:{id,value:changed},productionGuardRefused:true,fixture:verify(ctx)});
++    }finally{db.close();assert.deepEqual(verify(source),before);}
++  }
++  for(const [name,change,reason] of [
++    ['blob-type',"UPDATE meta SET incarnation=x'00'",/A28_STORAGE_CLASS/],
++    ['integer-type',"UPDATE meta SET incarnation=123",/A28_STORAGE_CLASS/],
++    ['giant-text',"UPDATE meta SET incarnation=printf('%.*c',65537,'x')",/A28_EXTRA_OR_INVALID_ROW/],
++    ['giant-blob',"UPDATE meta SET incarnation=zeroblob(65537)",/A28_EXTRA_OR_INVALID_ROW/],
++  ] as const){
++    const p=seed(name,change),initial=verify(p),ctx=create(name+'-context.sqlite');
++    const db=new sqlite.Database(ctx,{readOnly:true,allowExtension:true,defensive:true});
++    try{
++      db.loadExtension(reader,'sqlite3_catalogreader28_init');db.enableLoadExtension(false);
++      // Diagnostic-only mutator is absent from the production artifact.
++      assert.throws(()=>get(db,'SELECT a38_test_limit(0,NULL)'),/no such function/);
++      get(db,'ATTACH DATABASE ? AS scratch',p);
++      db.exec('PRAGMA trusted_schema=OFF;PRAGMA query_only=ON;PRAGMA scratch.mmap_size=0;BEGIN');
++      assert.equal(get(db,'SELECT a28_catalog_begin() AS v')?.v,65536);
++      let frames=0,bytes=0,error='';
++      try{for(;;){
++        const chunk=get(db,'SELECT a28_catalog_next() AS v')?.v;
++        if(chunk===null)break;
++        assert(chunk instanceof Uint8Array&&chunk.byteLength<=65536);
++        assert(++frames<=8278);bytes+=chunk.byteLength;assert(bytes<=262112);
++      }}catch(e){error=e instanceof Error?e.message:String(e);}
++      assert.match(error,reason);
++      cases.push({name,passed:true,expectedRefusal:error,frames,bytes,source:initial,
++        diagnosticMutatorAbsentFromProduction:true,
++        declarationChangedToAnyForTypeFixture:name!=='giant-text',wholeEngineR3:false});
++    }finally{db.close();assert.deepEqual(verify(p),initial);}
++  }
++  console.log(JSON.stringify({cases,passed:cases.length,failed:0,skipped:0,
++    runtime:process.version,sourceUnchanged:true,nativeLimitsBeforeScratchAttach:true,
++    wholeEngineR3:false,hardHeapLimitProved:false,actualOwnerGuardianLifecycle:false,
++    U2:'OPEN',U3:'NOT_ACTIVATED',U4:'NOT_ACTIVATED'},null,2));
++}finally{for(const fd of pins)closeSync(fd);}
+diff --git a/scripts/p212/research-a38.py b/scripts/p212/research-a38.py
+new file mode 100644
+index 0000000..4e5c791
+--- /dev/null
++++ b/scripts/p212/research-a38.py
+@@ -0,0 +1,88 @@
++"""Bounded public reference/security review. No credentials or code adoption.
++API result sets are explicitly samples, never a comprehensive security audit.
++"""
++import ast
++import concurrent.futures
++import hashlib
++import json
++import pathlib
++
++ROOT=pathlib.Path(__file__).resolve().parents[2]
++OUT=ROOT/"generated-artifacts/p212-a38"
++old=ROOT/"scripts/p212/checkpoint-a37.py"
++tree=ast.parse(old.read_text())
++scope={"__file__":str(old)}
++exec(compile(ast.Module(body=[n for n in tree.body if isinstance(n,(ast.Import,ast.ImportFrom,ast.FunctionDef))],
++    type_ignores=[]),str(old),"exec"),scope)
++scope.update(ROOT=ROOT,OUT=OUT,sha=lambda p:hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest())
++fetch,save=scope["fetch"],scope["save"]
++prior=json.loads((ROOT/"generated-artifacts/p212-a37/final/repository-review-observations.json").read_text())
++jobs=[]
++for row in prior:
++    repo=row["url"].removeprefix("https://github.com/");slug=repo.replace("/","__")
++    for label,url in [
++        ("releases",f"https://api.github.com/repos/{repo}/releases?per_page=3"),
++        ("open-issues",f"https://api.github.com/repos/{repo}/issues?state=open&per_page=5"),
++        ("closed-issues",f"https://api.github.com/repos/{repo}/issues?state=closed&per_page=5"),
++        ("pulls",f"https://api.github.com/repos/{repo}/pulls?state=all&per_page=5"),
++        ("advisories",f"https://api.github.com/repos/{repo}/security-advisories?per_page=5"),
++    ]:jobs.append((slug+"-"+label+".json",url))
++    for n,file in enumerate(row["filesReviewed"]):
++        if file["retrieved"]:
++            jobs.append((slug+"-pinned-"+str(n)+".raw",
++                f"https://raw.githubusercontent.com/{repo}/{row['resolvedCommit']}/{file['file']}"))
++for label,url in [
++    ("node-release.html","https://nodejs.org/en/blog/release/v26.13.1"),
++    ("node-security.html","https://nodejs.org/en/blog/vulnerability/november-2026-security-releases"),
++    ("sqlite-limits.html","https://www.sqlite.org/c3ref/limit.html"),
++    ("sqlite-hard-heap.html","https://www.sqlite.org/c3ref/hard_heap_limit64.html"),
++]:jobs.append((label,url))
++def retrieve(job):
++    label,url=job
++    data=fetch(label,url,maximum=524288)
++    return label,data
++with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
++    results=dict(pool.map(retrieve,jobs))
++decisions=[]
++for row in prior:
++    repo=row["url"].removeprefix("https://github.com/");slug=repo.replace("/","__")
++    pinned=[]
++    for n,file in enumerate(row["filesReviewed"]):
++        if not file["retrieved"]:continue
++        data=results[slug+"-pinned-"+str(n)+".raw"]
++        digest=hashlib.sha256(data).hexdigest() if data is not None else None
++        pinned.append({"file":file["file"],"expectedA37":file["sha256"],"current":digest,
++            "matched":digest==file["sha256"]})
++    samples={}
++    for kind in ["releases","open-issues","closed-issues","pulls","advisories"]:
++        data=results[slug+"-"+kind+".json"]
++        parsed=json.loads(data) if data else None
++        samples[kind]={"available":data is not None,"sampleSize":len(parsed) if isinstance(parsed,list) else None,
++            "records":[{k:v.get(k) for k in ["number","title","tag_name","published_at","state","html_url","ghsa_id"]}
++                       for v in parsed if isinstance(v,dict)] if isinstance(parsed,list) else [],
++            "exhaustive":False}
++    decisions.append({**row,"pinnedFileReverification":pinned,"currentMetadataSamples":samples,
++        "applicability":{"requirement":row["gap"],"assumedVersions":"exact pinned commit; current host capability receipts",
++            "proves":"reference technique only; no RAHAL acceptance inferred",
++            "doesNotProve":row["limitation"],
++            "permittedExecution":"No upstream framework executed; no privileged or destructive suite adopted",
++            "fixture":"RAHAL-owned wrappers use private bounded local fixtures only",
++            "license":row["licenseObserved"],"sourceCommit":row["resolvedCommit"],
++            "rawBinding":"research/requests/"+slug+"-*.json and corresponding raw payload hashes"},
++        "adoptedCode":[],"reviewConclusion":"SAMPLED_REFERENCE_REVIEW_NOT_COMPATIBILITY_OR_SECURITY_CLEARANCE"})
++save("research/a38-repository-review.json",decisions)
++release=results.get("node-release.html") or b""
++security=results.get("node-security.html") or b""
++save("research/runtime-security-delta.json",{
++    "qualificationNode":"26.13.0","qualificationSQLite":"3.54.0","unchanged":True,
++    "candidateNode":"26.13.1","candidateSQLite":"3.54.1",
++    "releasePageRetrieved":bool(release),"securityPageRetrieved":bool(security),
++    "releaseStatesSecurity":b"security release" in release.lower(),
++    "releaseMentionsSQLite3541":b"3.54.1" in release,
++    "scope":"Official advisory review, not active exploitation or a project security scan",
++    "risks":"HTTP2/TLS memory safety, denial of service and authentication defects; dependency updates. "
++            "Isolated no-network SQLite qualification is not production security approval.",
++    "productionActionRequired":"Separate Owner decision for runtime/SQLite upgrade and complete affected requalification",
++    "productionChanged":False,"runtimeDownloadedOrUpdated":False})
++print(json.dumps({"boundedPublicRequests":len(jobs),"retrieved":sum(v is not None for v in results.values()),
++    "codeAdopted":False,"runtimeChanged":False}))
+diff --git a/scripts/p212/run-a38.py b/scripts/p212/run-a38.py
+new file mode 100644
+index 0000000..00b6ffe
+--- /dev/null
++++ b/scripts/p212/run-a38.py
+@@ -0,0 +1,67 @@
++"""A38 bounded affected-source runner; never a unit acceptance/closure runner.
++Reuse the A37 command recorder/build inventory via explicit asserted rewrites.
++Both script hashes and every expanded command/input are retained. Historical
++rounds are never rewritten; all new output is in a fresh A38 round.
++"""
++import hashlib
++import os
++import pathlib
++import resource
++import sys
++
++ROOT = pathlib.Path(__file__).resolve().parents[2]
++old = ROOT / "scripts/p212/run-a37.py"
++text = old.read_text()
++def replace(before, after):
++    global text
++    assert text.count(before) == 1, "RUNNER_TEMPLATE_DIVERGED: " + before[:60]
++    text = text.replace(before, after)
++
++replace('generated-artifacts/p212-a37', 'generated-artifacts/p212-a38')
++replace('prefix="rahal-p212-a37-"', 'prefix="rahal-p212-a38-"')
++replace('    built = {}', '''    specs.append(("copy-close", "scripts/p212/copy-close-a38.c", ["-Wl,--wrap=close", "-ldl"]))
++    specs.append(("broker-rights", "scripts/p212/broker-rights-a38.c", []))
++    specs.append(("catalog-layout", "scripts/p212/catalog-layout-a38.c", ["-Igenerated-artifacts/p212-a34/sqlite-sdk"]))
++    built = {}''')
++replace('    for label in ["uncertain-close", "progress", "emitter", "layout", "guardian-layout"]:',
++        '    for label in ["uncertain-close", "progress", "emitter", "layout", "guardian-layout", "catalog-layout"]:')
++replace('    for label, count in [("registry-io", 18), ("unlink", 5)]:',
++        '    for label, count in [("registry-io", 18), ("unlink", 5), ("copy-close", 6), ("broker-rights", 10)]:')
++replace('    run("storage-types",', '''    diagnostic = OUT / "reader-limits.so"
++    diagnostic_code, _ = run("reader-limits-build", ["cc", *flags, "-fPIC", "-shared",
++        "-Igenerated-artifacts/p212-a34/sqlite-sdk", "scripts/p212/reader-limits-a38.c", "-o", str(diagnostic)])
++    if not diagnostic_code:
++        diagnostic.chmod(0o444)
++    run("storage-types",''')
++replace('        "scripts/p212/export-a37.ts"])',
++        '        "scripts/p212/export-a37.ts", "scripts/p212/reader-profile-a38.ts"])')
++replace('        scoped = {**ENV,',
++        '''        assert not diagnostic_code, "DIAGNOSTIC_BUILD_FAILED"
++        scoped = {**ENV, "RAHAL_P212_LIMITS_PATH": str(diagnostic),
++                  "RAHAL_P212_LIMITS_PATH_SHA256": sha(diagnostic),''')
++replace('"RAHAL_P212_READER_SHA256": sha(reader)}',
++        '"RAHAL_P212_READER_SHA256": sha(reader), "RAHAL_P212_READER_PATH_SHA256": sha(reader)}')
++replace('("reader-boundaries", "reader-boundaries-a37.ts")]:',
++        '("reader-boundaries", "reader-boundaries-a37.ts"), ("reader-profile", "reader-profile-a38.ts")]:')
++# Export's round allowlist is deliberately left unchanged; use a separate
++# immutable bridge output outside a37 instead of spoofing an A37 round.
++replace('        run("matrices", [str(node), "--experimental-strip-types", "scripts/p212/export-a37.ts",',
++        '        run("matrices", [str(node), "--experimental-strip-types", "scripts/p212/export-a38.ts",')
++replace('    for path in ["checkpoint-a37.py", "run-a37.py", "package-a37.py"]:',
++        '    for path in ["preflight-a38.py", "run-a38.py", "package-a38.py"]:')
++replace('        p = subprocess.run(args, env=env or ENV, capture_output=True, timeout=180)',
++        '        p = subprocess.run(args, env=env or ENV, capture_output=True, timeout=120, preexec_fn=limits38)')
++replace('    print(label, code, flush=True)',
++        '''    if len(stdout) > 8388608 or len(stderr) > 1048576:
++        records[-1]["asExpected"] = False
++        records[-1]["outputBoundExceeded"] = True
++    print(label, code, flush=True)''')
++
++def limits38():
++    resource.setrlimit(resource.RLIMIT_CPU, (60, 60))
++    resource.setrlimit(resource.RLIMIT_FSIZE, (16777216, 16777216))
++    resource.setrlimit(resource.RLIMIT_NOFILE, (256, 256))
++    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
++
++scope = {"__file__": str(ROOT/"scripts/p212/run-a38.py"), "__name__": "__main__", "limits38": limits38}
++exec(compile(text, str(old)+"[A38-explicit-expansion]", "exec"), scope)

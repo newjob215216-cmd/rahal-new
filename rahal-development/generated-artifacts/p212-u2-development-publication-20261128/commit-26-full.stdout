@@ -1,0 +1,192 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
+index 70ace40..370223a 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
+@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
+ import {pinImage415,verifyPin415} from './pinnedImageA415.node.ts';
+ import {registerGuardianAnchor413} from './guardianAnchorA413.node.ts';
+ import {guardianSqliteUri413} from './guardianSqliteUriA413.node.ts';
++import {requireWholeInspectionMaterialization29} from './inspectionAdmissionA29.node.ts';
+ import {withInspectionCleanup} from './inspectionCleanup.node.ts';
+ import {insist,AmbiguousCommitError,INVOCATION_FIELDS,JOURNAL_FIELDS,parseInvocationImage,
+   invocationProjectionImage,journalImage,validateJournalShape,type InvocationProjection,type InvocationEvent} from './model.ts';
+@@ -184,8 +185,10 @@ function throwBeforeOpening29():void{
+  * writable Store factory. Lazy loading leaves fixture imports unchanged.
+  * It cannot accept a FixtureBinding, native host or fabricated lease. */
+ export async function prepareProductionStoreInspection29(root:string,waitMs:number,memoryBudget:number):Promise<never>{
++  // Deterministic canonical refusal precedes even loading the session entry.
++  requireWholeInspectionMaterialization29(memoryBudget);
+   const {beginProductionInspectionSession,prepareProductionInspection}=
+     await import('./productionInspectionSession.node.ts');
+-  const session=beginProductionInspectionSession(root,waitMs);
++  const session=beginProductionInspectionSession(root,waitMs,memoryBudget);
+   return prepareProductionInspection(session,memoryBudget);
+ }
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/productionInspectionSession.node.test.ts b/artifacts/rahal/lib/rawEvidence/persistence/productionInspectionSession.node.test.ts
+index 0e286e8..bd3c65e 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/productionInspectionSession.node.test.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/productionInspectionSession.node.test.ts
+@@ -7,12 +7,13 @@ import {createHash} from 'node:crypto';
+ import {mkdtempSync,writeFileSync,readFileSync,lstatSync,readdirSync,unlinkSync,rmdirSync,
+   symlinkSync,realpathSync} from 'node:fs';
+ import {join} from 'node:path';
++import {Session} from 'node:inspector';
+ import {beginProductionInspectionSession,prepareProductionInspection,productionInspectionState,
+   type ProductionInspectionSession} from './productionInspectionSession.node.ts';
+ import {inheritedProductionLease415} from './pinnedImageA415.node.ts';
+ import {prepareProductionStoreInspection29,openStoreConnection29} from './privateConnectionA29.node.ts';
+ import {requireWholeInspectionMaterialization29} from './inspectionAdmissionA29.node.ts';
+-import {a22MemoryLedger,A22Refusal} from './inspectionMemory.node.ts';
++import {a22MemoryLedger,A22Refusal,A22_UNPROVED_TERMS} from './inspectionMemory.node.ts';
+ import {withInspectionAsyncCleanup} from './inspectionAsyncCleanup.node.ts';
+ 
+ assert.equal(process.version,'v26.13.0','APPROVED_NATIVE_TEST_RUNTIME_REQUIRED');
+@@ -53,15 +54,114 @@ async function fixture(use:(directory:string)=>unknown|Promise<unknown>){
+   rmdirSync(directory);
+  });
+ }
+-test('R4 production: inherited native image is mandatory before any source selection',async()=>{
++const memoryBudget=1048576;
++function canonicalRefusal(error:unknown):boolean{
++ assert.ok(error instanceof A22Refusal);
++ assert.equal(Object.getPrototypeOf(error),A22Refusal.prototype);
++ assert.equal(error.constructor,A22Refusal);assert.equal(error.safeToCleanup,true);
++ assert.equal(error.message,'A22_MAXIMUM_LIVE_UNPROVED:'+A22_UNPROVED_TERMS.join(';'));
++ // A canonical term itself contains ';'. Preserve the exact joined message
++ // above and compare the original structured terms, not an ambiguous split.
++ assert.deepEqual([...a22MemoryLedger(memoryBudget).unknown],[...A22_UNPROVED_TERMS]);
++ assert.equal('errors' in error,false);assert.equal('cause' in error,false);
++ return true;
++}
++test('R4 production: canonical A22 refusal precedes the unresolved inherited native image',async()=>{
+  await fixture(async directory=>{
++  // The resolver still refuses independently. Production entry must produce
++  // the exact earlier A22 error instead; no native authority is mocked.
+   assert.throws(()=>inheritedProductionLease415(),/R4_INHERITED_PRODUCTION_LEASE_IMAGE_REQUIRED/);
+-  assert.throws(()=>beginProductionInspectionSession(directory,0),/R4_INHERITED_PRODUCTION_LEASE_IMAGE_REQUIRED/);
+-  await assert.rejects(prepareProductionStoreInspection29(directory,0,1048576),
+-   /R4_INHERITED_PRODUCTION_LEASE_IMAGE_REQUIRED/);
+-  await assert.rejects(prepareProductionStoreInspection29(directory+'/absent',0,1048576),
+-   /R4_INHERITED_PRODUCTION_LEASE_IMAGE_REQUIRED/);
++  assert.throws(()=>beginProductionInspectionSession(directory,0,memoryBudget),canonicalRefusal);
++  await assert.rejects(prepareProductionStoreInspection29(directory,0,memoryBudget),canonicalRefusal);
++  await assert.rejects(prepareProductionStoreInspection29(directory+'/absent',0,memoryBudget),canonicalRefusal);
++ });
++});
++test('R4 production: early refusal precedes source-root and timeout selector processing',async()=>{
++ let reads=0;
++ const selector=new Proxy({complete:true,ready:true,capacity:'reserved',reserved:true},{
++  get(){reads++;throw new Error('SOURCE_SELECTOR_MUST_NOT_BE_READ');},
++ });
++ const path=selector as unknown as string,wait=selector as unknown as number;
++ assert.throws(()=>beginProductionInspectionSession(path,wait,memoryBudget),canonicalRefusal);
++ await assert.rejects(prepareProductionStoreInspection29(path,wait,memoryBudget),canonicalRefusal);
++ assert.equal(reads,0);
++});
++test('R4 production: direct begin cannot bypass admission with omitted or fabricated budget',()=>{
++ for(const budget of [undefined,{complete:true,ready:true,capacity:'reserved',reserved:true}]){
++  assert.throws(()=>beginProductionInspectionSession('/not-selected',0,budget as unknown as number),
++   /A22_EXPLICIT_MEMORY_BUDGET_REQUIRED/);
++ }
++});
++test('R4 production: repeated early refusal never resolves or verifies a native production lease',async()=>{
++ // In-process V8 coverage, not an inspector network listener, successful
++ // A22 mock, substitute image or fabricated Guardian. Combined with the
++ // first-statement AST proof, zero resolution means no native capability
++ // was obtained and the token/retained-state block was never reachable.
++ const profiler=new Session();profiler.connect();
++ const post=(method:string,params:object={})=>new Promise<Record<string,unknown>>((resolve,reject)=>{
++  profiler.post(method,params,(error,result)=>error?reject(error):resolve(result as Record<string,unknown>));
+  });
++ try{
++  await post('Profiler.enable');
++  await post('Profiler.startPreciseCoverage',{callCount:true,detailed:true});
++  for(let n=0;n<3;n++){
++   let returned:unknown='NO_TOKEN_RETURNED';
++   assert.throws(()=>{returned=beginProductionInspectionSession('/not-selected',0,memoryBudget);},canonicalRefusal);
++   assert.equal(returned,'NO_TOKEN_RETURNED');
++   await assert.rejects(prepareProductionStoreInspection29('/not-selected',0,memoryBudget),canonicalRefusal);
++  }
++  // Calibrate with one explicit negative resolver call. Coverage can omit a
++  // wholly uncalled script; requiring this known call prevents treating a
++  // missing script as zero. Any early-entry resolution makes the count >1.
++  assert.throws(()=>inheritedProductionLease415(),/R4_INHERITED_PRODUCTION_LEASE_IMAGE_REQUIRED/);
++  const result=await post('Profiler.takePreciseCoverage');
++  const scripts=result.result as {url:string;functions:{functionName:string;ranges:{count:number}[]}[]}[];
++  const image=scripts.find(script=>script.url.endsWith('/pinnedImageA415.node.ts'));
++  assert.ok(image,'ACTUAL_INHERITED_IMAGE_MODULE_COVERAGE_REQUIRED');
++  const calls=image.functions.find(fn=>fn.functionName==='inheritedProductionLease415');
++  assert.ok(calls,'ACTUAL_RESOLVER_COVERAGE_REQUIRED');
++  assert.equal(calls.ranges[0].count,1);
++  const session=scripts.find(script=>script.url.endsWith('/productionInspectionSession.node.ts'));
++  assert.ok(session);
++  const begin=session.functions.find(fn=>fn.functionName==='beginProductionInspectionSession');
++  assert.ok(begin);assert.equal(begin.ranges[0].count,3);
++  const continuity=session.functions.find(fn=>fn.functionName==='current');
++  if(continuity)assert.equal(continuity.ranges[0].count,0);
++  console.info('R4_EARLY_A22_COVERAGE '+JSON.stringify({iterations:3,
++   inheritedImageResolutionsDuringEarlyRefusal:calls.ranges[0].count-1,
++   directNegativeResolverWitnesses:1,totalResolverCalls:calls.ranges[0].count,
++   beginCalls:begin.ranges[0].count,nativeContinuityChecks:continuity?.ranges[0].count??'NOT_INVOKED_OR_COMPILED',
++   returnedTokens:0,
++   positiveAuthenticatedSession:'NOT_RUN',canonicalAdmissionMocked:false}));
++ }finally{
++  try{await post('Profiler.stopPreciseCoverage');await post('Profiler.disable');}finally{profiler.disconnect();}
++ }
++ // The unmodified native helper checks active/lost/production reference before
++ // this private-peer error. That error confirms no retained native acquisition.
++ assert.throws(()=>native.productionAcquireR4('/not-selected',0),
++  /A403_PRELEASE_PRIVATE_SUPERVISOR_UNBOUND/);
++ console.info('R4_NO_NATIVE_RETAINED '+JSON.stringify({negativeProbe:'A403_PRELEASE_PRIVATE_SUPERVISOR_UNBOUND',
++  guardPrecedesPeerCheck:'active/lost/production_reference_r4/production_issuing_r4',
++  actorStarted:false,probePerformedAfterEarlyRefusals:true}));
++});
++test('R4 production: early error retains exact canonical class message and unresolved terms',async()=>{
++ assert.throws(()=>requireWholeInspectionMaterialization29(memoryBudget),canonicalRefusal);
++ assert.throws(()=>beginProductionInspectionSession('/not-selected',0,memoryBudget),canonicalRefusal);
++ await assert.rejects(prepareProductionStoreInspection29('/not-selected',0,memoryBudget),canonicalRefusal);
++ console.info('R4_EARLY_A22_ERROR '+JSON.stringify({constructor:'A22Refusal',
++  message:'A22_MAXIMUM_LIVE_UNPROVED:'+A22_UNPROVED_TERMS.join(';'),unresolvedTerms:A22_UNPROVED_TERMS,
++  leaseCreated:false,postAcquisitionCleanupPermission:false}));
++});
++test('R4 production: post-Guardian admission verification remains before any materialization',()=>{
++ // Source-order proof, NOT positive authenticated execution.
++ const source=prepareProductionInspection.toString();
++ const guardian=source.indexOf('state.native.productionPreflightR4(state.handle)');
++ const admission=source.indexOf('requireWholeInspectionMaterialization29(memoryBudget)');
++ assert.ok(guardian>=0&&admission>guardian);
++ assert.equal(source.match(/requireWholeInspectionMaterialization29\(/g)?.length,1);
++ assert.ok(source.includes("state.phase='RETAINED_UNCERTAIN'"));
++ assert.ok(source.includes("throw new AggregateError([error],'R4_INSPECTION_REFUSED_LEASE_RETAINED')"));
++ assert.doesNotMatch(source,/\b(?:backup|scratchCreate30|openStoreConnection29)\s*\(/);
+ });
+ test('R4 production: ordinary native image and root identity are not Guardian authority',async()=>{
+  await fixture(directory=>{
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/productionInspectionSession.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/productionInspectionSession.node.ts
+index 3f64dfe..8bb4f66 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/productionInspectionSession.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/productionInspectionSession.node.ts
+@@ -26,7 +26,10 @@ function current(state:State){
+   state.native.productionVerifyR4(state.handle);
+   insist(state.native.productionRootR4(state.handle)===state.root,'R4_SOURCE_ROOT_SUBSTITUTION');
+ }
+-export function beginProductionInspectionSession(root:string,waitMs:number):ProductionInspectionSession{
++export function beginProductionInspectionSession(root:string,waitMs:number,memoryBudget:number):ProductionInspectionSession{
++  // Direct callers cannot bypass canonical admission. Leave this outside the
++  // post-acquisition catch: refusal here owns no lease and retains no token.
++  requireWholeInspectionMaterialization29(memoryBudget);
+   // Authenticate the image BEFORE path work. A FixtureBinding, path switch,
+   // arbitrary host object or runtime configuration cannot issue this session.
+   const native=inheritedProductionLease415();
+@@ -55,8 +58,9 @@ export function productionInspectionState(token:ProductionInspectionSession){
+     accountingComplete:false as const,inspectionComplete:false as const});
+ }
+ /** Connected production preflight, not acceptance or an alternative copier.
+- * Authentic lease and correlated Guardian controls precede the existing A22
+- * resource boundary. No source/Backup/Scratch open is reachable while whole
++ * Reverify admission after authentic lease and correlated Guardian controls,
++ * even if future canonical evidence permits the early check. No source open,
++ * Backup or Scratch open is reachable while whole
+  * engine memory, close-effects and runtime authority remain unproved. */
+ export function prepareProductionInspection(token:ProductionInspectionSession,memoryBudget:number):never{
+   const state=stateFor(token);

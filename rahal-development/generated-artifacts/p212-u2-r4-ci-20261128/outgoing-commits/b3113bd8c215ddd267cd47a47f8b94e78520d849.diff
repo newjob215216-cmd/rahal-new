@@ -1,0 +1,735 @@
+commit b3113bd8c215ddd267cd47a47f8b94e78520d849
+Author:     Replit Agent <agent@replit.com>
+AuthorDate: Thu Nov 26 19:38:41 2026 +0000
+Commit:     Replit Agent <agent@replit.com>
+CommitDate: Thu Nov 26 19:38:41 2026 +0000
+
+    Update persistence layer and add lifecycle controller tests
+    
+    Replit-Commit-Author: Agent
+
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h b/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h
+index 8422b04..9e32ae2 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h
+@@ -263,7 +263,7 @@ static inline int r403_record_for(R403Bootstrap *b,R40Local *l,unsigned phase,un
+   im->registryBytes=b->registryBytes;memcpy(im->registry,b->registry,b->registryBytes);
+   if(l){memcpy(im->objects,l->objects,sizeof(im->objects));memcpy(im->phases,l->phases,sizeof(im->phases));}
+   if(b->sourceControls){
+-    for(unsigned i=R40_LOCAL_SLOTS-2;i<R40_LOCAL_SLOTS;i++){
++    for(unsigned i=R40_LOCAL_SLOTS-3;i<R40_LOCAL_SLOTS;i++){
+       const R40LocalObject *o=&b->sourceControls->objects[i];
+       if(!o->reservation)continue;
+       if(im->objects[i].reservation&&im->objects[i].reservation!=o->reservation)
+@@ -432,7 +432,7 @@ static inline int r403_namespace_bind(R40Local *l,R403Bootstrap *b){
+   l->journalContext=b;l->journalEpoch=b->epoch;l->durable=r403_namespace_commit;
+   if(b->sourceControls){
+     if(l->sequence<b->sourceControls->sequence)l->sequence=b->sourceControls->sequence;
+-    for(unsigned i=R40_LOCAL_SLOTS-2;i<R40_LOCAL_SLOTS;i++){
++    for(unsigned i=R40_LOCAL_SLOTS-3;i<R40_LOCAL_SLOTS;i++){
+       if(l->objects[i].reservation)return 0;
+       l->objects[i]=b->sourceControls->objects[i];
+       l->phases[i]=b->sourceControls->phases[i];
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionBrokerA27.node.h b/artifacts/rahal/lib/rawEvidence/persistence/inspectionBrokerA27.node.h
+index e824283..6918d2e 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionBrokerA27.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionBrokerA27.node.h
+@@ -27,6 +27,7 @@
+ #include "inspectionSha256A24.node.h"
+ #define A27_MAGIC 0x41323731U
+ #define A27_MARKER ".a27-inspection.quarantine"
++#define R424_REFUSAL ".a27-settlement.quarantine"
+ enum {A27_HELLO=1,A27_SOURCE,A27_SCRATCH,A27_PHASE,A27_FINAL,A27_ACK,A27_VERIFY,
+   A30_SCRATCH_CREATE,A30_SCRATCH_FILE,A30_SCRATCH_CLEAN,A34_COPY_IO,A34_RESERVE_IO,
+   A39_ENGINE_ADMIT,A39_ENGINE_REFUSED,A40_CREATE_PREFLIGHT,A402_NATIVE_CREATE,A403_NAMESPACE_CREATE,
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+index b047b5b..95124d5 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+@@ -166,9 +166,9 @@ static void engine_file_plans40(void){
+   file_plans40[R39_REGISTRY].maximumBytes=sizeof(A30Registry);
+   file_plans40[R39_CLEANUP_JOURNAL].maximumBytes=sizeof(R39Journal);
+   file_plans40[R39_RECOVERY].maximumBytes=sizeof(A27Marker);
+-  /* Exact source multiplicity: named marker + sealed baseline. This proves
++  /* Exact source multiplicity: marker + baseline + settlement refusal. This proves
+    * neither their metadata/kernel costs nor provider capacity. */
+-  file_plans40[R39_RECOVERY].maximumObjects=2;
++  file_plans40[R39_RECOVERY].maximumObjects=3;
+   for(unsigned i=0;i<10;i++)file_plans40[i].evidence=R40_SITE|
+     (r40_hash(file_plans40[i].sourceHash)?R40_HASH:0);
+ }
+@@ -206,7 +206,7 @@ static int engine_admit39(void){
+    * pass above. File bytes are issued by their creation operation. */
+   request[R39_MEMORY][0]=sizeof(engine39)+sizeof(bootstrap403)+sizeof(local_pool405)+sizeof(scratch_pool413)+sizeof(local40)+
+     sizeof(file_plans40)+sizeof(metadata_pool422)+sizeof(source_controls423)+sizeof(r423_accepted)+sizeof(owner_admitted423)+
+-    sizeof(lifecycle424)+sizeof(terminal_authority424)+sizeof(recovery424)+sizeof(r403_recovery_observer)+
++    sizeof(lifecycle424)+sizeof(terminal_authority424)+sizeof(provider_release424)+sizeof(recovery424)+sizeof(r403_recovery_observer)+
+     2*sizeof(A30Registry)+2*sizeof(A27Message)+R417_SESSION_WORKSPACE_BYTES;
+   int result=r40_reserve_request(&engine39,&manifest40,R40_BOOTSTRAP,
+     state.rootIno,state.ownerStart,request,&root_reservation39);
+@@ -409,6 +409,8 @@ static int engine_file_reserve39(const A27Message *m){
+   }return 0;
+ }
+ static int engine_clear39(void){
++  struct stat refusal;
++  if(root>=0&&(!fstatat(root,R424_REFUSAL,&refusal,AT_SYMLINK_NOFOLLOW)||errno!=ENOENT))return 0;
+   if(bootstrap403.phase)return 0; /* includes imported quarantine with no live ledger */
+   /* A retained/torn journal is never "no charge". Confirmed local unlink
+    * cannot certify outer-provider release. Keep both journal and lease. */
+@@ -470,7 +472,9 @@ static int release_proved(int recovering){
+   /* Startup's engine_clear39() must reject active bootstrap/holds. Runtime
+    * local retirement is a different transition and retains those holds. */
+   if(registry_recovery_blocked35)return 0;
+-  if(lifecycle424.phase==R424_UNCERTAIN||lifecycle424.phase==R424_RETIRING)return 0;
++  if(lifecycle424.phase==R424_UNCERTAIN||lifecycle424.phase==R424_RETIRING||
++    lifecycle424.phase==R424_MARKER_RETIRING)return 0;
++  if(lifecycle424.phase==R424_MARKER_RETIRED)goto terminal;
+   if(lifecycle424.phase==R424_LOCAL_RETIRED)goto terminal;
+   /* A missing/previously consumed baseline is not evidence of retirement.
+    * The Guardian owns the borrowed FD; its exact local checkpoint is checked
+@@ -483,6 +487,8 @@ static int release_proved(int recovering){
+   dprintf(1,"{\"event\":\"release-checks\",\"workEmpty\":%s,\"auxEmpty\":%s,\"ownerChildrenEmpty\":%s,\"sourceIntact\":%s}\n",
+     w?"true":"false",a?"true":"false",c?"true":"false",s?"true":"false");
+   if(!w||!a||!c||!s||!source_proof())return 0;
++  if(recovering&&!clean_stage())return 0;
++  if(!recovering&&saw_work&&(!registry30.magic||registry30.removed!=1))return 0;
+   if(!r424_begin(&lifecycle424,&bootstrap403,&engine39))return 0;
+   for(unsigned n=0;n<3;n++)if(source[n]>=0){
+     int fd=source[n];source[n]=-1;if(close(fd))goto uncertain;
+@@ -495,23 +501,46 @@ static int release_proved(int recovering){
+   if(!r424_local_done(&lifecycle424,&bootstrap403))goto uncertain;
+   a27_log("local-source-retirement",state.owner,"holds-marker-and-exclusive-lease-retained");
+ terminal:
++  if(lifecycle424.phase==R424_LOCAL_RETIRED){
++    /* Own admission/intent BEFORE creation. Both Source names remain until
++     * barrier data + directory + exact A403/reference checkpoint are durable.
++     * No absent/malformed barrier or torn journal can authorize marker unlink. */
++    if(!r424_refusal_create()||!r424_refusal_same()||
++      !r403_slot_same(&bootstrap403,0)||!r403_slot_same(&bootstrap403,1)||
++      !r418_slot_same(&bootstrap403,0)||!r418_slot_same(&bootstrap403,1)||
++      !r424_marker_begin(&lifecycle424,&bootstrap403))goto uncertain;
++    if(!r423_control_retire(R40_LOCAL_SLOTS-1)||!r424_refusal_same())goto uncertain;
++    const R40LocalObject *baseline=&source_controls423.objects[R40_LOCAL_SLOTS-2];
++    const R40LocalObject *marker=&source_controls423.objects[R40_LOCAL_SLOTS-1];
++    if(!r424_marker_done(&lifecycle424,&bootstrap403,
++      r422_dynamic_slot(&engine39,baseline->reservation),
++      r422_dynamic_slot(&engine39,marker->reservation)))goto uncertain;
++  }
+   /* No normal or recovery path can turn a close/unmap/journal ACK into
+    * terminal proof or provider release. Both callbacks remain unavailable.
+-   * Canonical R39 settlement, not this controller, must retire every hold. */
++   * Each eligible dynamic object now has a real canonical destructor caller.
++   * Bootstrap/journal/refusal/root holds remain until their OWN terminal path;
++   * this loop cannot forgive them or unlock with them outstanding. */
++  if(!r424_refusal_same()||
++    !r424_predestroy_allowed(&lifecycle424,&bootstrap403,&engine39,&provider40))return 0;
++  for(unsigned i=0;i<R39_SLOTS;i++){
++    const R39Obligation *o=&engine39.obligations[i];
++    R422MetadataSlot *s=r422_dynamic_slot(&engine39,o->id);
++    if(o->state==R39_HELD&&s&&s->reservation==o->id&&
++      s->state==R422_META_LOCAL_RETIRED&&
++      r424_destroy_one(&lifecycle424,&bootstrap403,o->id)!=R39_OK)goto uncertain;
++  }
+   if(!r424_final_allowed(&lifecycle424,&bootstrap403,&engine39,&provider40))return 0;
+-  if(recovering&&!clean_stage())return 0;
+-  if(!recovering&&saw_work&&(!registry30.magic||registry30.removed!=1))return 0;
+   if(scratch>=0){struct stat st;if(fstat(scratch,&st)||st.st_nlink!=0)return 0;
+     int fd=scratch;scratch=-1;if(close(fd))goto uncertain;}
+   /* Owner still holds its original reference on normal release. In recovery
+    * all source/process/Scratch checks precede last-reference close. */
+   if(registry30.magic&&(!registry30.removed||unlinkat(root,A30_REGISTRY,0)||fsync(root)))return 0;
+-  if(!r423_control_retire(R40_LOCAL_SLOTS-1))return 0;
+   {int fd=lock;lock=-1;if(close(fd))goto uncertain;}
+   a27_log("independent-release",state.owner,recovering?"explicit-native-recovery":"normal-independent-proof");
+   return 1;
+ uncertain:
+-  lifecycle424.phase=R424_UNCERTAIN;
++  r424_uncertain(&lifecycle424);
+   return r403_quarantine(&bootstrap403);
+ }
+ static void phase_event(const char *name){
+@@ -625,6 +654,7 @@ int main(int argc,char **argv){
+   if(argc==3&&!strcmp(argv[1],"--recover")){
+     root=open(argv[2],O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);need(root>=0,"recovery-root");
+     int fd=openat(root,A27_MARKER,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);struct stat m;
++    if(fd<0&&errno==ENOENT)fd=openat(root,R424_REFUSAL,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
+     need(fd>=0&&!fstat(fd,&m)&&S_ISREG(m.st_mode)&&m.st_size==sizeof(state)&&m.st_nlink==1&&(m.st_mode&0777)==0600&&m.st_uid==geteuid(),"private-marker");
+     need(read(fd,&state,sizeof(state))==sizeof(state),"marker-read");close(fd);
+     need(state.magic==A27_MAGIC&&state.version==1&&state.baseline==1&&memchr(state.source,0,sizeof(state.source))&&memchr(state.stage,0,sizeof(state.stage))&&memchr(state.run,0,sizeof(state.run)),"marker-identity");
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c b/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c
+index c28c375..e4a223b 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c
+@@ -133,7 +133,9 @@ static napi_status a27_exclusive(napi_env e,napi_value v,bool *b){
+ }
+ static int marker_present(const char *path){
+   int root=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);if(root<0)return 1;
+-  struct stat s;int result=!fstatat(root,A27_MARKER,&s,AT_SYMLINK_NOFOLLOW)||errno!=ENOENT;close(root);return result;
++  struct stat s;int result=!fstatat(root,A27_MARKER,&s,AT_SYMLINK_NOFOLLOW)||errno!=ENOENT;
++  if(!result)result=!fstatat(root,R424_REFUSAL,&s,AT_SYMLINK_NOFOLLOW)||errno!=ENOENT;
++  close(root);return result;
+ }
+ static napi_value guarded_acquire(napi_env e,napi_callback_info i){
+   napi_value args[7];size_t n=7,length;char path[4096];
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/lifecycleControllerWave4.node.h b/artifacts/rahal/lib/rawEvidence/persistence/lifecycleControllerWave4.node.h
+index dbc6789..02f86c1 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/lifecycleControllerWave4.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/lifecycleControllerWave4.node.h
+@@ -2,7 +2,8 @@
+  * NOT the runtime-retirement predicate. No persisted state or authority. */
+ #ifndef RAHAL_LIFECYCLE_CONTROLLER_WAVE4
+ #define RAHAL_LIFECYCLE_CONTROLLER_WAVE4
+-enum {R424_ACTIVE,R424_RETIRING,R424_LOCAL_RETIRED,R424_UNCERTAIN};
++enum {R424_ACTIVE,R424_RETIRING,R424_LOCAL_RETIRED,R424_UNCERTAIN,
++ R424_MARKER_RETIRING,R424_MARKER_RETIRED};
+ typedef struct {uint64_t epoch,namespaceId,generation;unsigned phase;} R424Lifecycle;
+ static R424Lifecycle lifecycle424;
+ /* Only an independently supplied native all-holder verifier could satisfy
+@@ -22,13 +23,78 @@ static int r424_local_done(R424Lifecycle *c,const R403Bootstrap *b){
+   c->namespaceId!=b->namespaceId||c->generation!=b->generation)return 0;
+  c->phase=R424_LOCAL_RETIRED;return 1;
+ }
++static int r424_same(const R424Lifecycle *c,const R403Bootstrap *b){
++ return c&&b&&c->epoch&&c->epoch==b->epoch&&
++  c->namespaceId==b->namespaceId&&c->generation==b->generation&&
++  b->issuer==&engine39&&
++  (b->phase==R403_BOOT_JOURNALS||b->phase==R403_BOOT_BOUND);
++}
++static void r424_uncertain(R424Lifecycle *c){if(c)c->phase=R424_UNCERTAIN;}
++/* Local retirement eligibility is NOT all-obligations-destroyed eligibility.
++ * The actual Guardian has durably created and checked its separate charged
++ * Source refusal object before entering the one-shot marker transition. */
++static int r424_marker_begin(R424Lifecycle *c,const R403Bootstrap *b){
++ if(!r424_same(c,b)||c->phase!=R424_LOCAL_RETIRED)return 0;
++ c->phase=R424_MARKER_RETIRING;return 1;
++}
++static int r424_marker_done(R424Lifecycle *c,const R403Bootstrap *b,
++ const R422MetadataSlot *baseline,const R422MetadataSlot *marker){
++ if(!r424_same(c,b)||c->phase!=R424_MARKER_RETIRING||!baseline||!marker)return 0;
++ const R422MetadataSlot *slots[2]={baseline,marker};
++ for(unsigned i=0;i<2;i++){
++  const R422MetadataSlot *s=slots[i];
++  if(s->state!=R422_META_LOCAL_RETIRED||s->fd!=-1||!s->reservation||
++    !s->object||s->epoch!=c->epoch||s->namespaceId!=c->namespaceId||
++    s->generation!=c->generation||!s->checkpoint||
++    s->accepted.phase!=R402_LOCAL_RELEASED||s->accepted.sequence!=s->checkpoint||
++    s->accepted.reservation!=s->reservation||s->accepted.object!=s->object||
++    s->accepted.epoch!=s->epoch||s->accepted.namespaceId!=s->namespaceId||
++    s->accepted.generation!=s->generation||!s->accepted.serial||
++    !s->accepted.referenceSequence||!r40_hash(s->accepted.baseHash)||
++    !r40_hash(s->accepted.referenceHash)||!r40_hash(s->accepted.objectHash))return 0;
++ }
++ if(baseline->reservation==marker->reservation||baseline->object==marker->object)return 0;
++ c->phase=R424_MARKER_RETIRED;return 1;
++}
++static int r424_predestroy_allowed(const R424Lifecycle *c,const R403Bootstrap *b,
++ const R39Ledger *l,const R40Provider *p){
++ if(!r424_same(c,b)||c->phase!=R424_MARKER_RETIRED||l!=b->issuer||!r39_owner(l)||
++   !terminal_authority424||!r424_provider_released(p)||
++   terminal_authority424(c->epoch,c->namespaceId,c->generation)!=R40_REFS_NONE)return 0;
++ for(unsigned i=0;i<R39_SLOTS;i++)
++  if(l->obligations[i].state!=R39_UNUSED&&l->obligations[i].state!=R39_HELD&&
++    l->obligations[i].state!=R39_DESTROYED)return 0;
++ return 1;
++}
++/* Actual Guardian canonical destruction caller. No local syscall, journal
++ * ACK, JS request or provider state flag authorizes this boundary. The native
++ * metadata terminal hook runs AGAIN inside r39_destroyed after full accounting
++ * validation. The live root arena and bootstrap journals have no dynamic
++ * LOCAL_RETIRED metadata record and cannot pass this object destructor. */
++static int r424_destroy_one(R424Lifecycle *c,R403Bootstrap *b,uint64_t id){
++ if(!r424_predestroy_allowed(c,b,&engine39,&provider40)||
++   r39_lifecycle_issuer!=&engine39||r39_lifecycle!=&r422_lifecycle)return R39_BAD_STATE;
++ const R39Obligation *o=r39_find(&engine39,id);
++ R422MetadataSlot *s=r422_dynamic_slot(&engine39,id);
++ if(!o||!s||o->state!=R39_HELD||s->reservation!=id||
++   s->state!=R422_META_LOCAL_RETIRED||
++   r422_terminal_eligible(&engine39,o)!=R39_OK)return R39_BAD_STATE;
++ const R40Local *context=s->accepted.context;
++ if((context!=&source_controls423&&context!=&local40)||
++   s->accepted.index>=R40_LOCAL_SLOTS)return R39_BAD_STATE;
++ const R40LocalObject *object=&context->objects[s->accepted.index];
++ char hash[65];r423_object_hash(object,hash);
++ if(context->issuer!=&engine39||context->namespaceEpoch!=s->epoch||
++   context->namespaceId!=s->namespaceId||context->namespaceGeneration!=s->generation||
++   object->reservation!=id||object->generation!=s->object||object->epoch!=s->epoch||
++   object->category!=s->category||object->sourceToken!=s->sourceToken||object->fd!=-1||
++   context->phases[s->accepted.index]!=R402_LOCAL_RELEASED||
++   strcmp(hash,s->accepted.objectHash))return R39_BAD_STATE;
++ return r39_destroyed(&engine39,id);
++}
+ static int r424_final_allowed(const R424Lifecycle *c,const R403Bootstrap *b,
+  const R39Ledger *l,const R40Provider *p){
+- if(!c||!b||!l||!p||c->phase!=R424_LOCAL_RETIRED||
+-  c->epoch!=b->epoch||c->namespaceId!=b->namespaceId||
+-  c->generation!=b->generation||!r39_owner(l)||
+-  !terminal_authority424||p->state!=R40_PROVIDER_RELEASED||!p->verify||
+-  terminal_authority424(c->epoch,c->namespaceId,c->generation)!=R40_REFS_NONE)return 0;
++ if(!r424_predestroy_allowed(c,b,l,p))return 0;
+  /* No local transition destroys an R39 hold. Even authenticated provider
+   * release + terminal proof cannot bypass the canonical settlement hooks. */
+  for(unsigned i=0;i<R39_SLOTS;i++)
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/lifecycleWave4.node.test.c b/artifacts/rahal/lib/rawEvidence/persistence/lifecycleWave4.node.test.c
+index ae12bd1..407daa9 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/lifecycleWave4.node.test.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/lifecycleWave4.node.test.c
+@@ -8,6 +8,141 @@ static int terminal424_model(uint64_t e,uint64_t n,uint64_t g){
+ }
+ static R418ReferenceImage raw_reference424;
+ static R403NamespaceImage raw_base424;
++static int terminal_CONTINUATION_TEST_ONLY(uint64_t e,uint64_t n,uint64_t g){
++ return e==17&&n==23&&g==31?reference_result:R40_REFS_UNKNOWN;
++}
++static uint64_t expected_reference_TEST_ONLY;
++static int terminal_checkpoint_TEST_ONLY(const R422MetadataSlot *s){
++ return s->accepted.referenceSequence==expected_reference_TEST_ONLY?
++  reference_result:R40_REFS_UNKNOWN;
++}
++static void terminal_slot_TEST_ONLY(R422MetadataSlot *s,unsigned index){
++ s->state=R422_META_LOCAL_RETIRED;s->fd=-1;s->checkpoint=9;
++ s->accepted=(R423Checkpoint){.context=&source_controls423,.serial=8,
++  .sequence=9,.referenceSequence=10,.epoch=s->epoch,.namespaceId=s->namespaceId,
++  .generation=s->generation,.reservation=s->reservation,.object=s->object,
++  .phase=R402_LOCAL_RELEASED,.requested=R402_LOCAL_RELEASED,.index=index};
++ memcpy(s->accepted.baseHash,fixture_hash,65);
++ memcpy(s->accepted.referenceHash,fixture_reference,65);
++ source_controls423.objects[index]=(R40LocalObject){.reservation=s->reservation,
++  .generation=s->object,.epoch=s->epoch,.category=s->category,
++  .sourceToken=s->sourceToken,.maximum=s->bytes,.rounded=s->rounded,.fd=-1,.state=R39_HELD};
++ source_controls423.phases[index]=R402_LOCAL_RELEASED;
++ r423_object_hash(&source_controls423.objects[index],s->accepted.objectHash);
++}
++static uint64_t settlement_TEST_ONLY(R424Lifecycle *c){
++ reset_model();uint64_t id=0;
++ memset(&source_controls423,0,sizeof(source_controls423));
++ source_controls423.issuer=&engine39;source_controls423.namespaceEpoch=17;
++ source_controls423.namespaceId=23;source_controls423.namespaceGeneration=31;
++ intent(R39_RECOVERY,41,1);CHECK(reserve_model(R39_RECOVERY,41,1,&id)==R39_OK);
++ terminal_slot_TEST_ONLY(r422_dynamic_slot(&engine39,id),R40_LOCAL_SLOTS-2);
++ intent(R39_RECOVERY,42,0);CHECK(reserve_model(R39_RECOVERY,42,0,&id)==R39_OK);
++ terminal_slot_TEST_ONLY(r422_dynamic_slot(&engine39,id),R40_LOCAL_SLOTS-1);
++ memset(&bootstrap403,0,sizeof(bootstrap403));
++ bootstrap403.issuer=&engine39;bootstrap403.epoch=17;bootstrap403.namespaceId=23;
++ bootstrap403.generation=31;bootstrap403.phase=R403_BOOT_BOUND;
++ *c=(R424Lifecycle){.epoch=17,.namespaceId=23,.generation=31,.phase=R424_MARKER_RETIRED};
++ terminal_authority424=terminal_CONTINUATION_TEST_ONLY;
++ metadata_pool422.terminal=terminal_checkpoint_TEST_ONLY;
++ expected_reference_TEST_ONLY=10;reference_result=R40_REFS_NONE;
++ CHECK(release_TEST_ONLY());
++ return id;
++}
++static void settlement_cases(void){
++ R424Lifecycle c;uint64_t id=settlement_TEST_ONLY(&c);
++ R422MetadataSlot *marker=r422_dynamic_slot(&engine39,id);
++ R422MetadataSlot *baseline=r422_dynamic_slot(&engine39,1);
++ /* Reproduce the former cycle, then follow separate local/terminal gates.
++  * These are hypothetical accepted journal/terminal FIXTURES, not authority. */
++ c.phase=R424_LOCAL_RETIRED;
++ CHECK(!r424_final_allowed(&c,&bootstrap403,&engine39,&provider40));
++ CHECK(!r424_predestroy_allowed(&c,&bootstrap403,&engine39,&provider40));
++ CHECK(r424_marker_begin(&c,&bootstrap403));
++ marker->state=R422_META_SETTLED; /* marker retirement failed/not performed */
++ CHECK(!r424_marker_done(&c,&bootstrap403,baseline,marker));
++ CHECK(r424_destroy_one(&c,&bootstrap403,id)==R39_BAD_STATE);
++ marker->state=R422_META_LOCAL_RETIRED;
++ CHECK(r424_marker_done(&c,&bootstrap403,baseline,marker));
++ CHECK(r424_predestroy_allowed(&c,&bootstrap403,&engine39,&provider40));
++ CHECK(!r424_final_allowed(&c,&bootstrap403,&engine39,&provider40));
++ CHECK(r424_destroy_one(&c,&bootstrap403,1)==R39_OK);
++ CHECK(engine39.charged[R39_STORAGE]==68&&engine39.charged[R39_MEMORY]==0);
++ CHECK(!r424_final_allowed(&c,&bootstrap403,&engine39,&provider40)); /* marker still HELD */
++ CHECK(r424_destroy_one(&c,&bootstrap403,id)==R39_OK);
++ CHECK(r424_final_allowed(&c,&bootstrap403,&engine39,&provider40));
++ CHECK(r424_destroy_one(&c,&bootstrap403,id)==R39_BAD_STATE); /* no duplicate decrement */
++ CHECK(engine39.charged[0]==0&&engine39.charged[1]==0);
++ for(unsigned mode=0;mode<27;mode++){
++  id=settlement_TEST_ONLY(&c);marker=r422_dynamic_slot(&engine39,id);
++  R39Ledger saved=engine39;
++  switch(mode){
++   case 0: provider40.state=R40_PROVIDER_RESERVED;break;
++   case 1: memset(&provider_release424,0,sizeof(provider_release424));break;
++   case 2: provider40.verify=verifier_NOT_AUTHORITY;break;
++   case 3: provider40.reservation.categories[0].bytes++;break;
++   case 4: terminal_authority424=NULL;break;
++   case 5: reference_result=R40_REFS_UNKNOWN;break;
++   case 6: reference_result=R40_REFS_OPEN;break;
++   case 7: c.generation++;break;
++   case 8: marker->object++;break;
++   case 9: marker->namespaceId++;break;
++   case 10: marker->generation++;break;
++   case 11: marker->state=R422_META_SETTLED;break;
++   case 12: marker->accepted.sequence--;break;
++   case 13: marker->accepted.referenceSequence=0;break;
++   case 14: metadata_pool422.terminal=NULL;break;
++   case 15: marker->knownDimensions=7;break;
++   case 16: marker->chargedStorage++;break;
++   case 17: marker->fd=42;break;
++   case 18: marker->accepted.object++;break;
++   case 19: marker->accepted.namespaceId++;break;
++   case 20: marker->accepted.generation++;break;
++   case 21: r424_uncertain(&c);break;
++   case 22: expected_reference_TEST_ONLY++;break; /* stale independent proof */
++   case 23: marker->accepted.context=&local40;break;
++   case 24: marker->accepted.index=0;break;
++   case 25: source_controls423.objects[R40_LOCAL_SLOTS-1].generation++;break;
++   case 26: marker->accepted.requested=R402_SYNC_COMMITTED;break;
++  }
++  CHECK(r424_destroy_one(&c,&bootstrap403,id)==R39_BAD_STATE);
++  CHECK(!memcmp(&saved,&engine39,sizeof(saved)));
++  CHECK(marker->state!=R422_META_RELEASED);
++  CHECK(!r424_final_allowed(&c,&bootstrap403,&engine39,&provider40));
++ }
++ id=settlement_TEST_ONLY(&c);
++ CHECK(r39_quarantine(&engine39,1)==R39_OK);
++ R39Ledger saved=engine39;
++ CHECK(r424_destroy_one(&c,&bootstrap403,id)==R39_BAD_STATE); /* other hold quarantined */
++ CHECK(!memcmp(&saved,&engine39,sizeof(saved)));
++ CHECK(!r424_final_allowed(&c,&bootstrap403,&engine39,&provider40));
++ id=settlement_TEST_ONLY(&c);marker=r422_dynamic_slot(&engine39,id);
++ engine39.charged[R39_STORAGE]=1;saved=engine39;
++ CHECK(r424_destroy_one(&c,&bootstrap403,id)==R39_BAD_STATE);
++ CHECK(!memcmp(&saved,&engine39,sizeof(saved))&&marker->state==R422_META_LOCAL_RETIRED);
++ /* Journal failure: exercise the actual metadata wrapper, not a synthetic
++  * destruction. The failed checkpoint quarantines the hold without decrement. */
++ id=settlement_TEST_ONLY(&c);
++ provider40.state=R40_PROVIDER_RESERVED;
++ R40Local l={.issuer=&engine39,.namespaceEpoch=17,.namespaceId=23,.namespaceGeneration=31};
++ l.objects[0]=(R40LocalObject){.reservation=id,.generation=42,.epoch=17,.fd=-1};
++ marker=r422_dynamic_slot(&engine39,id);marker->state=R422_META_SETTLED;
++ metadata_pool422.namespaceDurable=checkpoint_model;fail_checkpoint=1;
++ uint64_t charge=engine39.charged[R39_STORAGE];
++ CHECK(!r422_checkpoint(&l,&l.objects[0],R402_LOCAL_RELEASED));
++ CHECK(marker->state==R422_META_QUARANTINED&&engine39.charged[R39_STORAGE]==charge);
++ r424_uncertain(&c);
++ CHECK(!r424_begin(&c,&bootstrap403,&engine39));
++ CHECK(r424_destroy_one(&c,&bootstrap403,id)==R39_BAD_STATE);
++ CHECK(!r424_final_allowed(&c,&bootstrap403,&engine39,&provider40));
++ /* Partial baseline retirement + uncertainty cannot restart marker work. */
++ id=settlement_TEST_ONLY(&c);c.phase=R424_LOCAL_RETIRED;
++ baseline=r422_dynamic_slot(&engine39,1);CHECK(baseline->state==R422_META_LOCAL_RETIRED);
++ r424_uncertain(&c);
++ CHECK(!r424_marker_begin(&c,&bootstrap403));
++ CHECK(!r424_final_allowed(&c,&bootstrap403,&engine39,&provider40));
++ terminal_authority424=NULL;
++}
+ static void raw_pair_model(void){
+  reset_model();intent(R39_MAIN,41,0);uint64_t id=0;
+  CHECK(reserve_model(R39_MAIN,41,0,&id)==R39_OK);
+@@ -116,6 +251,7 @@ int main(void){
+   CHECK(r424_recovery_handoff(NULL,NULL)&&!recovery424.accepted&&
+     !recovery424.sequence&&!recovery424.referenceSequence);
+  }
++ settlement_cases();
+  printf("wave4 selected=%u passed=%u failed=%u skipped=0 cancelled=0\n",
+   selected-start,passed-oldpassed,(selected-start)-(passed-oldpassed));
+  printf("combined selected=%u passed=%u failed=%u skipped=0 cancelled=0\n",selected,passed,selected-passed);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/markerLifecycleWave3.node.h b/artifacts/rahal/lib/rawEvidence/persistence/markerLifecycleWave3.node.h
+index b8cf48e..b1447b4 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/markerLifecycleWave3.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/markerLifecycleWave3.node.h
+@@ -7,7 +7,7 @@
+ static int r423_control_record(R40Local *l,R40LocalObject *o,unsigned phase){
+  R403Bootstrap *b=&bootstrap403;
+  if(l!=b->sourceControls||!l->journalReady||b->phase==R403_BOOT_QUARANTINED||
+-  o<&l->objects[R40_LOCAL_SLOTS-2]||o>=l->objects+R40_LOCAL_SLOTS||
++  o<&l->objects[R40_LOCAL_SLOTS-3]||o>=l->objects+R40_LOCAL_SLOTS||
+   o->category!=R39_RECOVERY||o->sourceToken!=r403_sites[R39_RECOVERY].token||
+   l->dev!=b->expectedSourceDev||l->ino!=b->expectedSourceIno||
+   l->mount!=b->storage.mount)return 0;
+@@ -54,12 +54,13 @@ static int r423_control_bind(void){
+ }
+ static int r423_control_reserve(unsigned index,int anonymous,R40LocalObject **out){
+  R40Local *l=&source_controls423;
+- if(!out||index<R40_LOCAL_SLOTS-2||index>=R40_LOCAL_SLOTS||
++ if(!out||index<R40_LOCAL_SLOTS-3||index>=R40_LOCAL_SLOTS||
+   !l->initialized||l->objects[index].reservation||l->sequence==UINT64_MAX||
++  (bootstrap403.boundLocal&&bootstrap403.boundLocal->objects[index].reservation)||
+   (anonymous!=(index==R40_LOCAL_SLOTS-2)))return 0;
+  const R40FilePlan *plan=&l->plans[R39_RECOVERY];
+  unsigned count=0;
+- for(unsigned i=R40_LOCAL_SLOTS-2;i<R40_LOCAL_SLOTS;i++)count+=l->objects[i].reservation!=0;
++ for(unsigned i=R40_LOCAL_SLOTS-3;i<R40_LOCAL_SLOTS;i++)count+=l->objects[i].reservation!=0;
+  if(!plan->maximumObjects||count>=plan->maximumObjects||
+   r422_plan(l,R39_RECOVERY,l->sequence+1,sizeof(A27Marker),anonymous)!=R39_OK)return 0;
+  R422MetadataSlot *pending=&metadata_pool422.pending;
+@@ -74,7 +75,8 @@ static int r423_control_reserve(unsigned index,int anonymous,R40LocalObject **ou
+  *o=(R40LocalObject){.reservation=id,.sourceToken=plan->sourceToken,
+   .generation=++l->sequence,.epoch=l->namespaceEpoch,.maximum=sizeof(A27Marker),
+   .rounded=rounded,.category=R39_RECOVERY,.state=R39_HELD,.fd=-1};
+- if(anonymous)snprintf(o->name,sizeof(o->name),"@source-baseline");
++ if(index==R40_LOCAL_SLOTS-3)snprintf(o->name,sizeof(o->name),"%s",R424_REFUSAL);
++ else if(anonymous)snprintf(o->name,sizeof(o->name),"@source-baseline");
+  else snprintf(o->name,sizeof(o->name),".a27-quarantine-%ld.tmp",(long)getpid());
+  if(!l->durable(l,o,R402_INTENT))return 0;
+  *out=o;return 1;
+@@ -98,7 +100,7 @@ static int r423_control_ready(void){
+ }
+ static int r423_source_mirror(R40Local *l,R40LocalObject *o){
+  if(l!=bootstrap403.boundLocal||bootstrap403.sourceControls!=&source_controls423||
+-   o<&l->objects[R40_LOCAL_SLOTS-2]||o>=l->objects+R40_LOCAL_SLOTS)return 0;
++   o<&l->objects[R40_LOCAL_SLOTS-3]||o>=l->objects+R40_LOCAL_SLOTS)return 0;
+  unsigned i=(unsigned)(o-l->objects);
+  return o->reservation&&o->category==R39_RECOVERY&&
+   o->sourceToken==r403_sites[R39_RECOVERY].token&&
+@@ -173,4 +175,51 @@ static int r423_control_retire(unsigned index){
+  if(!l->durable(l,o,R402_LOCAL_RELEASED))return r423_control_poison(o);
+  return 1; /* no r39_destroyed, provider receipt, or all-reference assertion */
+ }
++/* A separately charged ordinary RecoveryMetadata object, not an extension to
++ * A403's frozen layout. Retained through terminal settlement. Any partial file
++ * also refuses startup; failed admission NEVER creates it. Slot collision is
++ * refused, never eviction/reuse of another object's still-charged slot. */
++static int r424_refusal_create(void){
++ R40Local *l=&source_controls423;R40LocalObject *o=NULL;struct stat named;
++ if(!fstatat(l->root,R424_REFUSAL,&named,AT_SYMLINK_NOFOLLOW)||errno!=ENOENT||
++  !r423_control_reserve(R40_LOCAL_SLOTS-3,0,&o))return 0;
++ memset(o->name,0,sizeof(o->name));snprintf(o->name,sizeof(o->name),"%s",R424_REFUSAL);
++ o->fd=openat(l->root,o->name,O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
++ if(o->fd<0||fallocate(o->fd,FALLOC_FL_KEEP_SIZE,0,o->rounded)||
++  !r423_control_physical(o,0)||!l->durable(l,o,R402_OBJECT_CREATED)||
++  !l->durable(l,o,R402_LOCAL_RESERVED)||!l->durable(l,o,R402_IDENTITY_VERIFIED)||
++  write(o->fd,&state,sizeof(state))!=sizeof(state)||fsync(o->fd)||fsync(l->root)||
++  !l->durable(l,o,R402_MATERIALIZED)||!l->durable(l,o,R402_SYNC_COMMITTED))
++   return r423_control_poison(o);
++ return 1;
++}
++static int r424_refusal_same(void){
++ R40Local *l=&source_controls423;unsigned i=R40_LOCAL_SLOTS-3;
++ R40LocalObject *o=&l->objects[i];
++ R422MetadataSlot *s=r422_dynamic_slot(&engine39,o->reservation);
++ struct stat before,after;unsigned char bytes[256];
++ if(o->fd<0||fstat(o->fd,&before)||before.st_size!=(off_t)sizeof(state)||
++  before.st_uid!=geteuid()||(before.st_mode&0777)!=0600)return 0;
++ for(size_t at=0;at<sizeof(state);){
++  size_t n=sizeof(state)-at;if(n>sizeof(bytes))n=sizeof(bytes);
++  if(pread(o->fd,bytes,n,(off_t)at)!=(ssize_t)n||
++    memcmp(bytes,((const unsigned char *)&state)+at,n))return 0;
++  at+=n;
++ }
++ char hash[65];r423_object_hash(o,hash);
++ return !fstat(o->fd,&after)&&before.st_mtim.tv_sec==after.st_mtim.tv_sec&&
++  before.st_mtim.tv_nsec==after.st_mtim.tv_nsec&&
++  before.st_ctim.tv_sec==after.st_ctim.tv_sec&&before.st_ctim.tv_nsec==after.st_ctim.tv_nsec&&
++  o->category==R39_RECOVERY&&!strcmp(o->name,R424_REFUSAL)&&
++  r40_local_identity(l,o)&&l->phases[i]==R402_SYNC_COMMITTED&&s&&
++  s->state==R422_META_SETTLED&&s->accepted.phase==R402_SYNC_COMMITTED&&
++  s->accepted.requested==R402_SYNC_COMMITTED&&s->accepted.index==i&&
++  s->accepted.reservation==o->reservation&&s->accepted.object==o->generation&&
++  !strcmp(hash,s->accepted.objectHash)&&r40_hash(s->accepted.baseHash)&&
++  r40_hash(s->accepted.referenceHash)&&
++  s->accepted.referenceSequence&&s->checkpoint==s->accepted.sequence&&
++  s->accepted.context==l&&s->object==o->generation&&
++  s->epoch==bootstrap403.epoch&&s->namespaceId==bootstrap403.namespaceId&&
++  s->generation==bootstrap403.generation;
++}
+ #endif
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.h b/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.h
+index d6f2d9c..633b2be 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.h
+@@ -150,8 +150,10 @@ static void r422_quarantine_hook(R39Ledger *l,const R39Obligation *held){
+  R422MetadataSlot *s=r422_dynamic_slot(l,held->id);
+  if(s&&s->reservation==held->id){s->state=R422_META_QUARANTINED;s->referenceUnknown=1;}
+ }
+-static int r422_terminal_hook(R39Ledger *l,const R39Obligation *held){
++static int r422_terminal_eligible(R39Ledger *l,const R39Obligation *held){
+  R422MetadataPool *p=&metadata_pool422;
++ if(!held||l!=&engine39||!r39_owner(l)||p->guardian!=getpid()||held->state!=R39_HELD||
++  !r424_provider_released(&provider40))return R39_BAD_STATE;
+  R422MetadataSlot *s=r422_dynamic_slot(l,held->id);
+  unsigned storage=0;for(unsigned c=0;c<10;c++)storage|=held->bytes[R39_STORAGE][c]!=0;
+  if(!storage)return R39_OK;
+@@ -159,18 +161,33 @@ static int r422_terminal_hook(R39Ledger *l,const R39Obligation *held){
+   s->object!=held->object||s->state!=R422_META_LOCAL_RETIRED||
+   s->dimensionEvidence!=R40_ALL||s->knownDimensions!=15||
+   !s->checkpoint||s->accepted.sequence!=s->checkpoint||s->fd!=-1||
+-  !s->accepted.context||!s->accepted.serial||
+-  s->accepted.phase!=R402_LOCAL_RELEASED||
++  !s->accepted.context||!s->accepted.serial||!s->accepted.referenceSequence||
++  s->accepted.phase!=R402_LOCAL_RELEASED||s->accepted.requested!=R402_LOCAL_RELEASED||
+   s->accepted.epoch!=s->epoch||s->accepted.namespaceId!=s->namespaceId||
+   s->accepted.generation!=s->generation||
+   s->accepted.reservation!=s->reservation||s->accepted.object!=s->object||
+-  !r40_hash(s->accepted.baseHash)||!r40_hash(s->accepted.objectHash)||
++  !r40_hash(s->accepted.baseHash)||!r40_hash(s->accepted.referenceHash)||
++  !r40_hash(s->accepted.objectHash)||
+   s->namespaceId!=p->receipt.namespaceId||s->generation!=p->receipt.generation||
+   s->epoch!=p->receipt.epoch||
+   provider40.state!=R40_PROVIDER_RELEASED||
+   strcmp(provider40.reservation.volume,p->receipt.providerVolume)||!p->terminal||
+   p->terminal(s)!=R40_REFS_NONE)return R39_BAD_STATE;
+- /* The only caller is r39_destroyed AFTER complete accounting validation.
++ uint64_t total;
++ if(s->category>=10||!r40_add(s->rounded,s->metadata,&total)||
++  total!=s->chargedStorage||!s->metadata||!s->inodes||
++  (!s->anonymous&&!s->entries))return R39_BAD_STATE;
++ for(unsigned c=0;c<10;c++)
++  if(held->bytes[R39_STORAGE][c]!=(c==s->category?total:0)||
++    held->bytes[R39_MEMORY][c]!=(c==s->category?s->memory:0))return R39_BAD_STATE;
++ return R39_OK;
++}
++static int r422_terminal_hook(R39Ledger *l,const R39Obligation *held){
++ int rc=r422_terminal_eligible(l,held);if(rc)return rc;
++ unsigned storage=0;for(unsigned c=0;c<10;c++)storage|=held->bytes[R39_STORAGE][c]!=0;
++ if(!storage)return R39_OK;
++ R422MetadataSlot *s=r422_dynamic_slot(l,held->id);
++ /* The only mutating caller is r39_destroyed AFTER complete accounting validation.
+   * No close/release is retried and no metadata count is separately decremented. */
+  s->state=R422_META_RELEASED;s->referenceUnknown=0;return R39_OK;
+ }
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.test.c b/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.test.c
+index 0dbe408..43f4dd0 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.test.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.test.c
+@@ -14,6 +14,25 @@ static int verifier_NOT_AUTHORITY(R40SignedBytes a,R40SignedBytes b,const char *
+  const R40ProviderBody *body,char hash[65]){
+  (void)a;(void)b;(void)key;(void)body;(void)hash;return 0;
+ }
++/* Hypothetical signed-provider fixture ONLY. Production has no installer/key,
++ * receipt or verifier. Exercise the real receipt-acceptance function, not a
++ * direct RELEASED flag or a fabricated production control-plane response. */
++static int verifier_SUCCESS_TEST_ONLY(R40SignedBytes a,R40SignedBytes b,const char *key,
++ const R40ProviderBody *body,char hash[65]){
++ (void)a;(void)b;(void)key;(void)body;
++ memset(hash,'c',64);hash[64]=0;return 1;
++}
++static int release_TEST_ONLY(void){
++ provider40.verify=verifier_SUCCESS_TEST_ONLY;
++ provider40.provider="model";provider40.workspace="model";provider40.volume="mock-volume";
++ provider40.lease="model";provider40.pinnedKey="model";
++ R40ProviderBody released=provider40.reservation;released.kind=2;
++ released.issued=(uint64_t)time(NULL);
++ memcpy(released.reservationHash,provider40.signedHash,65);
++ static const unsigned char fixture[]="NOT A REAL PROVIDER RECEIPT";
++ R40SignedBytes bytes={fixture,sizeof(fixture)-1};
++ return r40_provider_release(&provider40,&released,released.issued,bytes,bytes);
++}
+ static int terminal_model(const R422MetadataSlot *s){(void)s;return reference_result;}
+ static int checkpoint_model(R40Local *l,R40LocalObject *o,unsigned phase){
+  checkpoints++;
+@@ -48,6 +67,7 @@ static void reset_model(void){
+  for(unsigned c=0;c<10;c++)
+   metadata_pool422.receipt.categories[c]=(R40ProviderQuantity){10000,100,8,8};
+  memset(&provider40,0,sizeof(provider40));
++ memset(&provider_release424,0,sizeof(provider_release424));
+  strcpy(provider40.reservation.volume,"mock-volume");
+  provider40.state=R40_PROVIDER_RESERVED;provider40.verify=verifier_NOT_AUTHORITY;
+  memset(provider40.signedHash,'a',64);
+@@ -96,14 +116,16 @@ int RAHAL_PURE_MODEL_ENTRY(void){
+  CHECK(r39_destroyed(&engine39,id)==R39_BAD_STATE&&engine39.charged[1]==68);
+  /* No message/unlink/close model can stand in for terminal graph authority. */
+  slot->state=R422_META_LOCAL_RETIRED;slot->fd=-1;slot->checkpoint=5;
+- slot->accepted=(R423Checkpoint){.context=&local40,.serial=1,.sequence=5,
+-  .phase=R402_LOCAL_RELEASED,.epoch=17,.namespaceId=23,.generation=31,
++ slot->accepted=(R423Checkpoint){.context=&local40,.serial=1,.sequence=5,.referenceSequence=6,
++  .phase=R402_LOCAL_RELEASED,.requested=R402_LOCAL_RELEASED,.epoch=17,.namespaceId=23,.generation=31,
+   .reservation=id,.object=41}; /* TEST-only accepted terminal record */
+  memcpy(slot->accepted.baseHash,fixture_hash,65);
++ memcpy(slot->accepted.referenceHash,fixture_reference,65);
+  memcpy(slot->accepted.objectHash,fixture_hash,65);
+  CHECK(r39_destroyed(&engine39,id)==R39_BAD_STATE);
+  provider40.state=R40_PROVIDER_RELEASED;
+  CHECK(r39_destroyed(&engine39,id)==R39_BAD_STATE);
++ provider40.state=R40_PROVIDER_RESERVED;CHECK(release_TEST_ONLY());
+  metadata_pool422.terminal=terminal_model;reference_result=R40_REFS_OPEN;
+  CHECK(r39_destroyed(&engine39,id)==R39_BAD_STATE&&engine39.charged[1]==68);
+  reference_result=R40_REFS_UNKNOWN;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/metadataWiringWave2.node.test.ts b/artifacts/rahal/lib/rawEvidence/persistence/metadataWiringWave2.node.test.ts
+index c7ae3e4..719f0d2 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/metadataWiringWave2.node.test.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/metadataWiringWave2.node.test.ts
+@@ -67,11 +67,16 @@ test('runtime local retirement is distinct from startup cleanliness and terminal
+  assert.ok(!runtime.includes('if(!engine_clear39())'));
+  order(runtime,'source_proof()','r424_begin(','source[n]=-1','munmap(',
+   'r423_control_retire(R40_LOCAL_SLOTS-2)','r424_local_done(',
+-  'r424_final_allowed(','r423_control_retire(R40_LOCAL_SLOTS-1)','lock=-1');
++  'r424_refusal_create()','r424_refusal_same()','r403_slot_same(&bootstrap403,0)',
++  'r418_slot_same(&bootstrap403,0)','r424_marker_begin(',
++  'r423_control_retire(R40_LOCAL_SLOTS-1)','r424_marker_done(',
++  'r424_predestroy_allowed(','r424_destroy_one(','r424_final_allowed(','lock=-1');
+  assert.ok(controller.includes('!terminal_authority424')&&
+-  controller.includes('p->state!=R40_PROVIDER_RELEASED')&&
++  controller.includes('!r424_provider_released(p)')&&
+   controller.includes('l->obligations[i].state!=R39_DESTROYED'));
+- assert.ok(!controller.includes('r39_destroyed('));
++ order(controller,'static int r424_destroy_one','r424_predestroy_allowed(',
++  's->state!=R422_META_LOCAL_RETIRED','r422_terminal_eligible(',
++  's->accepted.index>=R40_LOCAL_SLOTS','strcmp(hash,s->accepted.objectHash)','return r39_destroyed(');
+  assert.ok(guardian.includes('if(bootstrap403.phase)return 0;'));
+ });
+ test('prelease permission cannot authorize an Owner marker or invent capacity',()=>{
+@@ -105,12 +110,31 @@ test('resource requests independently evaluate complete source policy before iss
+ test('terminal authority is private, reference-aware and cannot free quarantined charges',()=>{
+  order(ledger,'if(!o||o->state!=R39_HELD)return R39_BAD_STATE;',
+   'r39_lifecycle->terminal(l,o)','o->state=R39_DESTROYED');
+- const terminal=metadata.slice(metadata.indexOf('static int r422_terminal_hook'),
++ const terminal=metadata.slice(metadata.indexOf('static int r422_terminal_eligible'),
+   metadata.indexOf('static const R39Lifecycle'));
+  assert.ok(terminal.includes('R422_META_LOCAL_RETIRED')&&terminal.includes('R40_PROVIDER_RELEASED')&&
+   terminal.includes('p->terminal(s)!=R40_REFS_NONE'));
+  assert.ok(!metadata.includes('close(')&&!metadata.includes('unlink('));
+ });
++test('durable Source refusal is independently charged before marker removal, never deleted here',()=>{
++ order(marker,'static int r424_refusal_create','r423_control_reserve(R40_LOCAL_SLOTS-3',
++  'o->fd=openat(','R402_OBJECT_CREATED','write(o->fd,&state','fsync(o->fd)','fsync(l->root)',
++  'R402_MATERIALIZED','R402_SYNC_COMMITTED');
++ assert.ok(lease.includes('fstatat(root,R424_REFUSAL'));
++ assert.ok(guardian.includes('fstatat(root,R424_REFUSAL'));
++ assert.ok(guardian.includes('fd=openat(root,R424_REFUSAL'));
++ assert.ok(!guardian.includes('unlinkat(root,R424_REFUSAL')&&!marker.includes('unlinkat(l->root,R424_REFUSAL'));
++ assert.ok(base.includes('for(unsigned i=R40_LOCAL_SLOTS-3;'));
++});
++test('authenticated release witness cannot be substituted by a state or verifier pointer',()=>{
++ const provider=load('providerReservationA40.node.h');
++ order(provider,'static inline int r40_provider_release','!p->verify(canonical,signature',
++  'provider_release424=(R424ProviderRelease)','p->state=R40_PROVIDER_RELEASED');
++ assert.ok(provider.includes('w->owner==p')&&provider.includes('p->verify==w->verifier'));
++ assert.ok(provider.includes('memcmp(&w->reservation,&p->reservation'));
++ assert.ok(metadata.includes('!r424_provider_released(&provider40)'));
++ assert.ok(!guardian.includes('terminal_authority424=')&&!guardian.includes('provider40.verify='));
++});
+ test('RecoveryMetadata marker is admitted and journaled before its own physical effects',()=>{
+  order(marker,'static int r423_control_reserve','r422_plan(l,R39_RECOVERY',
+   'r39_reserve(&engine39','l->durable(l,o,R402_INTENT)');
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/providerReservationA40.node.h b/artifacts/rahal/lib/rawEvidence/persistence/providerReservationA40.node.h
+index 286e6a7..4aa5092 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/providerReservationA40.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/providerReservationA40.node.h
+@@ -24,6 +24,15 @@ typedef struct {
+   R40ProviderVerify verify;const char *provider,*workspace,*volume,*lease,*pinnedKey;
+   R40ProviderBody reservation;char signedHash[65];unsigned state;
+ } R40Provider;
++/* Volatile provenance, published ONLY by the authenticated release boundary.
++ * Merely assigning RELEASED (or installing a verifier) cannot mint this.
++ * No provider bytes, keys or new persisted journal fields are introduced. */
++typedef struct {
++ const R40Provider *owner;R40ProviderVerify verifier;
++ R40ProviderBody reservation,release;
++ char reservationHash[65],releaseHash[65];
++} R424ProviderRelease;
++static R424ProviderRelease provider_release424;
+ static inline int r40_provider_string(const char *s,size_t n){
+   const char *end=memchr(s,0,n);return end&&end!=s;
+ }
+@@ -65,6 +74,21 @@ static inline int r40_provider_release(R40Provider *p,const R40ProviderBody *b,u
+   char digest[65]={0};
+   if(!canonical.bytes||!canonical.length||canonical.length>65536||!signature.bytes||!signature.length||
+     signature.length>8192||!p->verify(canonical,signature,p->pinnedKey,b,digest)||!r40_hash(digest))return 0;
++  provider_release424=(R424ProviderRelease){.owner=p,.verifier=p->verify,
++    .reservation=p->reservation,.release=*b};
++  memcpy(provider_release424.reservationHash,p->signedHash,65);
++  memcpy(provider_release424.releaseHash,digest,65);
+   p->state=R40_PROVIDER_RELEASED;return 1;
+ }
++static inline int r424_provider_released(const R40Provider *p){
++ const R424ProviderRelease *w=&provider_release424;
++ return p&&w->owner==p&&p->state==R40_PROVIDER_RELEASED&&p->verify&&
++  p->verify==w->verifier&&p->pinnedKey&&p->provider&&p->workspace&&p->volume&&p->lease&&
++  r40_hash(w->releaseHash)&&r40_hash(w->reservationHash)&&
++  !memcmp(&w->reservation,&p->reservation,sizeof(p->reservation))&&
++  !memcmp(w->reservationHash,p->signedHash,65)&&
++  !strcmp(p->pinnedKey,w->release.key)&&!strcmp(p->provider,w->release.provider)&&
++  !strcmp(p->workspace,w->release.workspace)&&!strcmp(p->volume,w->release.volume)&&
++  !strcmp(p->lease,w->release.lease);
++}
+ #endif

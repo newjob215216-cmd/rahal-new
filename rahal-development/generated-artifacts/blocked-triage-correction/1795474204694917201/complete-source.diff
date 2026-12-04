@@ -1,0 +1,227 @@
+diff --git a/scripts/ci/test_triage.py b/scripts/ci/test_triage.py
+index eff74dffe40bb5280395ca2e91e020f087bb8c95..a8b52da4d60be531994a71ab0060e64aae11e392 100644
+--- a/scripts/ci/test_triage.py
++++ b/scripts/ci/test_triage.py
+@@ -32,6 +32,103 @@ class TriageTests(unittest.TestCase):
+                 "workflow": "Fast", "run_id": "1", "attempt": "1",
+                 "job": "fast", "step": "original check"}
+ 
++    def blocked_fixture(self, root, **changes):
++        self.fixture(root)
++        (root / "fast-00.json").unlink()
++        (root / "fast-00.log").unlink()
++        receipt = {
++            "status": "BLOCKED_NOT_RUN", "classification": "Runtime Failure",
++            "reason": "Requires approved 26.13.0 runtime, native build inputs and qualification wiring.",
++            **changes,
++        }
++        (root / "component-blocked-0.json").write_text(json.dumps(receipt))
++        return receipt
++
++    def test_blocked_receipt_preserves_original_classification_and_disposition(self):
++        for category in ("Runtime Failure", "Configuration Failure", "Evidence Failure"):
++            with self.subTest(category=category), tempfile.TemporaryDirectory() as tmp:
++                root = Path(tmp)
++                self.blocked_fixture(root, classification=category)
++                finding = triage.build_packet(root, self.context())["findings"][0]
++                self.assertEqual(finding["classification"], category)
++                self.assertEqual(finding["original_machine_classification"], category)
++                self.assertEqual(finding["disposition"], "BLOCKED")
++
++    def test_blocked_execution_fields_are_not_missing_evidence(self):
++        for fields in ({}, {"exit_code": None, "duration_seconds": None}):
++            with self.subTest(fields=fields), tempfile.TemporaryDirectory() as tmp:
++                root = Path(tmp)
++                self.blocked_fixture(root, **fields)
++                packet = triage.build_packet(root, self.context())
++                finding = packet["findings"][0]
++                self.assertEqual(finding["missing_evidence"], [])
++                self.assertEqual(finding["execution_status"], "NOT RUN")
++                self.assertIsNone(finding["exit_code"])
++                self.assertIsNone(finding["duration_seconds"])
++                self.assertIn("Exit / duration seconds: NOT RUN / NOT RUN", triage.render_markdown(packet))
++
++    def test_blocked_missing_log_points_to_original_prerequisites(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            root = Path(tmp)
++            receipt = self.blocked_fixture(root)
++            packet = triage.build_packet(root, self.context())
++            finding = packet["findings"][0]
++            self.assertEqual(finding["command"], [])
++            self.assertIsNone(finding["references"]["log"])
++            self.assertEqual(finding["missing_evidence"], [])
++            self.assertIn(receipt["reason"], finding["next_diagnostic"])
++            self.assertNotIn("original log", finding["next_diagnostic"])
++            self.assertIn("Observed blocker:", triage.render_markdown(packet))
++            self.assertIn("NOT RUN; no command executed", triage.render_markdown(packet))
++
++    def test_blocked_source_mismatch_remains_an_evidence_failure(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            root = Path(tmp)
++            self.blocked_fixture(root)
++            finding = triage.build_packet(root, {**self.context(), "commit": "wrong"})["findings"][0]
++            self.assertEqual(finding["classification"], "Evidence Failure")
++            self.assertEqual(finding["disposition"], "PROVISIONAL")
++            self.assertEqual(finding["original_machine_classification"], "Runtime Failure")
++            self.assertTrue(any("Supplied commit differs" in x for x in finding["missing_evidence"]))
++
++    def test_blocked_contradictory_execution_receipt_is_not_a_valid_blocker(self):
++        for fields in ({"exit_code": 0}, {"exit_code": 1}, {"duration_seconds": 0}):
++            with self.subTest(fields=fields), tempfile.TemporaryDirectory() as tmp:
++                root = Path(tmp)
++                self.blocked_fixture(root, **fields)
++                packet = triage.build_packet(root, self.context())
++                self.assertEqual(packet["passed_commands"], [])
++                finding = packet["findings"][0]
++                self.assertEqual(finding["classification"], "Evidence Failure")
++                self.assertEqual(finding["disposition"], "PROVISIONAL")
++                self.assertEqual(finding["execution_status"], "UNKNOWN")
++
++    def test_blocked_mismatched_log_receipt_is_an_evidence_failure(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            root = Path(tmp)
++            self.blocked_fixture(root, log_sha256="0" * 64)
++            (root / "component-blocked-0.log").write_text("preflight evidence with a different digest")
++            finding = triage.build_packet(root, self.context())["findings"][0]
++            self.assertEqual(finding["classification"], "Evidence Failure")
++            self.assertEqual(finding["disposition"], "PROVISIONAL")
++            self.assertTrue(any("Log digest does not match" in x for x in finding["missing_evidence"]))
++
++    def test_blocked_corrupt_json_receipt_is_rejected(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            root = Path(tmp)
++            self.blocked_fixture(root)
++            (root / "component-blocked-0.json").write_text('{"status": "BLOCKED_NOT_RUN",')
++            with self.assertRaises(json.JSONDecodeError):
++                triage.build_packet(root, self.context())
++
++    def test_blocked_planned_command_is_not_execution(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            root = Path(tmp)
++            self.blocked_fixture(root, command=["node", "qualification.js"])
++            packet = triage.build_packet(root, self.context())
++            self.assertEqual(packet["findings"][0]["disposition"], "BLOCKED")
++            self.assertIn("NOT RUN; planned command: node qualification.js", triage.render_markdown(packet))
++
+     def test_taxonomy_and_dispositions(self):
+         self.assertEqual(len(triage.CATEGORIES), 9)
+         for category in triage.CATEGORIES:
+diff --git a/scripts/ci/triage.py b/scripts/ci/triage.py
+index a9c76e0cb10d69553105667a75ff553902392184..09638b70e6b560b192eab59504ad73de2bef9eac 100644
+--- a/scripts/ci/triage.py
++++ b/scripts/ci/triage.py
+@@ -163,14 +163,22 @@ def build_packet(root, context=None):
+         if not RECEIPT.fullmatch(candidate.name):
+             continue
+         receipt = json_input(root, candidate.name)
+-        if receipt.get("exit_code") == 0:
++        blocked = receipt.get("status") == "BLOCKED_NOT_RUN"
++        if not blocked and receipt.get("exit_code") == 0:
+             passed.append({"receipt": candidate.name, "command": [redact(x) for x in receipt.get("command", [])]})
+             continue
+-        blocked = receipt.get("status") == "BLOCKED_NOT_RUN"
+         command = [redact(x) for x in receipt.get("command", [])]
+         name = candidate.stem
+         logfile = regular_file(root, name + ".log", MAX_LOG)
+         missing = list(binding_issues)
++        if blocked:
++            if receipt.get("classification") not in CATEGORIES:
++                missing.append("Blocked receipt has no valid original classification.")
++            if not isinstance(receipt.get("reason"), str) or not receipt["reason"].strip():
++                missing.append("Blocked receipt does not identify the missing prerequisite.")
++            for key in ("exit_code", "duration_seconds"):
++                if receipt.get(key) is not None:
++                    missing.append(key + " contradicts BLOCKED_NOT_RUN; execution evidence is inconsistent.")
+         text, log_hash, sampled = "", None, False
+         if logfile:
+             data = logfile.read_bytes()
+@@ -180,8 +188,8 @@ def build_packet(root, context=None):
+                     if sampled else data).decode(errors="replace")
+             if receipt.get("log_sha256") and receipt["log_sha256"] != log_hash:
+                 missing.append("Log digest does not match original receipt; evidence integrity unresolved.")
+-        elif not blocked:
+-            missing.append("Original command log missing.")
++        elif not blocked or receipt.get("log_sha256") is not None:
++            missing.append("Referenced command log missing." if blocked else "Original command log missing.")
+         signature = redact(receipt.get("reason", "")) if blocked else signatures(text)
+         category = (receipt.get("classification") if blocked else suggest_classification(signature))
+         if category not in CATEGORIES:
+@@ -190,8 +198,8 @@ def build_packet(root, context=None):
+         if missing:
+             category, disposition = "Evidence Failure", "PROVISIONAL"
+         for key in ("exit_code", "duration_seconds"):
+-            if key not in receipt:
+-                missing.append(key + " not recorded" + ("; check was not run." if blocked else "."))
++            if not blocked and key not in receipt:
++                missing.append(key + " not recorded.")
+         for key, item in run.items():
+             if item == "NOT_RECORDED":
+                 missing.append(key + " not recorded.")
+@@ -199,8 +207,18 @@ def build_packet(root, context=None):
+             missing.extend(key + " not recorded." for key, item in group.items()
+                            if item == "NOT_RECORDED")
+         locations = re.findall(r"[\w./-]+\.(?:tsx?|py|ya?ml)(?:\(\d+,\d+\)|:\d+(?::\d+)?)", signature)
++        next_diagnostic = "Inspect the bound source and original log; distinguish source, fixture, environment and harness causes."
++        if blocked:
++            next_diagnostic = (
++                ("Resolve the reported source/receipt integrity issues first. " if disposition != "BLOCKED" else "")
++                + "Verify the runtime, environment, build or qualification prerequisite stated by the original blocker before execution: "
++                + (signature or "Missing prerequisite description; inspect the blocker receipt, not a nonexistent command log.")
++            )
++        execution_status = (("NOT RUN" if all(receipt.get(k) is None for k in ("exit_code", "duration_seconds"))
++                             else "UNKNOWN") if blocked else "RECORDED" if "exit_code" in receipt else "UNKNOWN")
+         findings.append({
+             "id": name, "command": command, "exit_code": receipt.get("exit_code"),
++            "receipt_status": receipt.get("status"), "execution_status": execution_status,
+             "job_step": run["step"],
+             "duration_seconds": receipt.get("duration_seconds"), "observed_symptom": signature,
+             "confirmed_facts": ["Original receipt records " + ("BLOCKED_NOT_RUN" if blocked
+@@ -213,13 +231,17 @@ def build_packet(root, context=None):
+             "hypotheses": ["The suggested category is a hypothesis pending source/raw-evidence review."]
+                           if disposition == "PROVISIONAL" else [],
+             "missing_evidence": missing, "source_locations": locations,
+-            "reproducibility": "UNVERIFIED; no rerun performed",
+-            "next_diagnostic": "Inspect the bound source and original log; distinguish source, fixture, environment and harness causes.",
++            "reproducibility": ("NOT APPLICABLE; command did not run." if execution_status == "NOT RUN"
++                                else "UNKNOWN; contradictory blocker receipt." if blocked
++                                else "UNVERIFIED; no rerun performed"),
++            "next_diagnostic": next_diagnostic,
+             "owner_authorization": "Required before any execution, fix or Git operation beyond the current directive.",
+             "references": {"receipt": candidate.name, "log": logfile.name if logfile else None,
+                            "log_sha256": log_hash,
+                            "artifact": redact(context.get("artifact", "NOT_RECORDED"))},
+-            "signature_sampling": "FIRST_AND_LAST_64_KiB" if sampled else "FULL_BOUNDED_LOG",
++            "signature_sampling": "NOT RUN; no command log expected" if execution_status == "NOT RUN" and not logfile
++                                  else "NO LOG CAPTURED" if not logfile
++                                  else "FIRST_AND_LAST_64_KiB" if sampled else "FULL_BOUNDED_LOG",
+             "fingerprint": fingerprint(run["workflow"], run["job"], command, signature, toolchain),
+         })
+     if summary.get("source_manifest_verified") is False:
+@@ -257,15 +279,23 @@ def render_markdown(packet):
+         rows += [f"- {name}: `{value}`" for name, value in packet[key].items()]
+     rows += ["", "## Findings", "", "Deterministic suggestions are not completed root-cause review."]
+     for f in packet["findings"]:
++        not_run = f.get("execution_status") == "NOT RUN"
++        is_blocker = f.get("receipt_status") == "BLOCKED_NOT_RUN"
++        absent_execution = "NOT RUN" if not_run else "NOT_RECORDED"
++        command_text = " ".join(f["command"])
++        if not_run:
++            command_text = "NOT RUN; " + ("planned command: " + command_text if command_text else "no command executed")
+         rows += ["", "### " + f["id"], "",
+                  "- Fingerprint: `" + f["fingerprint"] + "`",
+                  "- Classification / confidence: " + f["classification"] + " / " + f["disposition"],
+                  "- Original machine classification: " + str(f.get("original_machine_classification")),
+                  "- Job / step: " + packet["run"]["job"] + " / " + f.get("job_step", packet["run"]["step"]),
+-                 "- Exact command (credentials redacted): `" + (" ".join(f["command"]) if f["command"] else "NOT RUN; no command recorded") + "`",
+-                 "- Exit / duration seconds: " + str(f["exit_code"] if f["exit_code"] is not None else "NOT_RECORDED")
+-                 + " / " + str(f["duration_seconds"] if f["duration_seconds"] is not None else "NOT_RECORDED"),
+-                 "- Observed failure signature:\n\n```text\n" + f["observed_symptom"] + "\n```",
++                 "- Execution status: " + f.get("execution_status", "NOT_RECORDED"),
++                 "- Exact command (credentials redacted): `" + (command_text or "No command recorded") + "`",
++                 "- Exit / duration seconds: " + str(f["exit_code"] if f["exit_code"] is not None else absent_execution)
++                 + " / " + str(f["duration_seconds"] if f["duration_seconds"] is not None else absent_execution),
++                 ("- Observed blocker:\n\n```text\n" if is_blocker else "- Observed failure signature:\n\n```text\n")
++                 + f["observed_symptom"] + "\n```",
+                  "- Confirmed facts: " + json.dumps(f["confirmed_facts"]),
+                  "- Proven technical cause: " + f["proven_technical_cause"],
+                  "- Hypotheses: " + json.dumps(f["hypotheses"]),

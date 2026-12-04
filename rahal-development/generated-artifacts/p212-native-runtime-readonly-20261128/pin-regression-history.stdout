@@ -1,0 +1,80 @@
+commit 569e978c1369299d9a5b89c9e07e8ee00b0126fb
+Author:     Replit Agent <agent@replit.com>
+AuthorDate: Mon Nov 23 12:59:01 2026 +0000
+Commit:     Replit Agent <agent@replit.com>
+CommitDate: Mon Nov 23 12:59:01 2026 +0000
+
+    Update persistence layer and bootstrap configurations
+    
+    Replit-Commit-Author: Agent
+
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+index a46987b..d73e260 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+@@ -126,9 +126,8 @@ static int engine_registry_write403(const void *,size_t);
+ #include "localPoolA405.node.h"
+ #include "storageTransitionA405.node.h"
+ #define R403_NATIVE_WORKSPACE_BYTES \
+- (sizeof(R403Bootstrap)+2*sizeof(R405LocalPool)+sizeof(r420_launches))
++ (sizeof(R403Bootstrap)+2*sizeof(R405LocalPool)+sizeof(r420_launches)+sizeof(R422MetadataPool))
+ #include "guardianSessionStateA417.node.h"
+-#include "sourcePolicyA40.node.h"
+ static R403Bootstrap bootstrap403;
+ /* Real journal/Scratch descriptors are retained here after their independently
+  * authorized provisioning. This is a finite native physical-object inventory,
+@@ -137,13 +136,15 @@ static R405LocalPool local_pool405;
+ /* Separate backing directory/namespace from the bootstrap journal pool.
+  * Borrowed descriptors remain Guardian-owned; no local/provider equivalence. */
+ static R405LocalPool scratch_pool413;
+-/* No local metadata allocator contract has been supplied. This private native
+- * boundary cannot be populated by an Owner RPC, N-API argument or JS flag. */
+-static const R403LocalAuthority metadata_authority403={0};
+ static R39Ledger engine39;
+ /* No provider control-plane authority has been supplied. Null verifier is an
+  * explicit boundary, never a production fixture or locally generated key. */
+ static R40Provider provider40;
++#include "localMetadataA422.node.h"
++static const R403LocalAuthority metadata_authority403={
++ .reserve=r422_metadata_reserve,.verify=r422_metadata_verify,
++ .consume=r422_metadata_consume,.settle=r422_metadata_settle};
++#include "sourcePolicyA40.node.h"
+ static uint64_t root_reservation39;
+ static R40Local local40;
+ static R40FilePlan file_plans40[10];
+@@ -237,8 +238,11 @@ static int engine_scratch403(const A27Message *m){
+   size_t parent_length=strnlen(state.stage,sizeof(state.stage)),leaf_length=strlen(bootstrap403.scratchLeaf);
+   if(parent_length>=sizeof(state.stage)||parent_length+1+leaf_length>=sizeof(m->path))return 0;
+   if(!r403_record_for(&bootstrap403,NULL,R403_BOOT_DIRECTORY_INTENT,R39_SCRATCH))return 0;
+-  if(mkdirat(bootstrap403.storage.fd,bootstrap403.scratchLeaf,0700))return r403_quarantine(&bootstrap403);
+-  int fd=openat(bootstrap403.storage.fd,bootstrap403.scratchLeaf,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
++  uint64_t object=0,reservation=0;int fd=-1;
++  if(bootstrap403.authority->consume(&bootstrap403.metadata,4,&object,&reservation,&fd)!=1||
++    object!=(UINT64_C(0xa403100000000000)^bootstrap403.namespaceId))
++    return r403_quarantine(&bootstrap403);
++  bootstrap403.directoryReservation=reservation;
+   if(fd<0||!r403_directory(fd,&bootstrap403.payload)||fsync(bootstrap403.storage.fd))
+     return r403_quarantine(&bootstrap403);
+   bootstrap403.phase=R403_BOOT_ROOT;
+@@ -620,7 +624,7 @@ int main(int argc,char **argv){
+      * Generic fork/clone policy is unchanged. The only new native launch is
+      * VM|PIDFD|INTO_CGROUP -> raw supervisor/trampoline -> pinned execveat. */
+     int runtime416=r416_seal_image_limit(argv[4],
+-      "0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b",256*1024*1024);
++      "adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0",256*1024*1024);
+     int channel416=fcntl(pair[1],F_DUPFD_CLOEXEC,25);
+     char owner_group[4096];
+     int owner_path_bytes416=snprintf(owner_group,sizeof(owner_group),"%s/owner",run);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.ts
+index a3efe98..1e6a2d1 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/sqlite.node.ts
+@@ -1366,7 +1366,7 @@ export class SqliteStore implements Store {
+     insist(process.version === 'v26.13.0' && process.platform === 'linux' && process.arch === 'x64',
+       'REFERENCE_RUNTIME_MISMATCH');
+     insist(createHash('sha256').update(readFileSync('/proc/self/exe')).digest('hex')
+-      === '0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b',
++      === 'adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b0',
+     'REFERENCE_EXECUTABLE_MISMATCH');
+     insist(typeof api.Database === 'function' && typeof api.Statement === 'function', 'REQUIRED_SQLITE_API_UNAVAILABLE');
+     insist(path !== ':memory:', 'FILE_BACKED_STORE_REQUIRED');

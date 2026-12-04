@@ -1,0 +1,141 @@
+# A40.16 Architecture and Implementation Decisions
+
+This document turns the A40.15 findings into decisions for the next production increment. It preserves RAHAL's existing authority model: Core decides, Guardian owns protected physical storage, evidence proves, and no test callback creates production authority.
+
+## Decision 1 — Keep A415 and finish the same RPC architecture
+
+Retain the A415 bounded RPC protocol, strong supplier, credentials, typed tickets, native proxy and Guardian physical FD ownership. Do not create a second daemon or another SQLite engine. Refactor the current singleton data structures only as needed to support multiple live connections, object references, and independently tracked file descriptions.
+
+The target call path is:
+
+`Owner request -> accepted Inspector lease -> Owner native opener -> same-engine SQLite connection -> named Guardian VFS -> R405 ticket -> A415 authenticated RPC -> Guardian object capability -> Guardian physical OFD -> verified result -> durable settlement/cleanup receipt`.
+
+Each arrow must be an actual production call, not a matrix row or an enum.
+
+## Decision 2 — Resource admission is an executable source-bound ledger
+
+Keep the existing eight resource phases:
+
+1. BOOTSTRAP
+2. LOAD
+3. COPY
+4. INSPECT
+5. TRANSFER
+6. COMPARE
+7. RECOVER
+8. TERMINATE
+
+Every allocation candidate must map to a reviewed semantic resource term. Each term records:
+
+- exact source file, symbol, allocation site and source hash
+- allocator/creator and exact allocation size formula
+- finite maximum payload and metadata
+- maximum instances and actors
+- every phase in which it can remain live
+- overlap with other terms and peak-live multiplicity
+- admission check that runs before the allocation/effect
+- exact destructor/settlement and uncertain-retention behavior
+- resource domain/category
+
+The eight evidence dimensions are SITE, BYTES, INSTANCES, LIFETIME, OVERLAP, METADATA, DESTRUCTOR and HASH. Do not set evidence bits as a blanket literal. Attach a source-bound record to each bit. Group allocation sites into one term only when allocator, bounds, actor multiplicity, lifetime, phase overlap, metadata and destructor semantics are identical. If the number of semantic terms exceeds the fixed table, safely enlarge the finite table and account for its own memory/metadata cost.
+
+Compute phase peak with checked arithmetic. Include Node/V8, SQLite/pager/cache, allocator arenas, loaded DSOs, JS Buffers, native frames, stacks, page tables, VMA count, FDs, sockets, memfd images, inodes, entries, file extents, SHM mappings, copy overlap, IPC and kernel objects. Measured peaks are validation input, not a substitute for static finite ceilings. Unknown is not zero. Reject before side effects.
+
+The evaluator must reject missing/partial fixed evidence; a nonzero bit-mask is not complete proof. If `fixedEvidence` is a mask, require the exact approved mask, not merely truthiness. The fixed runtime, fixed metadata, headroom and hard ceiling must each have source/policy-bound support.
+
+## Decision 3 — Local metadata reservation is a real finite pool
+
+Implement the local metadata authority behind `R403LocalAuthority` using a Guardian-owned pinned root and a finite pre-provisioned pool. Reserve actual directory-entry/inode slots and necessary data extents in the same backing filesystem used by the protected object. Record device, inode, mount ID, file type, size, owner epoch, category, slot, generation and expiry. Use exclusive create/claim operations and fsync the relevant file and directory before returning a local receipt.
+
+Every claim is single-owner and idempotent. Failed or ambiguous release remains charged/quarantined. Recovery verifies the exact slot and root identities. A directory entry counter is not enough; an allocated byte count is not inode reservation. The local pool does not replace provider authority.
+
+## Decision 4 — Provider reservation is a distinct contract
+
+Search the actual repository/workspace for the configured provider and any supported control-plane reservation API. Do not infer the provider from memory or a storage URL. An acceptable provider contract must authenticate tenant/workspace/volume/lease identity and reserve independently stated bytes, metadata, inodes, entries, replicas and COW/snapshot capacity as required by the Owner's approved model. It must supply signed canonical reservation and release acknowledgements under a pinned trust root, with expiry, idempotency and recovery semantics.
+
+Cloud object upload credentials and an object PUT are not capacity reservation. Public R2 S3/Workers/REST operations and published per-bucket unlimited storage/object limits do not prove a private quota-reservation contract. If no contract is found, finish all local implementation and produce an Owner decision package. The only compliant options are to supply the genuine provider contract or formally amend the approved architecture/LOCKSTEP to a demonstrably finite local storage authority. Do not implement the second option unilaterally and do not close U2 while B03 remains required and unresolved.
+
+## Decision 5 — No-COW actor launch
+
+Investigate a narrow `clone3` path using `CLONE_VM | CLONE_VFORK | SIGCHLD` and `CLONE_INTO_CGROUP` where the actual kernel supports it. The parent is suspended while the child shares the address space until `execveat`; the child must immediately execute a pinned, sealed image from an inherited FD. Before exec, the child may only perform an audited minimal syscall trampoline: descriptor duplication/closure, required signal setup, and `execveat` or `_exit`. It must not allocate, access Node/V8, use stdio, acquire application mutexes, or perform app work. Place the task into cgroup v2 at clone creation with an already-open cgroup directory FD.
+
+If the kernel or seccomp profile rejects this exact path, do not widen the syscall allowlist or retry unchanged. Build/use a distinct already-admitted external supervisor that execs the actor after cgroup and FD admission. A generic label such as `posix_spawn` is not proof; trace the actual syscalls and first-effect ordering.
+
+## Decision 6 — Complete SQLite VFS v2 while keeping database mmap disabled
+
+The database file, WAL and other protected disk data must not use SQLite mmap/xFetch as a bypass. Keep mmap size at zero and do not expose parent OS-file methods.
+
+The protected WAL path still needs SQLite `sqlite3_io_methods.iVersion=2` and functioning methods:
+
+- `xShmMap`
+- `xShmLock`
+- `xShmBarrier`
+- `xShmUnmap`
+
+Use a separately admitted Guardian SHM object and one-use SHM lease. The SHM object is volatile/reconstructible WAL-index memory, not the authoritative MAIN/WAL data file. Guardian creates and validates the backing object. Each SQLite connection receives a distinct open-file description for the same SHM object through a capability-limited `SCM_RIGHTS` handoff, with exact FD/lease/owner/epoch/object identity. Each connection maps only the admitted SHM extent. Guardian enforces the SHM lock byte/range protocol using independent OFDs and the SQLite-compatible shared/exclusive lock operations. `xShmBarrier` performs the required memory-order barrier. `xShmUnmap` settles the lease and deletes only under a verified last-reference/delete authorization; ambiguous cleanup quarantines the object.
+
+This is a narrow SHM exception, not permission to pass MAIN or WAL file FDs. If the approved LOCKSTEP or Owner decision explicitly prohibits even this narrowly scoped SHM mapping, surface the conflict for Owner resolution rather than silently adopting EXCLUSIVE WAL mode. EXCLUSIVE-without-SHM is only valid for one process and becomes permanently exclusive while in WAL mode; it is not a substitute for RAHAL's multi-connection concurrency.
+
+Complete xAccess, xDelete, xFullPathname, temporary objects, delete-on-close, all xOpen flags, file controls, sector/device observations and error handling. SQLite's xOpen object types include MAIN_DB, MAIN_JOURNAL, TEMP_DB, TEMP_JOURNAL, TRANSIENT_DB, SUBJOURNAL, SUPER_JOURNAL and WAL, with optional DELETEONCLOSE/EXCLUSIVE flags. Unknown flags fail closed. For unnamed temporary files, Guardian generates an opaque bounded name; do not trust caller paths.
+
+Keep the wire frame bounded. Implement bounded chunked I/O for larger SQLite page sizes, with one full-range ticket and explicit per-chunk offsets/lengths/deadlines. For a read shorter than requested, zero-fill the unreturned tail and return `SQLITE_IOERR_SHORT_READ`. A partial failed write remains uncertain and retains the ticket/object until recovery determines its outcome. Never treat a 4096-byte transport frame as proof that all SQLite xWrite sizes are <=4096.
+
+## Decision 7 — Independent connection references and locks
+
+A physical object can have multiple live connection references. Each reference must have its own connection ID, reservation relationship, operation-ticket stream, native slot, opened OFD, lock state, SHM lease and terminal settlement. Guardian performs a fresh `openat()` for every connection; never use `dup()` to claim an independent OFD. OFD locks are associated with the open file description, so duplicated descriptors share the same lock identity. Use bounded reference tables/queues and account for every reference/queue slot. Return `SQLITE_BUSY` on nonblocking lock contention and let SQLite's bounded busy/retry policy operate; do not block the only Guardian dispatcher indefinitely.
+
+## Decision 8 — Owner opener and trusted Inspector
+
+The Owner opener may stop refusing only when the exact same change supplies the missing predecessor authority:
+
+1. source pinned and proven unchanged
+2. trusted native Inspector lease issued once
+3. coherent SQLite native backup into a separately authorized Scratch object
+4. physical schema/Guard Catalog comparator returns accepted under an Owner-approved oracle
+5. connection resource admission and per-connection native initialization are installed
+6. named Guardian VFS is verified on the actual opened target connection
+7. limits and authorizer are active before the first application SQL statement
+8. first operation remains governed by the existing Core-issued capability and RAHAL operation state machine
+
+Inspect Node v26.13.0's exact source for `Database` open/close lifecycle and type API. The runtime renamed `DatabaseSync` to `Database` in v26.11 and retained `DatabaseSync` as a deprecated alias. The package uses older Node 25.9.5 definitions that do not export `Database`; do not change package/lockfiles. Use a narrow type-compatible alias/shim bound to exact v26.13.0 runtime source. Resolve the three CommonJS/import.meta diagnostics by matching the actual module loader path, not by silencing them.
+
+## Decision 9 — Backup must verify both connections
+
+Issue separate one-use capabilities:
+
+- original source: read-only, pinned identity, snapshot/lease bound
+- Scratch destination: writable, bounded, Guardian-owned, distinct object identity
+
+Open both connections through the same approved SQLite engine and Guardian VFS. Verify source and destination `SQLITE_FCNTL_VFSNAME`, object identity and connection role. Trace exact Node v26.13.0 backup implementation. If Node's destination URI handling cannot be proven, open the destination natively through the same engine API table and use `sqlite3_backup_init`, bounded `sqlite3_backup_step`, and `sqlite3_backup_finish`. Do not introduce a second SQLite library. The source must remain unchanged; destination must be synced, read back and physically catalog-inspected before use; cleanup must settle both capabilities.
+
+## Decision 10 — Ten-category routing
+
+Connect all ten categories through real callers:
+
+1. MAIN
+2. WAL
+3. SHM
+4. SQLiteTemp
+5. WorkerFiles
+6. Scratch
+7. Registry
+8. CleanupJournal
+9. RecoveryMetadata
+10. Other
+
+For every category produce a caller graph listing the actual caller, canonical name/namespace, issuer, grant, reservation dimensions, ticket operations, read/write/sync/delete, reference/lease lifecycle, recovery and terminal receipt. Dynamic WorkerFiles/Other use server-generated opaque bounded names and category-specific quotas. The single R39 issuer remains the capacity issuer. Do not route every category through a generic Scratch leaf or grant Owner broad root access.
+
+## Decision 11 — Guard oracle is Owner policy, not an Agent guess
+
+Search all approved current repository and retained artifacts for the exact operational G1–G10 guard source. Compare the proposed definitions to the Owner Decision Register and LOCKSTEP. The non-null denial-only source draft is not approval. If no accepted oracle exists, prepare one compact Owner decision packet with exact SQL bodies, event/timing/WHEN, old/new effect, invariant, immutable source, rationale, options and consequences. Keep all other U2 implementation moving. Never promote a draft or mark the physical catalog accepted without the approved oracle.
+
+## Decision 12 — Journal, DSO and startup lineage
+
+- Add a strictly read-only v1 journal decoder and explicit compatibility disposition while retaining v2 writes. No automatic rewrite or authority restoration.
+- Pin every permitted helper/lease/worker/native addon; no untracked CommonJS DSO.
+- Generate one final source-bound manifest for Node executable, SQLite identity, Reader/Combined/Host/Guardian, support addons, ELF/load-map/backing identity, all FDs, actor profile, cgroup, trace profile and complete R40 envelope.
+- Replace the fixture-oriented cold launcher with a production startup controller that applies admission and cgroup/FD/image custody before the first actor effect.
+
+## Decision 13 — U3/U4 sequential only
+
+After U2 is genuinely CLOSED, continue immediately to U3 under the unchanged LOCKSTEP G1–G10 operation contracts. Do not change D8, D9A, Sequence Policy A/B, Close semantics, event ordering or historical decisions. Then, only after U3 is CLOSED, perform U4 on file-backed SQLite 3.54.0 with the exact Source ID, independent processes/connections, contention, ambiguous COMMIT, crash/reopen/recovery and WAL/SHM lifecycle. A process kill is not power-loss proof. Do not substitute `:memory:`.

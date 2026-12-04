@@ -1,0 +1,48 @@
+name: RAHAL Development CI
+on:
+  push:
+    branches: [chore/dev-workspace-auth-hardening]
+permissions:
+  contents: read
+concurrency:
+  group: rahal-development-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  fast:
+    uses: ./.github/workflows/rahal-fast.yml
+  component:
+    uses: ./.github/workflows/rahal-component.yml
+  integration:
+    uses: ./.github/workflows/rahal-integration.yml
+  post-push-review:
+    if: always()
+    needs: [fast, component, integration]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    env:
+      CI_EVIDENCE_DIR: generated-artifacts/ci/${{ github.run_id }}-${{ github.run_attempt }}/post-push
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify and summarize the current attempt
+        if: always()
+        run: python3 -B scripts/ci/post_push.py workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS_FAST: ${{ needs.fast.result }}
+          NEEDS_COMPONENT: ${{ needs.component.result }}
+          NEEDS_INTEGRATION: ${{ needs.integration.result }}
+      - name: Retain the unified review
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rahal-post-push-review-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.CI_EVIDENCE_DIR }}/report
+          if-no-files-found: error
+          retention-days: 7
+          include-hidden-files: false

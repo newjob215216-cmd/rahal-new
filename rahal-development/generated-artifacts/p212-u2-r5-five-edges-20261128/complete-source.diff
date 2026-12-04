@@ -1,0 +1,273 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/physicalCatalogFile.node.test.ts b/artifacts/rahal/lib/rawEvidence/persistence/physicalCatalogFile.node.test.ts
+index 9f4cfc8..9026991 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/physicalCatalogFile.node.test.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/physicalCatalogFile.node.test.ts
+@@ -21,15 +21,16 @@ const sqlite = await import('node:sqlite') as unknown as {
+   Database: new (path: string, options?: object) => Db;
+ };
+ const { V2_RETAINED_SCHEMA_SQL, V2_METADATA, V2_CATALOG_SQL_PLAN, V2_CATALOG_QUERY_SHAPES,
+-  V2_CONNECTION_PROFILE, V2_FOREIGN_KEYS, V2_SQLITE_LIMIT_NAMES, applyV2ScratchLimits,
++  V2_CONNECTION_PROFILE, V2_FOREIGN_KEYS, V2_COLUMNS, V2_TABLE_SQL, V2_INDEXES,
++  V2_SQLITE_LIMIT_NAMES, applyV2ScratchLimits,
+   compareV2PhysicalCatalog } = await import('./sqlite.node.ts');
+ const { A24_SQL_LIMITS } = await import('./inspectionEnvelopeA24.node.ts');
+ const { BoundedV2PhysicalObservation } = await import('./boundedObservation.node.ts');
+ const { compareBoundedV2, A23_DIFFERENCE } = await import('./boundedComparator.node.ts');
+-const { INVOCATION_FIELDS, JOURNAL_FIELDS } = await import('./model.ts');
++const { INVOCATION_FIELDS, JOURNAL_FIELDS, PERMIT_FIELDS } = await import('./model.ts');
+ import type { V2PhysicalObservation } from './sqlite.node.ts';
+ type Cell = string | number | null;
+-type Stmt = { iterate(): IterableIterator<Record<string, Cell>>; run(...args: Cell[]): unknown; close(): void };
++type Stmt = { iterate(): IterableIterator<Record<string, Cell>>; run(...args: (Cell | Uint8Array)[]): unknown; close(): void };
+ type Db = { exec(sql: string): void; prepare(sql: string): Stmt; close(): void; limits: Record<string, number> };
+ const limits = Object.fromEntries(V2_SQLITE_LIMIT_NAMES.map((name, n) => [name, A24_SQL_LIMITS[n]])) as
+   import('./sqlite.node.ts').V2SqliteLimits;
+@@ -450,3 +451,248 @@ test('R5 extension: escaping consumer failure still closes all handles and prese
+     rows(db, 'SELECT 1 AS fixture_only', 1); throw primary;
+   }), error => error === primary);
+ });
++
++// Five remaining deferred relationships. These ordinary SQL fixtures exercise
++// physical constraints only, never production Permit/publication authorization.
++type GraphRow = Record<string, Cell | Uint8Array>;
++const GRAPH_FIELDS = { permits: PERMIT_FIELDS, records: V2_COLUMNS.records,
++  invocations: INVOCATION_FIELDS, invocation_evidence: JOURNAL_FIELDS } as const;
++type GraphTable = keyof typeof GRAPH_FIELDS;
++const FIVE_EDGES = [
++  { name: 'creator adapter', table: 'permits', columns: ['creating_invocation_id','required_creator_adapter_admission'],
++    parent: 'invocations', parentColumns: ['id','adapter_capture_admitted'], parentKey: 'invocations_adapter_admission_parent' },
++  { name: 'owner active state', table: 'records', columns: ['owner_permit_id','lifecycle_state','stream_id','session_id'],
++    parent: 'permits', parentColumns: ['id','state','stream_id','session_id'], parentKey: 'permits_active_identity' },
++  { name: 'owner confirmed phase', table: 'records', columns: ['owner_permit_id','confirmed_phase','stream_id','session_id'],
++    parent: 'permits', parentColumns: ['id','last_confirmed_phase','stream_id','session_id'], parentKey: 'permits_phase_identity' },
++  { name: 'preparation event', table: 'records', columns: ['preparing_invocation_id','preparation_event_id','stream_id','session_id'],
++    parent: 'invocation_evidence', parentColumns: ['invocation_id','event_id','stream_id','session_id'], parentKey: 'journal_invocation_scope_identity' },
++  { name: 'publication event', table: 'records', columns: ['publication_invocation_id','publication_event_id','stream_id','session_id'],
++    parent: 'invocation_evidence', parentColumns: ['invocation_id','event_id','stream_id','session_id'], parentKey: 'journal_invocation_scope_identity' },
++] as const;
++type Edge = typeof FIVE_EDGES[number];
++function writeGraph(db: Db, table: GraphTable, value: GraphRow, update = false) {
++  const fields: readonly string[] = GRAPH_FIELDS[table], key = fields[0];
++  const values = fields.map(field => { assert.ok(Object.hasOwn(value,field), field); return value[field]; });
++  const statement = db.prepare(update ?
++    `UPDATE ${table} SET ${fields.map(f => f+'=?').join(',')} WHERE ${key}=?` :
++    `INSERT INTO ${table} (${fields.join(',')}) VALUES (${fields.map(() => '?').join(',')})`);
++  withInspectionCleanup(() => {
++    const result = statement.run(...values, ...(update ? [value[key]] : [])) as { changes: number | bigint };
++    assert.equal(Number(result.changes), 1);
++  }, () => statement.close());
++}
++const projection = (table: 'permits' | 'invocations', value: GraphRow) =>
++  JSON.stringify(Object.fromEntries(GRAPH_FIELDS[table].map(field => [field,value[field]])));
++const graphEventId = (invocation: GraphRow, number: number) =>
++  'raw-invocation-event:v1:'+JSON.stringify([invocation.id,number]);
++function graphEvent(invocation: GraphRow, number: number, type: string, before: GraphRow, after: GraphRow) {
++  const event: GraphRow = { ...admissionPair().journal };
++  const refused = type === 'ADAPTER_ADMISSION_REFUSED', publication = type === 'PUBLICATION_COMMITTED';
++  Object.assign(event, { event_id: graphEventId(invocation,number), event_no: number, event_type: type,
++    evidence_kind: refused ? 'ADAPTER_COMPLETION' : publication ? 'PUBLICATION_TRANSACTION' : 'RETAINED_CANONICAL_CUSTODY',
++    candidate_record_id: refused ? null : after.record_id, candidate_sequence: refused ? null : after.sequence,
++    candidate_kind: refused ? null : after.kind, candidate_length: refused ? null : after.candidate_length,
++    candidate_digest: refused ? null : after.candidate_digest, canonical_permit_id: refused ? null : after.id,
++    canonical_record_id: refused ? null : after.record_id, affected_permit_id: after.id,
++    permit_before: projection('permits',before), permit_after: projection('permits',after),
++    result_projection: projection('invocations',invocation),
++    block_reason: type === 'OUTCOME_UNKNOWN_RECORDED' ? 'STORAGE_UNKNOWN' : null });
++  if (publication) Object.assign(event, { observed_receipt_record_id: after.record_id,
++    observed_receipt_commit_id: invocation.receipt_commit_id, observed_receipt_ordinal: invocation.receipt_ordinal,
++    observed_receipt_length: invocation.receipt_length });
++  return event;
++}
++function graphTransaction<T>(db: Db, use: () => T): T {
++  db.exec('BEGIN IMMEDIATE');
++  try { const result = use(); db.exec('COMMIT'); return result; }
++  catch (error) { return withInspectionCleanup<T>(() => { throw error; }, () => db.exec('ROLLBACK')); }
++}
++function seedGraph(db: Db, edge: Edge) {
++  return graphTransaction(db, () => {
++    namespace(db); db.exec("INSERT INTO rides VALUES ('fk-ride',1)");
++    const pair = admissionPair();
++    insert(db,'invocation_evidence',JOURNAL_FIELDS,pair.journal);
++    insert(db,'invocations',INVOCATION_FIELDS,pair.invocation);
++    const payload = Buffer.from('{"fixture_only":true}'), permit: GraphRow =
++      Object.fromEntries(PERMIT_FIELDS.map(field => [field,null]));
++    Object.assign(permit, { id: 'fk-permit', session_id: 'fk-session', stream_id: 'fk-stream',
++      creating_invocation_id: pair.invocation.id, writer_epoch: 1, origin: 'COORDINATOR',
++      state: 'BOUND', last_confirmed_phase: 'BOUND', record_id: 'fk-record', sequence: 1,
++      kind: 'CAPTURE_EVENT', candidate_length: payload.length,
++      candidate_digest: createHash('sha256').update(payload).digest('hex'),
++      reserve_record: 1, reserve_ride: 1, reserved_payload_bytes: payload.length, last_event_id: pair.journal.event_id });
++    if (edge.name === 'creator adapter') {
++      assert.deepEqual(rows(db,'PRAGMA foreign_key_check',1),[]);
++      return { invocation: { ...pair.invocation } as GraphRow, permit, record: {} as GraphRow, payload };
++    }
++    writeGraph(db,'permits',permit);
++    const record: GraphRow = Object.fromEntries(V2_COLUMNS.records.map(field => [field,null]));
++    const unresolved = edge.name === 'owner confirmed phase', eventId = graphEventId(pair.invocation,2);
++    Object.assign(record, { id: 'fk-record', session_id: 'fk-session', stream_id: 'fk-stream', ride_key: 'fk-ride',
++      sequence: 1, kind: 'CAPTURE_EVENT', transport: 'RAHAL_RAW_ENVELOPE_JSON_V1',
++      bytes: payload, digest: permit.candidate_digest, length: payload.length, preparing_epoch: 1,
++      published: 0, recovered: 0, purged: 0, owner_permit_id: permit.id,
++      lifecycle_state: unresolved ? 'UNRESOLVED' : 'PREPARED', confirmed_phase: 'PREPARED',
++      preparing_invocation_id: pair.invocation.id, preparation_event_id: eventId });
++    writeGraph(db,'records',record);
++    const retained = { ...permit, state: unresolved ? 'UNRESOLVED' : 'PREPARED',
++      last_confirmed_phase: 'PREPARED', retained_record_id: record.id,
++      block_reason: unresolved ? 'STORAGE_UNKNOWN' : null, reserve_record: 0, reserve_ride: 0,
++      reserved_payload_bytes: 0, last_event_id: eventId };
++    const invocation = { ...pair.invocation, adapter_capture_admitted: 1,
++      candidate_record_id: record.id, candidate_sequence: 1, candidate_kind: record.kind,
++      candidate_length: payload.length, candidate_digest: permit.candidate_digest,
++      canonical_permit_id: permit.id, canonical_record_id: record.id, resolution_relationship: 'CREATED_OWNER',
++      disposition: unresolved ? 'UNKNOWN_INVOCATION_OUTCOME' : 'CANDIDATE_RESOLVED',
++      capture_fact: 'CANDIDATE_KNOWN', storage_status: 'PREPARED', reserve_record: 0,
++      reserve_ride: 0, reserved_payload_bytes: 0, head_event_no: 2, head_event_id: eventId };
++    writeGraph(db,'invocation_evidence',graphEvent(invocation,2,'CANDIDATE_PREPARED',permit,retained));
++    writeGraph(db,'permits',retained,true); writeGraph(db,'invocations',invocation,true);
++    assert.deepEqual(rows(db,'PRAGMA foreign_key_check',1),[]);
++    assert.equal(rows(db,'SELECT row_projection FROM invocations',1)[0].row_projection,projection('invocations',invocation));
++    return { invocation: invocation as GraphRow, permit: retained as GraphRow, record, payload };
++  });
++}
++type SeedGraph = ReturnType<typeof seedGraph>;
++function fullGraph(db: Db) {
++  return Object.fromEntries(Object.entries(V2_COLUMNS).map(([table,columns]) => [table,
++    rows(db,`SELECT ${columns.map(c => c === 'bytes' ?
++      'CASE WHEN bytes IS NULL THEN NULL ELSE hex(bytes) END AS bytes' : c).join(',')} FROM ${table} ORDER BY ${columns[0]}`,8)
++      .map(row => Object.fromEntries(Object.entries(row)))]));
++}
++function mapEdge(db: Db, edge: Edge) {
++  const descriptor = V2_FOREIGN_KEYS.find(f => f.table === edge.table &&
++    JSON.stringify(f.columns) === JSON.stringify(edge.columns));
++  assert.ok(descriptor); assert.equal(descriptor.parent,edge.parent);
++  assert.deepEqual(descriptor.parentColumns,edge.parentColumns); assert.equal(descriptor.parentKey,edge.parentKey);
++  assert.equal(descriptor.timing,'DEFERRABLE INITIALLY DEFERRED');
++  const sql = rows(db,`SELECT sql FROM sqlite_schema WHERE type='table' AND name='${edge.table}'`,1)[0].sql;
++  assert.equal(sql,V2_TABLE_SQL[edge.table].replace(/;$/,''));
++  const clause = `FOREIGN KEY (${edge.columns.join(', ')}) REFERENCES ${edge.parent} (${edge.parentColumns.join(', ')}) ON UPDATE NO ACTION ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED`;
++  assert.equal(String(sql).split(clause).length,2,'FULL_DECLARED_DEFERRED_TIMING');
++  const fkRows = rows(db,`PRAGMA foreign_key_list(${edge.table})`,128);
++  const matches = [...new Set(fkRows.map(r => r.id))].map(id =>
++    fkRows.filter(r => r.id === id).sort((a,b) => Number(a.seq)-Number(b.seq))).filter(group =>
++      JSON.stringify(group.map(r => [r.table,r.from,r.to])) ===
++      JSON.stringify(edge.columns.map((column,n) => [edge.parent,column,edge.parentColumns[n]])));
++  assert.equal(matches.length,1);
++  assert.ok(matches[0].every(r => r.on_update === 'NO ACTION' && r.on_delete === 'NO ACTION' && r.match === 'NONE'));
++  const key = V2_INDEXES.find(i => i.name === edge.parentKey);
++  assert.ok(key?.unique); assert.equal(key.table,edge.parent); assert.deepEqual(key.columns,edge.parentColumns);
++  assert.equal(rows(db,`PRAGMA index_list(${edge.parent})`,64).find(r => r.name === edge.parentKey)?.unique,1);
++  const indexed = rows(db,`PRAGMA index_xinfo(${edge.parentKey})`,16).filter(r => r.key === 1);
++  assert.deepEqual(indexed.map(r => r.name),edge.parentColumns);
++  assert.ok(indexed.every(r => r.coll === 'BINARY' && r.desc === 0));
++  const mapped = { edge: edge.name, descriptor, fkid: matches[0][0].id, actualMapping: matches[0],
++    actualTableSqlSHA256: createHash('sha256').update(String(sql)).digest('hex') };
++  console.info('R5_EDGE_MAPPING '+JSON.stringify(mapped));
++  return mapped;
++}
++function pendingEdge(db: Db, edge: Edge, id: Cell) {
++  const pending = rows(db,'PRAGMA foreign_key_check',2);
++  console.info('R5_EDGE_PENDING '+JSON.stringify({ edge: edge.name, pending }));
++  assert.equal(pending.length,1);
++  assert.equal(pending[0].table,edge.table); assert.equal(pending[0].parent,edge.parent);
++  assert.equal(pending[0].fkid,id);
++}
++function stageEdge(db: Db, edge: Edge, seed: SeedGraph) {
++  let permit = { ...seed.permit }, record = { ...seed.record };
++  const number = edge.name === 'creator adapter' ? 2 : 3;
++  const eventId = graphEventId(seed.invocation,number);
++  if (edge.name === 'creator adapter') {
++    Object.assign(permit,{ state: 'REFUSED', last_confirmed_phase: 'RESERVED', record_id: null,
++      sequence: null, kind: null, candidate_length: null, candidate_digest: null, retained_record_id: null,
++      reserve_record: 0, reserve_ride: 0, reserved_payload_bytes: 0 });
++    writeGraph(db,'permits',permit);
++  } else {
++    if (edge.name === 'owner active state') record.lifecycle_state = 'UNRESOLVED';
++    if (edge.name === 'owner confirmed phase' || edge.name === 'publication event') {
++      Object.assign(record,{ confirmed_phase: 'PUBLISHED', published: 1,
++        commit_id: 'fixture-only-commit', ordinal: 1, publication_counter: 1,
++        publication_invocation_id: seed.invocation.id,
++        publication_event_id: edge.name === 'publication event' ? eventId : seed.record.preparation_event_id });
++      if (edge.name === 'publication event') {
++        Object.assign(permit,{ state: 'PUBLISHED', last_confirmed_phase: 'PUBLISHED' });
++        record.lifecycle_state = 'PUBLISHED'; writeGraph(db,'permits',permit,true);
++      }
++    }
++    if (edge.name === 'preparation event') record.preparation_event_id = eventId;
++    writeGraph(db,'records',record,true);
++  }
++  return { permit, record, eventId, number };
++}
++function resolveEdge(db: Db, edge: Edge, seed: SeedGraph, staged: ReturnType<typeof stageEdge>) {
++  const after: GraphRow = { ...staged.permit, last_event_id: staged.eventId };
++  const record: GraphRow = { ...staged.record }, invocation: GraphRow = { ...seed.invocation,
++    head_event_no: staged.number, head_event_id: staged.eventId };
++  let type = 'CANDIDATE_PREPARED';
++  if (edge.name === 'creator adapter') {
++    type = 'ADAPTER_ADMISSION_REFUSED';
++    Object.assign(invocation,{ adapter_capture_admitted: 0, disposition: 'ADMISSION_REFUSED',
++      capture_fact: 'NOT_ADMITTED', storage_status: 'NONE', reserve_record: 0, reserve_ride: 0, reserved_payload_bytes: 0 });
++  } else if (edge.name === 'owner active state') {
++    type = 'OUTCOME_UNKNOWN_RECORDED';
++    Object.assign(after,{ state: 'UNRESOLVED', block_reason: 'STORAGE_UNKNOWN' });
++    invocation.disposition = 'UNKNOWN_INVOCATION_OUTCOME';
++  } else if (edge.name === 'owner confirmed phase' || edge.name === 'publication event') {
++    type = 'PUBLICATION_COMMITTED'; after.last_confirmed_phase = 'PUBLISHED';
++    record.publication_event_id = staged.eventId;
++    Object.assign(invocation,{ storage_status: 'PUBLISHED', receipt_record_id: record.id,
++      receipt_commit_id: record.commit_id, receipt_ordinal: 1, receipt_length: seed.payload.length });
++  }
++  writeGraph(db,'invocation_evidence',graphEvent(invocation,staged.number,type,staged.permit,after));
++  writeGraph(db,'permits',after,true);
++  if (edge.name !== 'creator adapter') writeGraph(db,'records',record,true);
++  writeGraph(db,'invocations',invocation,true);
++  assert.equal(rows(db,'SELECT row_projection FROM permits',1)[0].row_projection,projection('permits',after));
++  assert.equal(rows(db,'SELECT row_projection FROM invocations',1)[0].row_projection,projection('invocations',invocation));
++}
++function assertResolvedGraph(db: Db, edge: Edge) {
++  assert.deepEqual(rows(db,'PRAGMA foreign_key_check',1),[]);
++  const snapshot = fullGraph(db), child = snapshot[edge.table][0];
++  assert.ok(edge.columns.every(column => child[column] !== null),'NO_NULL_TUPLE_BYPASS');
++  assert.equal(snapshot[edge.parent].filter(parent =>
++    edge.columns.every((column,n) => child[column] === parent[edge.parentColumns[n]])).length,1);
++  for (const table of Object.keys(V2_COLUMNS)) assert.equal(snapshot[table].length,
++    table === 'invocation_evidence' ? (edge.name === 'creator adapter' ? 2 : 3) :
++    table === 'records' && edge.name === 'creator adapter' ? 0 : 1, 'EXACT_ROW_COUNT:'+table);
++  assert.equal(snapshot.meta[0].next_namespace,1); assert.equal(snapshot.meta[0].next_publication,1);
++  assert.deepEqual(snapshot.invocation_evidence.map(r => r.event_no),edge.name === 'creator adapter' ? [1,2] : [1,2,3]);
++  return snapshot;
++}
++for (const edge of FIVE_EDGES) for (const failureFirst of [false,true]) {
++  test(`R5 five-edge: ${edge.name} / ${failureFirst ? 'rollback and exact retry' : 'resolved COMMIT'}`, () =>
++    witnessedFixture(`${edge.name}/${failureFirst ? 'rollback-retry' : 'resolved'}`, (db,openObserver) => {
++      foreignKeysOn(db);
++      const seed = seedGraph(db,edge), mapped = mapEdge(db,edge), observer = openObserver();
++      withInspectionCleanup(() => {
++        const baseline = fullGraph(observer);
++        if (failureFirst) {
++          db.exec('BEGIN IMMEDIATE'); stageEdge(db,edge,seed); pendingEdge(db,edge,mapped.fkid);
++          assert.deepEqual(fullGraph(observer),baseline);
++          fkFailure('COMMIT '+edge.name,() => db.exec('COMMIT'));
++          pendingEdge(db,edge,mapped.fkid); assert.deepEqual(fullGraph(observer),baseline);
++          db.exec('ROLLBACK');
++          assert.deepEqual(rows(db,'PRAGMA foreign_key_check',1),[]);
++          assert.deepEqual(fullGraph(db),baseline); assert.deepEqual(fullGraph(observer),baseline);
++          console.info('R5_EDGE_ROLLBACK '+JSON.stringify({ edge: edge.name, fullDatabaseRestored: true }));
++        }
++        const intended = graphTransaction(db,() => {
++          const staged = stageEdge(db,edge,seed); pendingEdge(db,edge,mapped.fkid);
++          assert.deepEqual(fullGraph(observer),baseline);
++          resolveEdge(db,edge,seed,staged);
++          const state = assertResolvedGraph(db,edge);
++          assert.deepEqual(fullGraph(observer),baseline,'NO_UNCOMMITTED_EFFECT_ON_READ_ONLY_OBSERVER');
++          return state;
++        });
++        assert.deepEqual(fullGraph(observer),intended);
++        assertResolvedGraph(observer,edge);
++        console.info('R5_EDGE_COMMIT '+JSON.stringify({ edge: edge.name, failureFirst,
++          observedStateSHA256: createHash('sha256').update(JSON.stringify(intended)).digest('hex'),
++          rowCounts: Object.fromEntries(Object.entries(intended).map(([table,data]) => [table,data.length])),
++          exactRetryIds: intended.invocation_evidence.map(r => r.event_id),
++          baselineMeta: baseline.meta, committedMeta: intended.meta, operationallyAccepted: false }));
++      },() => observer.close());
++    }));
++}

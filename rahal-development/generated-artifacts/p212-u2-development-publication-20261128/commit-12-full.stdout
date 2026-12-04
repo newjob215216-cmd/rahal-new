@@ -1,0 +1,216 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c b/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
+index fbad10d..ac1c2af 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
+@@ -27,7 +27,7 @@ SQLITE_EXTENSION_INIT1
+ typedef struct {
+   sqlite3 *db;sqlite3_stmt *stmt;unsigned p,width,expected,count;
+   uint64_t bytes,rows,cells;int state,failed,refs,mainSchema;
+-  int finalizeError,finalizing,destroying; /* private volatile Reader state only */
++  int stepResult,finalizeResult,finalizeError,finalizing,destroying; /* private volatile state */
+   uint64_t preflightBytes,preflightRows;
+   sqlite3_int64 changes;A24Sha hash;
+   unsigned char row[ROWMAX];
+@@ -85,12 +85,21 @@ static int storage(unsigned p,unsigned c,int kind){
+ }
+ static int finalize_statement28(Reader *s){
+   sqlite3_stmt *owned=s->stmt;
++  int evaluation=s->stepResult;
+   s->stmt=NULL; /* Consume ownership BEFORE SQLite may invoke callbacks. */
+   if(owned){
+     s->finalizing=1;
+     int rc=sqlite3_finalize(owned);
+     s->finalizing=0;
+-    if(rc!=SQLITE_OK&&!s->finalizeError)s->finalizeError=rc;
++    s->finalizeResult=rc;
++    /* finalize destroys the statement even when it reports its last
++     * evaluation error. Primary/extended forms of that error are not a
++     * second cleanup failure. An unexpected return remains terminal, but
++     * is NOT evidence that the detached statement is still allocated. */
++    int evaluationFailed=evaluation!=SQLITE_OK&&evaluation!=SQLITE_ROW&&evaluation!=SQLITE_DONE;
++    if(evaluationFailed)s->failed=1;
++    if(rc!=SQLITE_OK&&(!evaluationFailed||(rc&255)!=(evaluation&255))&&
++      !s->finalizeError)s->finalizeError=rc;
+   }
+   if(s->finalizeError)s->failed=1;
+   return s->finalizeError;
+@@ -98,8 +107,8 @@ static int finalize_statement28(Reader *s){
+ static void fail(sqlite3_context *c,Reader *s,const char *why){
+   s->failed=1;
+   (void)finalize_statement28(s);
+-  /* Preserve the operation error. Private cleanup separately reports any
+-   * sticky finalization error, allowing JS to retain both failures. */
++  /* Preserve the operation error; cleanup reports only an unexpected
++   * finalization result, never a duplicate of that evaluation error. */
+   sqlite3_result_error(c,why,-1);
+ }
+ static int consistent(Reader *s){
+@@ -242,13 +251,14 @@ static void next(sqlite3_context *c,int argc,sqlite3_value **argv){
+   for(;;){
+     if(s->p==86){s->state=3;sqlite3_result_null(c);return;}
+     if(!s->stmt){
++      s->stepResult=SQLITE_OK; /* New, unevaluated statement. */
+       char sql[512];const char *tail=NULL;
+       if(!query(s->p,sql,&s->width,&s->expected,s->mainSchema)||
+         sqlite3_prepare_v3(s->db,sql,-1,0,&s->stmt,&tail)!=SQLITE_OK||!s->stmt||!tail||*tail||
+         sqlite3_column_count(s->stmt)!=(int)s->width){fail(c,s,"A28_CATALOG_PREPARE");return;}
+       s->count=0;put(s->row,s->p,4);put(s->row+4,s->width,2);put(s->row+6,0,2);put(s->row+8,s->expected,4);send_row28(c,s,12);return;
+     }
+-    int rc=sqlite3_step(s->stmt);
++    int rc=sqlite3_step(s->stmt);s->stepResult=rc;
+     if(rc==SQLITE_DONE){
+       if(s->count!=s->expected){fail(c,s,"A28_INCOMPLETE_PROJECTION");return;}
+       if(finalize_statement28(s)!=SQLITE_OK||s->failed){
+@@ -317,6 +327,12 @@ static void cleanup28(sqlite3_context *c,int argc,sqlite3_value **argv){
+   if(finalize_statement28(s)!=SQLITE_OK){
+     sqlite3_result_error(c,"A28_STATEMENT_FINALIZE",-1);return;
+   }
++  /* SQLite/profile callbacks may re-enter after the entry check. Abort
++   * consumes ownership, not failure state; normal completion must still
++   * satisfy the completed Reader invariant after all cleanup callbacks. */
++  if(!aborting&&(!consistent(s)||s->failed||s->state!=4||s->stmt)){
++    fail(c,s,"A28_READER_NOT_COMPLETED");return;
++  }
+   sqlite3_result_int(c,1);
+ }
+ static void destroy(void *value){
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/rowReaderCleanup.node.test.c b/artifacts/rahal/lib/rawEvidence/persistence/rowReaderCleanup.node.test.c
+index 96553b0..19d452a 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/rowReaderCleanup.node.test.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/rowReaderCleanup.node.test.c
+@@ -14,7 +14,7 @@ SQLITE_EXTENSION_INIT1
+ struct sqlite3_context { void *owner; int kind,value; const char *error; };
+ struct sqlite3_value { int value; };
+ static int live,finalized,finalize_rc,step_rc,blobs,texts,nulls,reenter;
+-static int inventory_steps;
++static int inventory_steps,last_step,reenter_profile;
+ static Reader *active_reader;
+ static sqlite3_stmt *const statement=(sqlite3_stmt *)(uintptr_t)1;
+ static sqlite3 *const database=(sqlite3 *)(uintptr_t)2;
+@@ -27,14 +27,21 @@ static int api_auto(sqlite3 *db){assert(db==database);return 0;}
+ static sqlite3_int64 api_changes(sqlite3 *db){assert(db==database);return 0;}
+ static int api_limit(sqlite3 *db,int id,int value){
+   assert(db==database&&value==-1);
++  if(reenter_profile){
++    reenter_profile=0;
++    sqlite3_context nested={.owner=active_reader};
++    sqlite3_value aborting={.value=1};sqlite3_value *args[]={&aborting};
++    cleanup28(&nested,1,args);
++    assert(nested.kind==1&&active_reader->failed);
++  }
+   for(unsigned i=0;i<sizeof(catalog_limits38)/sizeof(catalog_limits38[0]);i++)
+     if(catalog_limits38[i].id==id)return catalog_limits38[i].maximum;
+   assert(0);return -1;
+ }
+ static int api_step(sqlite3_stmt *s){
+   assert(s==statement&&live);
+-  if(inventory_steps>=0)return inventory_steps++?SQLITE_DONE:SQLITE_ROW;
+-  return step_rc;
++  last_step=inventory_steps>=0?(inventory_steps++?SQLITE_DONE:SQLITE_ROW):step_rc;
++  return last_step;
+ }
+ static int api_config(sqlite3 *db,int option,...){
+   (void)option;assert(db==database);
+@@ -44,7 +51,7 @@ static int api_config(sqlite3 *db,int option,...){
+ static int api_prepare(sqlite3 *db,const char *sql,int n,unsigned flags,
+  sqlite3_stmt **out,const char **tail){
+   (void)n;(void)flags;assert(db==database&&strstr(sql,"SELECT count(*)"));
+-  assert(!live);live=1;*out=statement;if(tail)*tail="";return SQLITE_OK;
++  assert(!live);live=1;last_step=SQLITE_OK;*out=statement;if(tail)*tail="";return SQLITE_OK;
+ }
+ static int api_column_small(sqlite3_stmt *s,int col){
+   const int values[]={63,9,54,0,0};assert(s==statement&&col>=0&&col<5);return values[col];
+@@ -60,6 +67,11 @@ static void api_text(sqlite3_context *c,const char *p,int n,void (*d)(void *)){
+ static void api_null(sqlite3_context *c){nulls++;c->kind=4;}
+ static int api_finalize(sqlite3_stmt *s){
+   assert(s==statement&&live);assert(active_reader->stmt==NULL);
++  /* Documented default: destruction returns the last evaluation error,
++   * including an extended code. Overrides below are explicit fault injection,
++   * NOT an assumption that failed step normally finalizes with SQLITE_OK. */
++  int evaluated_error=last_step!=SQLITE_OK&&last_step!=SQLITE_ROW&&last_step!=SQLITE_DONE;
++  int result=finalize_rc<0?(evaluated_error?last_step:SQLITE_OK):finalize_rc;
+   live=0;finalized++;
+   if(reenter==1){reenter=0;destroy(active_reader);}
+   else if(reenter==2){
+@@ -68,8 +80,11 @@ static int api_finalize(sqlite3_stmt *s){
+     sqlite3_value value={.value=1};sqlite3_value *args[]={&value};
+     cleanup28(&nested,1,args);
+     assert(nested.kind==-1); /* no successful reentrant completion */
++    assert(active_reader->failed&&active_reader->refs==1&&active_reader->stmt==NULL);
++    finish(&nested,0,NULL);assert(nested.kind==-1);
++    next(&nested,0,NULL);assert(nested.kind==-1);
+   }
+-  return finalize_rc;
++  return result;
+ }
+ static sqlite3_api_routines api;
+ static sqlite3_context setup(int has_statement){
+@@ -79,7 +94,8 @@ static sqlite3_context setup(int has_statement){
+   active_reader->state=2;active_reader->width=1;active_reader->expected=1;
+   a24sha_init(&active_reader->hash);
+   active_reader->stmt=has_statement?statement:NULL;
+-  live=has_statement;finalized=0;finalize_rc=SQLITE_OK;step_rc=SQLITE_ROW;
++  live=has_statement;finalized=0;finalize_rc=-1;step_rc=SQLITE_ROW;
++  last_step=SQLITE_OK;reenter_profile=0;
+   inventory_steps=-1;
+   blobs=texts=nulls=reenter=0;
+   return (sqlite3_context){.owner=active_reader};
+@@ -109,7 +125,27 @@ int main(void){
+   c=setup(1);step_rc=SQLITE_ERROR;
+   next(&c,0,NULL);assert(c.kind==-1&&!live&&finalized==1);
+   assert(!strcmp(c.error,"A28_EXTRA_OR_INVALID_ROW"));
+-  cleanup(&c,1);assert(c.kind==1&&finalized==1);cases++;
++  const char *operation_error=c.error;
++  assert(active_reader->stepResult==SQLITE_ERROR&&active_reader->finalizeResult==SQLITE_ERROR);
++  assert(active_reader->failed&&active_reader->finalizeError==SQLITE_OK);
++  cleanup(&c,1);assert(c.kind==1&&finalized==1&&!live);
++  cleanup(&c,1);assert(c.kind==1&&finalized==1);
++  assert(!strcmp(operation_error,"A28_EXTRA_OR_INVALID_ROW"));
++  finish(&c,0,NULL);assert(c.kind==-1&&texts==0);
++  destroy(active_reader);destroy(active_reader);assert(finalized==1);cases++;
++
++  c=setup(1);step_rc=SQLITE_IOERR_READ;
++  next(&c,0,NULL);assert(c.kind==-1&&finalized==1&&!live);
++  assert(active_reader->stepResult==SQLITE_IOERR_READ&&active_reader->finalizeResult==SQLITE_IOERR_READ);
++  cleanup(&c,1);assert(c.kind==1&&active_reader->failed&&finalized==1);cases++;
++
++  c=setup(1);step_rc=SQLITE_IOERR;finalize_rc=SQLITE_IOERR_READ;
++  next(&c,0,NULL);assert(c.kind==-1&&finalized==1);
++  cleanup(&c,1);assert(c.kind==1&&active_reader->finalizeError==0);cases++;
++
++  c=setup(1);step_rc=SQLITE_IOERR_READ;finalize_rc=SQLITE_IOERR;
++  next(&c,0,NULL);assert(c.kind==-1&&finalized==1);
++  cleanup(&c,1);assert(c.kind==1&&active_reader->failed);cases++;
+ 
+   c=setup(1);step_rc=SQLITE_DONE;active_reader->count=1;active_reader->p=85;
+   next(&c,0,NULL);assert(nulls==1&&finalized==1&&!live);
+@@ -145,6 +181,29 @@ int main(void){
+   c=setup(1);step_rc=SQLITE_DONE;active_reader->count=1;reenter=2;
+   next(&c,0,NULL);assert(c.kind==-1&&nulls==0&&finalized==1);cases++;
+ 
++  /* A completed production Reader has no statement. Injecting a stale owned
++   * statement violates that invariant: normal cleanup must reject it, even
++   * when teardown invokes the reentrant callback. This is NOT a reachable
++   * valid-completion/finalize witness; the pre-existing guard prevents that. */
++  c=setup(1);active_reader->state=4;reenter=2;
++  cleanup(&c,0);
++  assert(c.kind==-1&&active_reader->failed&&!live&&finalized==1);
++  assert(texts==0&&blobs==0&&nulls==0&&active_reader->refs==1);
++  cleanup(&c,1);destroy(active_reader);destroy(active_reader);
++  assert(finalized==1);cases++;
++
++  /* Valid completed state, with an actual nested callback during profile
++   * readback. Entry validation began before the callback set failed. The
++   * new post-finalization check must not report successful normal cleanup. */
++  c=setup(0);active_reader->state=4;reenter_profile=1;
++  cleanup(&c,0);
++  assert(c.kind==-1&&active_reader->failed&&finalized==0);
++  assert(texts==0&&blobs==0&&nulls==0&&active_reader->refs==1);cases++;
++
++  c=setup(0);active_reader->state=4;
++  cleanup(&c,0);assert(c.kind==1&&!active_reader->failed&&finalized==0);
++  assert(texts==0&&blobs==0&&nulls==0);cases++;
++
+   c=setup(1);reenter=1;destroy(active_reader);
+   destroy(active_reader);assert(finalized==1&&!live&&active_reader->refs==0);cases++;
+ 

@@ -1,0 +1,44 @@
+/** One registration-only anchor per process. It never receives RAHAL data.
+ * Native authentication/registration must succeed inside the initializer.
+ * Selecting a file URI later does not constitute proof of that authority. */
+import {Database} from 'node:sqlite';
+import {createHash} from 'node:crypto';
+import {readFileSync,realpathSync,lstatSync} from 'node:fs';
+import {isAbsolute} from 'node:path';
+
+type AnchorState='unused'|'loading'|'closed'|'quarantined';
+let state:AnchorState='unused';
+let installed:Readonly<{path:string;digest:string}>|undefined;
+let retained:Database|undefined;
+export function registerGuardianAnchor413(path:string,digest:string):void{
+  if(state==='closed'&&installed?.path===path&&installed.digest===digest)return;
+  if(state!=='unused')throw new Error('A413_SINGLE_REGISTRATION_ANCHOR_OR_QUARANTINE');
+  if(!isAbsolute(path)||realpathSync(path)!==path||!lstatSync(path).isFile()||
+    !/^[a-f0-9]{64}$/.test(digest)||
+    createHash('sha256').update(readFileSync(path)).digest('hex')!==digest)
+    throw new Error('A413_REGISTRATION_IMAGE_IDENTITY');
+  state='loading';
+  let failure:unknown;
+  try{
+    retained=new Database(':memory:',{
+      allowExtension:true,defensive:true,enableDoubleQuotedStringLiterals:false,
+    });
+    // The exact existing entry receives node:sqlite's own API table. It must
+    // return permanent-load status only after real native host registration.
+    retained.loadExtension(path,'sqlite3_catalogreader28_init');
+    retained.enableLoadExtension(false);
+  }catch(error){failure=error;}
+  // Even failed initialization must attempt disable and close. Never create
+  // a second anchor after uncertainty, and never substitute a file database.
+  if(retained){
+    try{retained.enableLoadExtension(false);}catch(error){failure??=error;}
+    try{retained.close();retained=undefined;}catch(error){failure??=error;}
+  }
+  if(failure!==undefined||retained){
+    state='quarantined';
+    throw failure??new Error('A413_ANCHOR_CLOSE_UNCERTAIN');
+  }
+  // A permanent extension image is still a charged process-lifetime DSO.
+  // This state does not grant application admission or release capacity.
+  installed=Object.freeze({path,digest});state='closed';
+}

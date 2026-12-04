@@ -1,0 +1,531 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/catalogAcquireA28.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/catalogAcquireA28.node.ts
+index f35f72b..9ba2aad 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/catalogAcquireA28.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/catalogAcquireA28.node.ts
+@@ -29,6 +29,8 @@ export function acquirePrivateRowBody28(db:PrivateRowReader28){
+   assertU2Phase28(U2_CATALOG_PHASE28);
+   insist(scalar(db,'SELECT a421_catalog_profile() AS v')===1,
+     'A421_READONLY_MAIN_AND_ZERO_ATTACH_REQUIRED');
++  let completed=false;
++  return withInspectionCleanup(()=>{
+   insist(scalar(db,'SELECT a28_catalog_begin() AS v')===CATALOG_BOUNDS28.rowBytes,'A28_NATIVE_PROFILE');
+   // One fixed arena, no collection of rows and no .all(). Native limits apply
+   // before JS receives each row; this alone is NOT global engine heap proof.
+@@ -60,8 +62,15 @@ export function acquirePrivateRowBody28(db:PrivateRowReader28){
+   // FKs/actions and SQL timing all compare against retained static contracts.
+   const comparison=compareBoundedV2(observation,'U2_PRE_ENFORCEMENT');
+   insist(comparison.status==='BASELINE_MATCH','A28_PHYSICAL_CATALOG_INCOMPATIBLE');
+-  return Object.freeze({observation,comparison,phase:U2_CATALOG_PHASE28,receipt,
++  const result=Object.freeze({observation,comparison,phase:U2_CATALOG_PHASE28,receipt,
+     memoryAdmission:'UNPROVED' as const,applicationAdmission:'CLOSED' as const});
++  completed=true;
++  return result;
++  // Private one-shot Reader teardown, not connection/lease/provider release.
++  // Arm before begin(): even get()/statement.close() can throw after effects.
++  // Only successful validation selects normal cleanup; every other exit aborts.
++  },()=>insist(scalar(db,`SELECT a28_catalog_cleanup(${completed?0:1}) AS v`)===1,
++    'A28_NATIVE_CLEANUP'));
+ }
+ /** Structural graph remains refused by the protected maximum-live guard.
+  * Never turn the binary reader's successful bounded rows into heap admission. */
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c b/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
+index 9198c4b..fbad10d 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
+@@ -27,6 +27,7 @@ SQLITE_EXTENSION_INIT1
+ typedef struct {
+   sqlite3 *db;sqlite3_stmt *stmt;unsigned p,width,expected,count;
+   uint64_t bytes,rows,cells;int state,failed,refs,mainSchema;
++  int finalizeError,finalizing,destroying; /* private volatile Reader state only */
+   uint64_t preflightBytes,preflightRows;
+   sqlite3_int64 changes;A24Sha hash;
+   unsigned char row[ROWMAX];
+@@ -82,11 +83,28 @@ static int storage(unsigned p,unsigned c,int kind){
+     default:return c==1||c==3?kind==SQLITE_TEXT:kind==SQLITE_INTEGER;
+   }
+ }
++static int finalize_statement28(Reader *s){
++  sqlite3_stmt *owned=s->stmt;
++  s->stmt=NULL; /* Consume ownership BEFORE SQLite may invoke callbacks. */
++  if(owned){
++    s->finalizing=1;
++    int rc=sqlite3_finalize(owned);
++    s->finalizing=0;
++    if(rc!=SQLITE_OK&&!s->finalizeError)s->finalizeError=rc;
++  }
++  if(s->finalizeError)s->failed=1;
++  return s->finalizeError;
++}
+ static void fail(sqlite3_context *c,Reader *s,const char *why){
+-  s->failed=1;if(s->stmt){sqlite3_finalize(s->stmt);s->stmt=NULL;}sqlite3_result_error(c,why,-1);
++  s->failed=1;
++  (void)finalize_statement28(s);
++  /* Preserve the operation error. Private cleanup separately reports any
++   * sticky finalization error, allowing JS to retain both failures. */
++  sqlite3_result_error(c,why,-1);
+ }
+ static int consistent(Reader *s){
+-  return !s->failed&&!sqlite3_get_autocommit(s->db)&&sqlite3_total_changes64(s->db)==s->changes&&
++  return s->db&&s->refs>0&&!s->finalizing&&!s->destroying&&
++    !s->failed&&!sqlite3_get_autocommit(s->db)&&sqlite3_total_changes64(s->db)==s->changes&&
+     catalog_limits38_profile(s->db,0,s->mainSchema?0:1)&&
+     (!s->mainSchema||sqlite3_db_readonly(s->db,"main")==1);
+ }
+@@ -175,7 +193,7 @@ static int preflight407(Reader *s){
+ }
+ static void begin(sqlite3_context *c,int argc,sqlite3_value **argv){
+   (void)argc;(void)argv;Reader *s=sqlite3_user_data(c);
+-  if(s->failed||s->state||sqlite3_get_autocommit(s->db)){fail(c,s,"A28_PRIVATE_READ_TRANSACTION_REQUIRED");return;}
++  if(!s->db||s->refs<=0||s->failed||s->state||sqlite3_get_autocommit(s->db)){fail(c,s,"A28_PRIVATE_READ_TRANSACTION_REQUIRED");return;}
+   /* Bounds precede statement preparation/row stepping. These do not prove
+    * complete SQLite heap admission; requireA22MemoryAdmission stays intact. */
+   if(!catalog_limits38_profile(s->db,0,s->mainSchema?0:1)||
+@@ -202,7 +220,7 @@ static void begin(sqlite3_context *c,int argc,sqlite3_value **argv){
+   int inventory_ok=sqlite3_step(inventory)==SQLITE_ROW&&sqlite3_column_int(inventory,0)==63&&
+     sqlite3_column_int(inventory,1)==9&&sqlite3_column_int(inventory,2)==54&&
+     sqlite3_column_int(inventory,3)==0&&sqlite3_column_int(inventory,4)==0&&sqlite3_step(inventory)==SQLITE_DONE;
+-  sqlite3_finalize(inventory);
++  if(sqlite3_finalize(inventory)!=SQLITE_OK)inventory_ok=0;
+   if(!inventory_ok){fail(c,s,"A34_EXACT_PHYSICAL_INVENTORY");return;}
+   if(!preflight407(s)){fail(c,s,"A407_PREMATERIALIZATION_CATALOG_BOUND");return;}
+   s->changes=sqlite3_total_changes64(s->db);s->state=1;a24sha_init(&s->hash);sqlite3_result_int(c,ROWMAX);
+@@ -233,7 +251,10 @@ static void next(sqlite3_context *c,int argc,sqlite3_value **argv){
+     int rc=sqlite3_step(s->stmt);
+     if(rc==SQLITE_DONE){
+       if(s->count!=s->expected){fail(c,s,"A28_INCOMPLETE_PROJECTION");return;}
+-      sqlite3_finalize(s->stmt);s->stmt=NULL;s->p++;continue;
++      if(finalize_statement28(s)!=SQLITE_OK||s->failed){
++        fail(c,s,"A28_STATEMENT_FINALIZE");return;
++      }
++      s->p++;continue;
+     }
+     if(rc!=SQLITE_ROW||s->count>=s->expected||s->rows>=8192){fail(c,s,"A28_EXTRA_OR_INVALID_ROW");return;}
+     unsigned at=0;
+@@ -277,8 +298,33 @@ static void finish(sqlite3_context *c,int argc,sqlite3_value **argv){
+   if(n<0||n>=(int)sizeof(receipt)){fail(c,s,"A28_RECEIPT_BOUND");return;}
+   sqlite3_result_text(c,receipt,n,SQLITE_TRANSIENT);
+ }
++/* Only this Reader's internal statement is consumed. No transaction, VFS,
++ * reservation, lease, descriptor or provider obligation is released here. */
++static void cleanup28(sqlite3_context *c,int argc,sqlite3_value **argv){
++  Reader *s=sqlite3_user_data(c);
++  if(!s->db||s->refs<=0||s->destroying||s->finalizing){
++    s->failed=1;sqlite3_result_error(c,"A28_READER_CLEANUP_UNAVAILABLE",-1);return;
++  }
++  if(argc!=1||sqlite3_value_type(argv[0])!=SQLITE_INTEGER||
++    (sqlite3_value_int(argv[0])!=0&&sqlite3_value_int(argv[0])!=1)){
++    fail(c,s,"A28_READER_CLEANUP_ARGUMENT");return;
++  }
++  int aborting=sqlite3_value_int(argv[0]);
++  if(aborting)s->failed=1; /* Irreversible; next/finish/begin cannot resume. */
++  else if(!consistent(s)||s->state!=4||s->stmt){
++    fail(c,s,"A28_READER_NOT_COMPLETED");return;
++  }
++  if(finalize_statement28(s)!=SQLITE_OK){
++    sqlite3_result_error(c,"A28_STATEMENT_FINALIZE",-1);return;
++  }
++  sqlite3_result_int(c,1);
++}
+ static void destroy(void *value){
+-  Reader *s=value;if(--s->refs)return;if(s->stmt)sqlite3_finalize(s->stmt);
++  Reader *s=value;
++  if(s->refs<=0||s->destroying)return;
++  if(--s->refs)return;
++  s->destroying=1;s->failed=1;
++  (void)finalize_statement28(s);
+   memset(s,0,sizeof(*s));atomic_flag_clear_explicit(&reader_claim405,memory_order_release);
+ }
+ /* This is a profile/readback observation, not an admission credential. */
+@@ -423,11 +469,12 @@ int sqlite3_catalogreader28_init(sqlite3 *db,char **error,const sqlite3_api_rout
+     return SQLITE_BUSY;
+   Reader *s=&reader_arena405;memset(s,0,sizeof(*s));s->db=db;s->refs=1;s->mainSchema=mainSchema;
+   const char *names[]={"a28_catalog_begin","a28_catalog_next","a28_catalog_finish",
+-    "a421_catalog_profile","a421_catalog_shared"};
+-  void (*functions[])(sqlite3_context*,int,sqlite3_value**)={begin,next,finish,profile421,shared421};
++    "a421_catalog_profile","a421_catalog_shared","a28_catalog_cleanup"};
++  void (*functions[])(sqlite3_context*,int,sqlite3_value**)={begin,next,finish,profile421,shared421,cleanup28};
+   for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);i++){
+-    s->refs++;int rc=sqlite3_create_function_v2(db,names[i],0,SQLITE_UTF8|SQLITE_DIRECTONLY,s,functions[i],0,0,destroy);
+-    if(rc!=SQLITE_OK){for(unsigned j=0;j<i;j++)sqlite3_create_function_v2(db,names[j],0,SQLITE_UTF8,0,0,0,0,0);destroy(s);return rc;}
++    int arity=functions[i]==cleanup28?1:0;
++    s->refs++;int rc=sqlite3_create_function_v2(db,names[i],arity,SQLITE_UTF8|SQLITE_DIRECTONLY,s,functions[i],0,0,destroy);
++    if(rc!=SQLITE_OK){for(unsigned j=0;j<i;j++)sqlite3_create_function_v2(db,names[j],functions[j]==cleanup28?1:0,SQLITE_UTF8,0,0,0,0,0);destroy(s);return rc;}
+   }
+   if(mainSchema){
+     int trusted=1,defensive=0,extensionEnabled=1;
+@@ -440,7 +487,7 @@ int sqlite3_catalogreader28_init(sqlite3 *db,char **error,const sqlite3_api_rout
+       /* Remove installed UDF retainers, then retire the arena. No successful
+        * initializer/Reader receipt is returned after a partial installation. */
+       for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);i++)
+-        sqlite3_create_function_v2(db,names[i],0,SQLITE_UTF8,0,0,0,0,0);
++        sqlite3_create_function_v2(db,names[i],functions[i]==cleanup28?1:0,SQLITE_UTF8,0,0,0,0,0);
+       destroy(s);return SQLITE_AUTH;
+     }
+   }
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/rowReaderCleanup.node.test.ts b/artifacts/rahal/lib/rawEvidence/persistence/rowReaderCleanup.node.test.ts
+new file mode 100644
+index 0000000..0a4c23f
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/rowReaderCleanup.node.test.ts
+@@ -0,0 +1,184 @@
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import { readFileSync } from 'node:fs';
++import { createRequire } from 'node:module';
++import { createHash } from 'node:crypto';
++import { compileFunction, createContext } from 'node:vm';
++import { withInspectionCleanup } from './inspectionCleanup.node.ts';
++import { CATALOG_BOUNDS28 } from './inspectionLimitsA33.node.ts';
++
++// Same maintained-declaration extraction as scalarCleanup.node.test.ts.
++// Execute the real scalar/body/wire lifecycle without importing SQLite or
++// launching a Worker. Data/comparison dependencies are controlled fixtures,
++// not physical-catalog evidence. Native callbacks have a separate C fixture.
++const ts: typeof import('typescript') =
++  createRequire(new URL('../../../../../package.json', import.meta.url))('typescript');
++const source = readFileSync(new URL('./catalogAcquireA28.node.ts', import.meta.url), 'utf8');
++const parsed = ts.createSourceFile('catalogAcquireA28.node.ts', source, ts.ScriptTarget.Latest, true);
++const names = new Set(['scalar', 'nativeWire28', 'acquirePrivateRowBody28', 'acquirePrivateRowWire28']);
++const nodes = parsed.statements.filter(node =>
++  ts.isFunctionDeclaration(node) ? !!node.name && names.has(node.name.text) :
++    ts.isVariableStatement(node) && node.declarationList.declarations.some(
++      d => ts.isIdentifier(d.name) && names.has(d.name.text)));
++assert.equal(nodes.length, names.size);
++const maintained = nodes.map(n => n.getText(parsed)).join('\n');
++const compiled = ts.transpileModule(maintained, {
++  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
++  reportDiagnostics: true,
++});
++assert.equal(compiled.diagnostics?.length ?? 0, 0);
++assert.doesNotMatch(compiled.outputText, /\brequire\s*\(/);
++
++function fixture(fault: { at?: string; primary?: unknown; cleanup?: unknown;
++  cleanupFails?: boolean; omitCleanup?: boolean; cleanupCloseFails?: boolean;
++  cleanupClose?: unknown } = {}) {
++  const events: string[] = [];
++  let live = false, chunks = 0, finalizations = 0, completed = false;
++  const chunk = new Uint8Array([1]);
++  const frames = CATALOG_BOUNDS28.projections + 1;
++  const receipt = JSON.stringify({ abi: 'RAHAL28/ROW-BODY/1', bodyBytes: frames,
++    rows: 1, cells: 1, projections: 86,
++    sha256: createHash('sha256').update(new Uint8Array(frames).fill(1)).digest('hex') });
++  const step = (at: string) => {
++    events.push(at);
++    if (fault.at === at) throw fault.primary;
++  };
++  const db = {
++    prepare(sql: string) {
++      const op = sql.includes('cleanup(1)') ? 'abort' : sql.includes('cleanup(0)') ? 'cleanup' :
++        sql.includes('profile') ? 'profile' : sql.includes('begin') ? 'begin' :
++          sql.includes('next') ? 'next' : 'finish';
++      step('prepare:' + op);
++      return {
++        get() {
++          if (op === 'begin') live = true;
++          if (op === 'abort' || op === 'cleanup') {
++            if (live) { live = false; finalizations++; events.push('native-finalize'); }
++            if (op === 'abort') completed = false;
++            step(op);
++            if (fault.cleanupFails) throw fault.cleanup;
++            return { v: 1 };
++          }
++          step(op);
++          if (op === 'profile') return { v: 1 };
++          if (op === 'begin') return { v: CATALOG_BOUNDS28.rowBytes };
++          if (op === 'next') {
++            if (chunks++ < frames) return { v: fault.at === 'frame' ? new Uint8Array(0) : chunk };
++            if (live) { live = false; finalizations++; events.push('native-finalize'); }
++            return { v: null };
++          }
++          completed = true;
++          return { v: fault.at === 'receipt' ? '{}' : receipt };
++        },
++        close() {
++          step('statement-close:' + op);
++          if ((op === 'abort' || op === 'cleanup') && fault.cleanupCloseFails)
++            throw fault.cleanupClose;
++        },
++      };
++    },
++    close() {
++      events.push('connection-close');
++      assert.equal(live, false, 'native statement must be finalized before connection close');
++    },
++  };
++  const dependencies = {
++    exports: {}, Buffer, Uint8Array, createHash, CATALOG_BOUNDS28,
++    withInspectionCleanup: fault.omitCleanup ? <T>(use: () => T, cleanup: () => void): T =>
++      // Deliberately omit ONLY the row-reader cleanup in this negative control.
++      // Scalar statement.close() and its own error composition remain real.
++      String(cleanup).includes('a28_catalog_cleanup') ? use() :
++        withInspectionCleanup(use, cleanup) : withInspectionCleanup,
++    insist(value: unknown, message: string) { if (!value) throw new Error(message); },
++    U2_CATALOG_PHASE28: Object.freeze({}),
++    assertU2Phase28() {},
++    BoundedV2PhysicalObservation: { receiver() {
++      return { write() { step('sink-write'); }, end() { step('sink-end'); return {}; } };
++    } },
++    compareBoundedV2() {
++      step('compare');
++      return { status: 'BASELINE_MATCH' };
++    },
++  };
++  const factory = compileFunction(compiled.outputText +
++    '\nreturn {body:acquirePrivateRowBody28,wire:acquirePrivateRowWire28};',
++  Object.keys(dependencies), { parsingContext: createContext(Object.create(null)) });
++  const run = factory(...Object.values(dependencies)) as {
++    body(connection: typeof db): unknown; wire(connection: typeof db): Uint8Array;
++  };
++  return { run: () => run.wire(db), db, events,
++    state: () => ({ live, finalizations, completed }) };
++}
++
++function caught(use: () => unknown): unknown {
++  try { use(); } catch (error) { return error; }
++  assert.fail('expected failure, never a successful capture');
++}
++
++test('normal completion consumes statements before connection close', () => {
++  const f = fixture();
++  const wire = withInspectionCleanup(f.run, () => f.db.close());
++  assert.ok(wire instanceof Uint8Array);
++  assert.deepEqual(f.state(), { live: false, finalizations: 1, completed: true });
++  assert.ok(f.events.indexOf('cleanup') < f.events.indexOf('connection-close'));
++  assert.ok(!f.events.includes('abort'));
++});
++
++for (const at of ['begin', 'next', 'statement-close:begin', 'statement-close:next',
++  'frame', 'receipt', 'finish', 'statement-close:finish', 'sink-write', 'sink-end', 'compare']) {
++  test('failure/early rejection unwinds native capture: ' + at, () => {
++    const primary = new Error('operation:' + at);
++    const f = fixture({ at, primary });
++    const error = caught(() => withInspectionCleanup(f.run, () => f.db.close()));
++    if (at !== 'frame' && at !== 'receipt') assert.equal(error, primary);
++    else assert.match(String(error), /A28_NATIVE_(FRAME_BOUND|RECEIPT)/);
++    assert.equal(f.state().live, false);
++    assert.equal(f.state().finalizations, 1);
++    assert.ok(f.events.indexOf('abort') < f.events.indexOf('connection-close'));
++  });
++}
++
++for (const primary of [false, null, 0, undefined]) {
++  test('preserves false-valued primary with/without cleanup error: ' + String(primary), () => {
++    const f = fixture({ at: 'next', primary });
++    assert.equal(caught(f.run), primary);
++    f.db.close();
++    const secondary = new Error('cleanup');
++    const g = fixture({ at: 'next', primary, cleanupFails: true, cleanup: secondary });
++    const error = caught(g.run);
++    assert.ok(error instanceof AggregateError);
++    assert.deepEqual(error.errors, [primary, secondary]);
++    g.db.close();
++  });
++}
++
++test('cleanup error alone prevents returning an otherwise completed result', () => {
++  const secondary = new Error('cleanup');
++  const f = fixture({ cleanupFails: true, cleanup: secondary });
++  assert.equal(caught(f.run), secondary);
++  assert.equal(f.state().live, false);
++  f.db.close();
++});
++
++test('cleanup statement close error preserves the primary', () => {
++  const f = fixture({ at: 'next', primary: false,
++    cleanupCloseFails: true, cleanupClose: undefined });
++  const error = caught(f.run);
++  assert.ok(error instanceof AggregateError);
++  assert.deepEqual(error.errors, [false, undefined]);
++  f.db.close();
++  const g = fixture({ cleanupCloseFails: true, cleanupClose: null });
++  assert.equal(caught(g.run), null);
++  g.db.close();
++});
++
++test('negative control detects deliberately omitted native cleanup', () => {
++  const f = fixture({ at: 'next', primary: false, omitCleanup: true });
++  assert.equal(caught(f.run), false);
++  assert.equal(f.state().live, true);
++  assert.throws(() => f.db.close(), /must be finalized before connection close/);
++});
++
++test('records exact maintained lifecycle source binding', () => {
++  assert.equal(createHash('sha256').update(maintained).digest('hex').length, 64);
++});
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/rowReaderCleanup.node.test.c b/artifacts/rahal/lib/rawEvidence/persistence/rowReaderCleanup.node.test.c
+new file mode 100644
+index 0000000..96553b0
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/rowReaderCleanup.node.test.c
+@@ -0,0 +1,171 @@
++/* Actual maintained C callbacks with a controlled SQLite API table.
++ * No SQLite engine/library, database open, Guardian, provider, or actor launch.
++ * This is a stub-API unit witness, NOT native SQLite runtime qualification. */
++#define _GNU_SOURCE
++#include <assert.h>
++#include <sqlite3ext.h>
++SQLITE_EXTENSION_INIT1
++#define RAHAL28_EXTENSION_COMBINED
++#ifndef ROW_READER_SOURCE
++#define ROW_READER_SOURCE "catalogReaderA28.node.c"
++#endif
++#include ROW_READER_SOURCE
++
++struct sqlite3_context { void *owner; int kind,value; const char *error; };
++struct sqlite3_value { int value; };
++static int live,finalized,finalize_rc,step_rc,blobs,texts,nulls,reenter;
++static int inventory_steps;
++static Reader *active_reader;
++static sqlite3_stmt *const statement=(sqlite3_stmt *)(uintptr_t)1;
++static sqlite3 *const database=(sqlite3 *)(uintptr_t)2;
++static void *api_user(sqlite3_context *c){return c->owner;}
++static void api_error(sqlite3_context *c,const char *s,int n){(void)n;c->kind=-1;c->error=s;}
++static void api_int(sqlite3_context *c,int value){c->kind=1;c->value=value;}
++static int api_type(sqlite3_value *v){(void)v;return SQLITE_INTEGER;}
++static int api_value(sqlite3_value *v){return v->value;}
++static int api_auto(sqlite3 *db){assert(db==database);return 0;}
++static sqlite3_int64 api_changes(sqlite3 *db){assert(db==database);return 0;}
++static int api_limit(sqlite3 *db,int id,int value){
++  assert(db==database&&value==-1);
++  for(unsigned i=0;i<sizeof(catalog_limits38)/sizeof(catalog_limits38[0]);i++)
++    if(catalog_limits38[i].id==id)return catalog_limits38[i].maximum;
++  assert(0);return -1;
++}
++static int api_step(sqlite3_stmt *s){
++  assert(s==statement&&live);
++  if(inventory_steps>=0)return inventory_steps++?SQLITE_DONE:SQLITE_ROW;
++  return step_rc;
++}
++static int api_config(sqlite3 *db,int option,...){
++  (void)option;assert(db==database);
++  va_list args;va_start(args,option);int value=va_arg(args,int);
++  int *readback=va_arg(args,int *);*readback=value;va_end(args);return SQLITE_OK;
++}
++static int api_prepare(sqlite3 *db,const char *sql,int n,unsigned flags,
++ sqlite3_stmt **out,const char **tail){
++  (void)n;(void)flags;assert(db==database&&strstr(sql,"SELECT count(*)"));
++  assert(!live);live=1;*out=statement;if(tail)*tail="";return SQLITE_OK;
++}
++static int api_column_small(sqlite3_stmt *s,int col){
++  const int values[]={63,9,54,0,0};assert(s==statement&&col>=0&&col<5);return values[col];
++}
++static int api_column_type(sqlite3_stmt *s,int col){assert(s==statement&&col==0);return SQLITE_INTEGER;}
++static sqlite3_int64 api_column_int(sqlite3_stmt *s,int col){assert(s==statement&&col==0);return 0;}
++static void api_blob(sqlite3_context *c,const void *p,int n,void (*d)(void *)){
++  (void)d;assert(p&&n>0);blobs++;c->kind=2;
++}
++static void api_text(sqlite3_context *c,const char *p,int n,void (*d)(void *)){
++  (void)d;assert(p&&n>0);texts++;c->kind=3;
++}
++static void api_null(sqlite3_context *c){nulls++;c->kind=4;}
++static int api_finalize(sqlite3_stmt *s){
++  assert(s==statement&&live);assert(active_reader->stmt==NULL);
++  live=0;finalized++;
++  if(reenter==1){reenter=0;destroy(active_reader);}
++  else if(reenter==2){
++    reenter=0;
++    sqlite3_context nested={.owner=active_reader};
++    sqlite3_value value={.value=1};sqlite3_value *args[]={&value};
++    cleanup28(&nested,1,args);
++    assert(nested.kind==-1); /* no successful reentrant completion */
++  }
++  return finalize_rc;
++}
++static sqlite3_api_routines api;
++static sqlite3_context setup(int has_statement){
++  memset(&reader_arena405,0,sizeof(reader_arena405));
++  active_reader=&reader_arena405;
++  active_reader->db=database;active_reader->refs=1;
++  active_reader->state=2;active_reader->width=1;active_reader->expected=1;
++  a24sha_init(&active_reader->hash);
++  active_reader->stmt=has_statement?statement:NULL;
++  live=has_statement;finalized=0;finalize_rc=SQLITE_OK;step_rc=SQLITE_ROW;
++  inventory_steps=-1;
++  blobs=texts=nulls=reenter=0;
++  return (sqlite3_context){.owner=active_reader};
++}
++static void cleanup(sqlite3_context *c,int aborting){
++  sqlite3_value value={.value=aborting};sqlite3_value *args[]={&value};
++  c->kind=0;c->error=NULL;cleanup28(c,1,args);
++}
++int main(void){
++  api.user_data=api_user;api.result_error=api_error;api.result_int=api_int;
++  api.value_type=api_type;api.value_int=api_value;api.get_autocommit=api_auto;
++  api.total_changes64=api_changes;api.limit=api_limit;api.step=api_step;
++  api.column_type=api_column_type;api.column_int64=api_column_int;
++  api.db_config=api_config;api.prepare_v3=api_prepare;api.column_int=api_column_small;
++  api.result_blob=api_blob;api.result_text=api_text;api.result_null=api_null;
++  api.finalize=api_finalize;sqlite3_api=&api;
++  unsigned cases=0;
++
++  sqlite3_context c=setup(1);
++  next(&c,0,NULL);assert(blobs==1&&live); /* real partial native capture */
++  cleanup(&c,1);assert(c.kind==1&&finalized==1&&!live);
++  cleanup(&c,1);assert(c.kind==1&&finalized==1);
++  finish(&c,0,NULL);assert(c.kind==-1&&texts==0);
++  next(&c,0,NULL);assert(c.kind==-1&&blobs==1);
++  destroy(active_reader);destroy(active_reader);assert(finalized==1);cases++;
++
++  c=setup(1);step_rc=SQLITE_ERROR;
++  next(&c,0,NULL);assert(c.kind==-1&&!live&&finalized==1);
++  assert(!strcmp(c.error,"A28_EXTRA_OR_INVALID_ROW"));
++  cleanup(&c,1);assert(c.kind==1&&finalized==1);cases++;
++
++  c=setup(1);step_rc=SQLITE_DONE;active_reader->count=1;active_reader->p=85;
++  next(&c,0,NULL);assert(nulls==1&&finalized==1&&!live);
++  active_reader->bytes=active_reader->preflightBytes=0;
++  active_reader->rows=active_reader->preflightRows=0;
++  a24sha_init(&active_reader->hash);
++  finish(&c,0,NULL);assert(texts==1&&c.kind==3);
++  cleanup(&c,0);cleanup(&c,0);assert(c.kind==1&&finalized==1);
++  finish(&c,0,NULL);assert(c.kind==-1&&texts==1);
++  destroy(active_reader);assert(finalized==1);cases++;
++
++  c=setup(1);step_rc=SQLITE_DONE;active_reader->count=1;
++  finalize_rc=SQLITE_IOERR;
++  next(&c,0,NULL);assert(c.kind==-1&&nulls==0&&texts==0&&blobs==0);
++  assert(!strcmp(c.error,"A28_STATEMENT_FINALIZE"));
++  cleanup(&c,1);assert(c.kind==-1&&finalized==1);
++  finish(&c,0,NULL);assert(c.kind==-1&&texts==0);cases++;
++
++  c=setup(1);step_rc=SQLITE_ERROR;finalize_rc=SQLITE_IOERR;
++  next(&c,0,NULL);assert(!strcmp(c.error,"A28_EXTRA_OR_INVALID_ROW"));
++  cleanup(&c,1);assert(!strcmp(c.error,"A28_STATEMENT_FINALIZE")&&finalized==1);cases++;
++
++  c=setup(1);finalize_rc=SQLITE_IOERR;
++  cleanup(&c,1);assert(c.kind==-1&&finalized==1&&!live);
++  cleanup(&c,1);assert(c.kind==-1&&finalized==1);cases++;
++
++  c=setup(1);cleanup(&c,0);assert(c.kind==-1&&finalized==1&&!live);
++  finish(&c,0,NULL);assert(c.kind==-1&&texts==0);cases++;
++
++  c=setup(1);reenter=2;cleanup(&c,1);
++  assert(finalized==1&&!live&&texts==0);cases++;
++
++  c=setup(1);step_rc=SQLITE_DONE;active_reader->count=1;reenter=2;
++  next(&c,0,NULL);assert(c.kind==-1&&nulls==0&&finalized==1);cases++;
++
++  c=setup(1);reenter=1;destroy(active_reader);
++  destroy(active_reader);assert(finalized==1&&!live&&active_reader->refs==0);cases++;
++
++  c=setup(1);finalize_rc=SQLITE_IOERR;destroy(active_reader);
++  assert(finalized==1&&!live&&texts==0);destroy(active_reader);assert(finalized==1);cases++;
++
++  c=setup(0);cleanup(&c,1);finish(&c,0,NULL);destroy(active_reader);
++  assert(finalized==0&&texts==0&&c.kind==-1);cases++;
++
++  c=setup(1);finish(&c,0,NULL);assert(c.kind==-1&&!live&&finalized==1);
++  cleanup(&c,1);finish(&c,0,NULL);assert(c.kind==-1&&texts==0&&finalized==1);cases++;
++
++  c=setup(1);destroy(active_reader);finish(&c,0,NULL);
++  cleanup(&c,1);assert(c.kind==-1&&texts==0&&finalized==1);cases++;
++
++  c=setup(1);cleanup(&c,2);assert(c.kind==-1&&!live&&finalized==1);cases++;
++
++  c=setup(0);active_reader->state=0;inventory_steps=0;finalize_rc=SQLITE_IOERR;
++  begin(&c,0,NULL);assert(c.kind==-1&&!live&&finalized==1);
++  assert(!strcmp(c.error,"A34_EXACT_PHYSICAL_INVENTORY")&&active_reader->state==0);cases++;
++
++  printf("PASS %u maintained-C stub-API lifecycle cases; zero SQLite opens\n",cases);
++  return 0;
++}

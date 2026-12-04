@@ -1,0 +1,22 @@
+'use strict';
+// Qualification vocabulary for the existing command boundary, not a Health
+// calculation or new authority policy. Arbitrary notes/OCR are not envelopes.
+const lists={
+ ODOMETER_AUTHORITY_FORBIDDEN:`authenticated measured manufacturer_verified odometer_truth correction_approved adjudicated winner health_mileage physical_mileage authority authoritative authorityStatus authority_status verificationAuthority verification_authority verificationStatus verification_status verified isVerified is_verified verifiedBy verified_by verifiedAt verified_at verifier verifierId verifier_id odometerAuthority odometer_authority mileageAuthority mileage_authority authoritativeCurrentMileage authoritative_current_mileage mileageProvenance mileage_provenance odometerProvenance odometer_provenance mileageVerification mileage_verification odometerVerification odometer_verification mileageAuthorityStatus mileage_authority_status odometerAuthorityStatus odometer_authority_status verifiedMileage verified_mileage verifiedOdometer verified_odometer authoritativeMileage authoritative_mileage acceptedMileage accepted_mileage correctionStatus correction_status mileageVerifiedBy mileage_verified_by mileageVerifiedAt mileage_verified_at`,
+ MEASUREMENT_ADJUDICATION_FORBIDDEN:`measurementAdjudication measurement_adjudication adjudication adjudicationStatus adjudication_status adjudicationState adjudication_state adjudicationPending adjudication_pending adjudicationNotEstablished adjudication_not_established adjudicatedAt adjudicated_at adjudicatedBy adjudicated_by measurementAuthority measurement_authority measurementAuthorityStatus measurement_authority_status authoritativeMeasurement authoritative_measurement authoritativeMeasurementStatus authoritative_measurement_status authoritativeMeasurementState authoritative_measurement_state isAuthoritativeMeasurement is_authoritative_measurement measurementStatus measurement_status measurementVerification measurement_verification resolvedConflict resolved_conflict resolvedConflictState resolved_conflict_state conflictResolution conflict_resolution conflictStatus conflict_status conflictState conflict_state resolvedConflictStatus resolved_conflict_status resolvedValue resolved_value resolvedBy resolved_by resolvedAt resolved_at verifierIdentity verifier_identity approverIdentity approver_identity measurementVerifier measurement_verifier measurementVerifiedBy measurement_verified_by approver approverId approver_id approvedBy approved_by approvedAt approved_at`,
+ HEALTH_ELIGIBILITY_FORBIDDEN:`manifest canonicalManifest canonical_manifest healthInputManifest health_input_manifest canonicalHealthInputManifest canonical_health_input_manifest inputManifest input_manifest canonicalHash canonical_hash manifestHash manifest_hash canonicalManifestHash canonical_manifest_hash authorityState authority_state calculationGeneration calculation_generation healthEligibility health_eligibility eligibility eligibilityState eligibility_state eligibilityStatus eligibility_status eligibilityOverride eligibility_override healthAuthority health_authority healthAuthorityOverride health_authority_override sufficientEvidence sufficient_evidence sufficientEvidenceApproval sufficient_evidence_approval eligibilityApproval eligibility_approval adjudicationOutcome adjudication_outcome conflictResolution conflict_resolution isEligible is_eligible healthEligibilityState health_eligibility_state healthEligibilityOverride health_eligibility_override eligibilityDecision eligibility_decision`,
+};
+function authorityCode(body){
+ for(const [code,words]of Object.entries(lists)){
+  const fields=new Set(words.split(' ')),pending=[body];
+  while(pending.length){
+   const value=pending.pop();if(!value||typeof value!=='object'||Array.isArray(value))continue;
+   for(const [key,item]of Object.entries(value)){
+    if(fields.has(key)||(code==='ODOMETER_AUTHORITY_FORBIDDEN'&&key==='verification'&&item!=='owner_recorded'))return code;
+    if(['data','component','initialService','ride'].includes(key))pending.push(item);
+   }
+  }
+ }
+ return null;
+}
+module.exports={authorityCode};

@@ -1,0 +1,1453 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianGrantPolicyA417.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianGrantPolicyA417.node.h
+index 0b0f908..ec6276a 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianGrantPolicyA417.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianGrantPolicyA417.node.h
+@@ -39,7 +39,13 @@ static inline int r417_grant_operation(unsigned acquired,unsigned flags,
+  /* SIZE_HINT is optional: let the physical endpoint acknowledge its exact
+   * SQLITE_NOTFOUND result through AFTER/settlement, rather than converting
+   * unsupported preallocation into an invented SQLITE_FULL before a ticket. */
+- if(q->object==R405_VFS_HINT)return q->flags?SQLITE_AUTH:SQLITE_OK;
++ if(q->object==R405_VFS_HINT){
++  if(q->flags)return SQLITE_AUTH;
++  /* An extent request is still a write capability, even when the current
++   * physical endpoint only returns NOTFOUND. Do not mint a growth ticket
++   * for the read-only role used by same-engine Backup's original MAIN. */
++  return flags&SQLITE_OPEN_READWRITE?SQLITE_OK:SQLITE_READONLY;
++ }
+  /* VFSNAME's bounded byte response is not a file extent. It uses the same
+   * full-range ticket state machine, but must not fall into scalar length=0. */
+  if(q->object==R409_VFS_CONTROL&&q->flags==SQLITE_FCNTL_VFSNAME)
+
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianSharedA420.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianSharedA420.node.h
+index 5760842..9673e9c 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianSharedA420.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianSharedA420.node.h
+@@ -91,6 +91,47 @@ static int r420_shared_poison(R415Reference *r,R420NativeShared *b,uint64_t sequ
+  (void)r418_reference_commit(&bootstrap403);
+  return SQLITE_IOERR;
+ }
++/* Derive the SHM witness from the exact accepted base/reference pair, not a
++ * bootstrap metadata sequence or an acknowledged application callback. */
++static int r423_shared_checkpoint(R420NativeShared *b,unsigned phase,R423Checkpoint *out){
++ if(!b||!out||b<r420_shared_objects||b>=r420_shared_objects+R420_SHARED_OBJECTS||
++  bootstrap403.references.uncertain||bootstrap403.references.busy||
++  r423_accepted.sequence!=bootstrap403.sequence||
++  r423_accepted.referenceSequence!=bootstrap403.references.sequence||
++  strcmp(r423_accepted.baseHash,bootstrap403.work[0].sha)||
++  strcmp(r423_accepted.referenceHash,bootstrap403.references.work[0].sha))return 0;
++ unsigned index=(unsigned)(b-r420_shared_objects);
++ const R420SharedObjectRecord *record=&bootstrap403.references.work[0].sharedObjects[index];
++ if(memcmp(record,&b->record,sizeof(*record))||
++  r423_accepted.reservation!=record->mainReservation||
++  r423_accepted.object!=record->mainGeneration||
++  r423_accepted.requested!=R402_RPC_CHECKPOINT||
++  record->epoch!=local40.namespaceEpoch||record->namespaceId!=local40.namespaceId||
++  record->namespaceGeneration!=local40.namespaceGeneration||
++  record->quarantined||!record->live||
++  (phase==R402_LOCAL_RELEASED&&(!record->descriptorClosed||b->fd!=-1)))return 0;
++ *out=r423_accepted;out->reservation=record->reservation;out->object=record->generation;
++ out->index=index;out->phase=phase;
++ A24Sha hash;a24sha_init(&hash);
++ a24sha_update(&hash,(const unsigned char *)record,sizeof(*record));
++ a24sha_final(&hash,out->objectHash);return 1;
++}
++static int r423_shared_note(R40LocalObject *main){
++ for(unsigned i=0;i<R420_SHARED_OBJECTS;i++){
++  R420NativeShared *b=&r420_shared_objects[i];
++  if(!b->record.live||b->record.mainReservation!=main->reservation||
++    b->record.mainGeneration!=main->generation||b->record.descriptorClosed)continue;
++  R422MetadataSlot *s=r422_dynamic_slot(&engine39,b->record.reservation);
++  if(!s||s->state==R422_META_RESERVED)continue;
++  R423Checkpoint accepted;
++  if(s->state!=R422_META_SETTLED||
++    !r423_shared_checkpoint(b,R402_RPC_CHECKPOINT,&accepted)||
++    accepted.sequence<=s->checkpoint||
++    accepted.referenceSequence<=s->accepted.referenceSequence)return 0;
++  s->accepted=accepted;s->checkpoint=accepted.sequence;
++ }
++ return 1;
++}
+ static int r420_shared_create(R415Reference *r,uint64_t sequence,R420NativeShared **out){
+  R40FilePlan *p=&local40.plans[R39_SHM];
+  const char *source=r403_site_hash(&r403_sites[R39_SHM]);
+@@ -115,9 +156,13 @@ static int r420_shared_create(R415Reference *r,uint64_t sequence,R420NativeShare
+  if(!r40_add(R420_SHM_CAPACITY,p->metadataBytes,&request[R39_MEMORY][R39_SHM]))
+   return SQLITE_FULL;
+  request[R39_STORAGE][R39_SHM]=request[R39_MEMORY][R39_SHM];
+- uint64_t generation=++local40.sequence;
+- if(r39_reserve(&engine39,generation,state.ownerStart,request,&id)!=R39_OK)
++ uint64_t generation=local40.sequence+1;
++ if(r422_plan(&local40,R39_SHM,generation,R420_SHM_CAPACITY,1)!=R39_OK)
+   return SQLITE_FULL;
++ int reserved=r39_reserve(&engine39,generation,state.ownerStart,request,&id);
++ r422_cancel_unissued();
++ if(reserved!=R39_OK)return SQLITE_FULL;
++ local40.sequence=generation;
+  R420NativeShared *b=&r420_shared_objects[slot];b->fd=-1;
+  b->record=(R420SharedObjectRecord){.live=1,.reservation=id,.generation=generation,
+   .mainReservation=r->object->reservation,.mainGeneration=r->object->generation,
+@@ -135,7 +180,11 @@ static int r420_shared_create(R415Reference *r,uint64_t sequence,R420NativeShare
+    syscall(SYS_statx,b->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)||
+    !(x.stx_mask&STATX_MNT_ID))return r420_shared_poison(r,b,sequence);
+  b->record.dev=s.st_dev;b->record.ino=s.st_ino;b->record.mount=x.stx_mnt_id;
+- if(!r420_shared_identity(b)||!r415_journal(r->object,R402_SYNC_COMMITTED))
++ R423Checkpoint accepted;
++ if(!r420_shared_identity(b)||!r415_journal(r->object,R402_SYNC_COMMITTED)||
++   !r423_shared_checkpoint(b,R402_MATERIALIZED,&accepted)||
++   !r422_anonymous_settled(id,generation,state.ownerStart,local40.namespaceId,
++    local40.namespaceGeneration,b->fd,b->record.dev,b->record.ino,b->record.mount,&accepted))
+   return r420_shared_poison(r,b,sequence);
+  *out=b;return SQLITE_OK;
+ }
+@@ -262,7 +311,10 @@ static int r420_shared_service(const R415Frame *q,R415Frame *reply,int *right){
+    int fd=b->fd;b->fd=-1;
+    if(close(fd))return r420_shared_poison(r,b,q->sequence);
+    b->record.descriptorClosed=1;
+-   if(!r415_journal(r->object,R402_SYNC_COMMITTED))
++   R423Checkpoint accepted;
++   if(!r415_journal(r->object,R402_SYNC_COMMITTED)||
++     !r423_shared_checkpoint(b,R402_LOCAL_RELEASED,&accepted)||
++     !r422_anonymous_retired(b->record.reservation,b->record.generation,state.ownerStart,&accepted))
+     return r420_shared_poison(r,b,q->sequence);
+   }
+  }
+
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+index d73e260..c3fe9ec 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+@@ -3,6 +3,7 @@
+  * Every release is conditional on independent native source/drain evidence. */
+ #define _GNU_SOURCE
+ #include "inspectionBrokerA27.node.h"
++#include "productionInspectionProtocol.node.h"
+ #include <linux/kcmp.h>
+ #include "restrictedProfileA402.node.h"
+ #include "sealedImageA415.node.h"
+@@ -126,7 +127,7 @@ static int engine_registry_write403(const void *,size_t);
+ #include "localPoolA405.node.h"
+ #include "storageTransitionA405.node.h"
+ #define R403_NATIVE_WORKSPACE_BYTES \
+- (sizeof(R403Bootstrap)+2*sizeof(R405LocalPool)+sizeof(r420_launches)+sizeof(R422MetadataPool))
++ (sizeof(R403Bootstrap)+2*sizeof(R405LocalPool)+sizeof(r420_launches)+sizeof(R422MetadataPool)+sizeof(R40Local)+sizeof(R423Checkpoint))
+ #include "guardianSessionStateA417.node.h"
+ static R403Bootstrap bootstrap403;
+ /* Real journal/Scratch descriptors are retained here after their independently
+@@ -146,8 +147,10 @@ static const R403LocalAuthority metadata_authority403={
+  .consume=r422_metadata_consume,.settle=r422_metadata_settle};
+ #include "sourcePolicyA40.node.h"
+ static uint64_t root_reservation39;
++static unsigned owner_admitted423;
+ static R40Local local40;
+ static R40FilePlan file_plans40[10];
++static R40Local source_controls423;
+ /* Native site inventory, not a basename-derived authority. Every category has
+  * a stable source token; incomplete VFS/namespace/metadata proof refuses.
+  * Actual MAIN/WAL maxima retain the existing pinned source-size cap. */
+@@ -164,6 +167,9 @@ static void engine_file_plans40(void){
+   file_plans40[R39_REGISTRY].maximumBytes=sizeof(A30Registry);
+   file_plans40[R39_CLEANUP_JOURNAL].maximumBytes=sizeof(R39Journal);
+   file_plans40[R39_RECOVERY].maximumBytes=sizeof(A27Marker);
++  /* Exact source multiplicity: marker + baseline + settlement refusal. This proves
++   * neither their metadata/kernel costs nor provider capacity. */
++  file_plans40[R39_RECOVERY].maximumObjects=3;
+   for(unsigned i=0;i<10;i++)file_plans40[i].evidence=R40_SITE|
+     (r40_hash(file_plans40[i].sourceHash)?R40_HASH:0);
+ }
+@@ -171,8 +177,15 @@ static int engine_root_held39(void);
+ static int engine_native_create402(const A27Message *,R40LocalObject **);
+ static int engine_native_temp420(unsigned,R40LocalObject **);
+ #include "guardianServiceA415.node.h"
++#include "markerLifecycleWave3.node.h"
++#include "lifecycleControllerWave4.node.h"
++#include "preleaseWave4.node.h"
++#include "recoveryHandoffWave4.node.h"
+ static int engine_admit39(void){
+-  if(root_reservation39)return 0;
++  if(root_reservation39){
++    if(owner_admitted423||!engine_root_held39()||!r423_control_ready())return 0;
++    owner_admitted423=1;return 1; /* reuse the early hold ONCE, never reissue */
++  }
+   if(!engine_clear39())return 0;
+   engine_file_plans40();
+   /* One policy evaluator, one canonical R39 byte issuer. A partial source
+@@ -193,8 +206,11 @@ static int engine_admit39(void){
+    * library, kernel and allocator-site proofs; policy40 must independently
+    * pass above. File bytes are issued by their creation operation. */
+   request[R39_MEMORY][0]=sizeof(engine39)+sizeof(bootstrap403)+sizeof(local_pool405)+sizeof(scratch_pool413)+sizeof(local40)+
+-    sizeof(file_plans40)+2*sizeof(A30Registry)+2*sizeof(A27Message)+R417_SESSION_WORKSPACE_BYTES;
+-  int result=r39_reserve(&engine39,state.rootIno,state.ownerStart,request,&root_reservation39);
++    sizeof(file_plans40)+sizeof(metadata_pool422)+sizeof(source_controls423)+sizeof(r423_accepted)+sizeof(owner_admitted423)+
++    sizeof(lifecycle424)+sizeof(terminal_authority424)+sizeof(provider_release424)+sizeof(recovery424)+sizeof(r403_recovery_observer)+
++    2*sizeof(A30Registry)+2*sizeof(A27Message)+R417_SESSION_WORKSPACE_BYTES;
++  int result=r40_reserve_request(&engine39,&manifest40,R40_BOOTSTRAP,
++    state.rootIno,state.ownerStart,request,&root_reservation39);
+   dprintf(1,"{\"event\":\"a39-engine-reservation\",\"guardian\":%ld,\"owner\":%ld,\"ownerEpoch\":%llu,\"result\":%d,\"reservation\":%llu,\"memoryCharged\":%llu,\"storageCharged\":%llu,\"wholeEnginePolicy\":\"UNKNOWN\",\"capacityStatus\":\"NOT_RESERVED\",\"accountingComplete\":false}\n",
+     (long)getpid(),(long)state.owner,(unsigned long long)state.ownerStart,result,
+     (unsigned long long)root_reservation39,(unsigned long long)engine39.charged[R39_MEMORY],
+@@ -259,6 +275,7 @@ static int engine_scratch403(const A27Message *m){
+     !r403_namespace_bind(&local40,&bootstrap403))return r403_quarantine(&bootstrap403);
+   if(!r405_pool_init(&scratch_pool413,local40.root,local40.namespaceEpoch,
+     local40.namespaceId,local40.namespaceGeneration))return r403_quarantine(&bootstrap403);
++  if(r422_bind(&local40)!=R39_OK)return r403_quarantine(&bootstrap403);
+   return 1;
+ }
+ static int engine_root_held39(void){
+@@ -279,7 +296,12 @@ static int engine_native_create402(const A27Message *m,R40LocalObject **out){
+   /* The namespace must be the exact registered Scratch, not merely stage. */
+   if(local40.dev!=registry30.root.dev||local40.ino!=registry30.root.ino||
+     local40.mount!=registry30.root.mount)return R39_BAD_STATE;
+-  int rc=r40_local_create(&local40,m->index,m->offset34,state.ownerStart,out);
++  if(local40.sequence==UINT64_MAX)return R39_EXHAUSTED;
++  int rc=r422_plan(&local40,m->index,local40.sequence+1,
++    file_plans40[m->index].maximumBytes,0);
++  if(rc)return rc;
++  rc=r40_local_create(&local40,m->index,m->offset34,state.ownerStart,out);
++  r422_cancel_unissued();
+   if(rc)return rc;
+   if(!local40.durable(&local40,*out,R402_MATERIALIZED)||
+     fsync((*out)->fd)||!r40_local_identity(&local40,*out)||
+@@ -306,8 +328,13 @@ static int engine_native_temp420(unsigned kind,R40LocalObject **out){
+    bootstrap403.phase!=R403_BOOT_BOUND||scratch<0||
+    local40.dev!=registry30.root.dev||local40.ino!=registry30.root.ino||
+    local40.mount!=registry30.root.mount)return R39_CAPACITY_UNKNOWN;
+- int rc=r420_local_create_kind(&local40,R39_SQLITE_TEMP,
++ if(local40.sequence==UINT64_MAX)return R39_EXHAUSTED;
++ int rc=r422_plan(&local40,R39_SQLITE_TEMP,local40.sequence+1,
++  file_plans40[R39_SQLITE_TEMP].maximumBytes,0);
++ if(rc)return rc;
++ rc=r420_local_create_kind(&local40,R39_SQLITE_TEMP,
+   file_plans40[R39_SQLITE_TEMP].sourceToken,state.ownerStart,out,kind);
++ r422_cancel_unissued();
+  if(rc)return rc;
+  if(!local40.durable(&local40,*out,R402_MATERIALIZED)||fsync((*out)->fd)||
+    !r40_local_identity(&local40,*out)||
+@@ -383,6 +410,8 @@ static int engine_file_reserve39(const A27Message *m){
+   }return 0;
+ }
+ static int engine_clear39(void){
++  struct stat refusal;
++  if(root>=0&&(!fstatat(root,R424_REFUSAL,&refusal,AT_SYMLINK_NOFOLLOW)||errno!=ENOENT))return 0;
+   if(bootstrap403.phase)return 0; /* includes imported quarantine with no live ledger */
+   /* A retained/torn journal is never "no charge". Confirmed local unlink
+    * cannot certify outer-provider release. Keep both journal and lease. */
+@@ -408,8 +437,13 @@ static int engine_cleanup402(void){
+     return refuse30("A402_CLEANUP_NATIVE_NAMESPACE_AUTHORITY_UNKNOWN");
+   for(unsigned i=0;i<R40_LOCAL_SLOTS;i++){
+     R40LocalObject *o=&local40.objects[i];
++    /* Exact SOURCE-control mirrors are not Scratch children. Their actual
++     * parent/FD lifecycle remains with r423_control_retire; no charge freed. */
++    if(r423_source_mirror(&local40,o))continue;
+     if(o->state==R39_HELD&&r40_local_release(&local40,o,cleanup_authority402)!=R39_OK)
+       return refuse30("A402_CLEANUP_REFERENCES_UNPROVED_CHARGE_RETAINED");
++    if(o->state==R39_HELD&&local40.phases[i]==R402_LOCAL_RELEASED&&
++      !r422_retired(&local40,o))return refuse30("WAVE2_METADATA_RETIREMENT_UNPROVEN");
+     if(o->state==R39_QUARANTINED)return refuse30("A402_NAMESPACE_QUARANTINED");
+   }
+   /* Provider release is a distinct unavailable authority. Even locally
+@@ -436,8 +470,19 @@ static int source_proof(void){
+   return 1;
+ }
+ static int release_proved(int recovering){
+-  if(!engine_clear39())return 0;
++  /* Startup's engine_clear39() must reject active bootstrap/holds. Runtime
++   * local retirement is a different transition and retains those holds. */
+   if(registry_recovery_blocked35)return 0;
++  if(lifecycle424.phase==R424_UNCERTAIN||lifecycle424.phase==R424_RETIRING||
++    lifecycle424.phase==R424_MARKER_RETIRING)return 0;
++  if(lifecycle424.phase==R424_MARKER_RETIRED)goto terminal;
++  if(lifecycle424.phase==R424_LOCAL_RETIRED)goto terminal;
++  /* A missing/previously consumed baseline is not evidence of retirement.
++   * The Guardian owns the borrowed FD; its exact local checkpoint is checked
++   * again by r423_control_retire before any close is attempted. */
++  if(!sealed_baseline||baseline_fd<0||
++    baseline_fd!=source_controls423.objects[R40_LOCAL_SLOTS-2].fd||
++    source_controls423.phases[R40_LOCAL_SLOTS-2]!=R402_SYNC_COMMITTED)return 0;
+   for(unsigned k=0;k<registry30.count;k++)if(object_fds30[k]>=0||object_close_uncertain37[k])return 0;
+   int w=work_empty(0),a=auxiliary_empty(0),c=owner_children_empty(),s=intact();
+   dprintf(1,"{\"event\":\"release-checks\",\"workEmpty\":%s,\"auxEmpty\":%s,\"ownerChildrenEmpty\":%s,\"sourceIntact\":%s}\n",
+@@ -445,19 +490,59 @@ static int release_proved(int recovering){
+   if(!w||!a||!c||!s||!source_proof())return 0;
+   if(recovering&&!clean_stage())return 0;
+   if(!recovering&&saw_work&&(!registry30.magic||registry30.removed!=1))return 0;
+-  if(scratch>=0){struct stat s;if(fstat(scratch,&s)||s.st_nlink!=0)return 0;}
+-  for(unsigned n=0;n<3;n++){if(source[n]>=0&&close(source[n]))return 0;source[n]=-1;}
+-  if(scratch>=0){if(close(scratch))return 0;scratch=-1;}
+-  if(sealed_baseline){if(munmap((void*)sealed_baseline,sizeof(state))||close(baseline_fd))return 0;sealed_baseline=NULL;baseline_fd=-1;}
++  if(!r424_begin(&lifecycle424,&bootstrap403,&engine39))return 0;
++  for(unsigned n=0;n<3;n++)if(source[n]>=0){
++    int fd=source[n];source[n]=-1;if(close(fd))goto uncertain;
++  }
++  if(sealed_baseline){
++    const A27Marker *mapping=sealed_baseline;sealed_baseline=NULL;baseline_fd=-1;
++    if(munmap((void*)mapping,sizeof(state))||
++      !r423_control_retire(R40_LOCAL_SLOTS-2))goto uncertain;
++  }
++  if(!r424_local_done(&lifecycle424,&bootstrap403))goto uncertain;
++  a27_log("local-source-retirement",state.owner,"holds-marker-and-exclusive-lease-retained");
++terminal:
++  if(lifecycle424.phase==R424_LOCAL_RETIRED){
++    /* Own admission/intent BEFORE creation. Both Source names remain until
++     * barrier data + directory + exact A403/reference checkpoint are durable.
++     * No absent/malformed barrier or torn journal can authorize marker unlink. */
++    if(!r424_refusal_create()||!r424_refusal_same()||
++      !r403_slot_same(&bootstrap403,0)||!r403_slot_same(&bootstrap403,1)||
++      !r418_slot_same(&bootstrap403,0)||!r418_slot_same(&bootstrap403,1)||
++      !r424_marker_begin(&lifecycle424,&bootstrap403))goto uncertain;
++    if(!r423_control_retire(R40_LOCAL_SLOTS-1)||!r424_refusal_same())goto uncertain;
++    const R40LocalObject *baseline=&source_controls423.objects[R40_LOCAL_SLOTS-2];
++    const R40LocalObject *marker=&source_controls423.objects[R40_LOCAL_SLOTS-1];
++    if(!r424_marker_done(&lifecycle424,&bootstrap403,
++      r422_dynamic_slot(&engine39,baseline->reservation),
++      r422_dynamic_slot(&engine39,marker->reservation)))goto uncertain;
++  }
++  /* No normal or recovery path can turn a close/unmap/journal ACK into
++   * terminal proof or provider release. Both callbacks remain unavailable.
++   * Each eligible dynamic object now has a real canonical destructor caller.
++   * Bootstrap/journal/refusal/root holds remain until their OWN terminal path;
++   * this loop cannot forgive them or unlock with them outstanding. */
++  if(!r424_refusal_same()||
++    !r424_predestroy_allowed(&lifecycle424,&bootstrap403,&engine39,&provider40))return 0;
++  for(unsigned i=0;i<R39_SLOTS;i++){
++    const R39Obligation *o=&engine39.obligations[i];
++    R422MetadataSlot *s=r422_dynamic_slot(&engine39,o->id);
++    if(o->state==R39_HELD&&s&&s->reservation==o->id&&
++      s->state==R422_META_LOCAL_RETIRED&&
++      r424_destroy_one(&lifecycle424,&bootstrap403,o->id)!=R39_OK)goto uncertain;
++  }
++  if(!r424_final_allowed(&lifecycle424,&bootstrap403,&engine39,&provider40))return 0;
++  if(scratch>=0){struct stat st;if(fstat(scratch,&st)||st.st_nlink!=0)return 0;
++    int fd=scratch;scratch=-1;if(close(fd))goto uncertain;}
+   /* Owner still holds its original reference on normal release. In recovery
+    * all source/process/Scratch checks precede last-reference close. */
+   if(registry30.magic&&(!registry30.removed||unlinkat(root,A30_REGISTRY,0)||fsync(root)))return 0;
+-  if(unlinkat(root,A27_MARKER,0))return 0;
+-  if(fsync(root)){(void)a27_marker(root,&state);return 0;}
+-  if(close(lock))return 0;
+-  lock=-1;
++  {int fd=lock;lock=-1;if(close(fd))goto uncertain;}
+   a27_log("independent-release",state.owner,recovering?"explicit-native-recovery":"normal-independent-proof");
+   return 1;
++uncertain:
++  r424_uncertain(&lifecycle424);
++  return r403_quarantine(&bootstrap403);
+ }
+ static void phase_event(const char *name){
+   a27_log("phase",state.owner,name);
+@@ -523,6 +608,8 @@ static void quarantine_recovery(void){
+   if(bootstrap403.phase>=R403_BOOT_JOURNALS){
+     R403NamespaceImage *inventory=NULL;
+     int decoded=r403_recover_readonly(&bootstrap403,&inventory);
++    /* Raw accepted evidence was consumed by r424_recovery_handoff before
++     * decoding normalized inventory. Never rehash the normalized object. */
+     dprintf(2,"{\"event\":\"a403-recovery-inventory\",\"decoded\":%s,\"quarantineOnly\":true,\"liveIssuerRestored\":false,\"providerRelease\":false}\n",
+       decoded?"true":"false");
+     for(unsigned i=0;i<R39_SLOTS;i++)if(engine39.obligations[i].state==R39_HELD)
+@@ -564,9 +651,11 @@ int main(int argc,char **argv){
+     static const char refused[]="A403_ACTOR_SOURCE_ENVELOPE_UNPROVED\n";
+     (void)write(2,refused,sizeof(refused)-1);return 78;
+   }
++  r403_recovery_observer=r424_recovery_handoff;
+   if(argc==3&&!strcmp(argv[1],"--recover")){
+     root=open(argv[2],O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);need(root>=0,"recovery-root");
+     int fd=openat(root,A27_MARKER,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);struct stat m;
++    if(fd<0&&errno==ENOENT)fd=openat(root,R424_REFUSAL,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
+     need(fd>=0&&!fstat(fd,&m)&&S_ISREG(m.st_mode)&&m.st_size==sizeof(state)&&m.st_nlink==1&&(m.st_mode&0777)==0600&&m.st_uid==geteuid(),"private-marker");
+     need(read(fd,&state,sizeof(state))==sizeof(state),"marker-read");close(fd);
+     need(state.magic==A27_MAGIC&&state.version==1&&state.baseline==1&&memchr(state.source,0,sizeof(state.source))&&memchr(state.stage,0,sizeof(state.stage))&&memchr(state.run,0,sizeof(state.run)),"marker-identity");
+@@ -592,6 +681,7 @@ int main(int argc,char **argv){
+     int journal=r403_recovery_open(&bootstrap403,stage,state.owner,state.ownerStart,
+       state.ownerStart,state.ownerStart,state.rootDev,state.rootIno,source_hash,&recovered);
+     if(journal){
++      /* Raw-image handoff already ran before quarantine normalization. */
+       /* Even a valid image is only inventory. External lease freshness and
+        * all actor/OFD/VMA references have not been re-proved after a crash. */
+       registry_recovery_blocked35=1;registry_writable35=0;
+@@ -678,15 +768,29 @@ int main(int argc,char **argv){
+       "owner-correlated-private-handoff");
+     r418_launch.state=R418_LAUNCH_ACTOR_AUTHENTICATED;
+     if(m.type==A403_PRELEASE_SOURCE_CONTROL){
+-      need(!n&&m.index==R39_RECOVERY&&m.offset34==r403_sites[R39_RECOVERY].token&&
+-        m.rootIno==a27_start(owner)&&m.bytes34==sizeof(A27Marker)&&
+-        memchr(m.path,0,sizeof(m.path)),"a403-prelease-source-shape");
+-      A27Message refused={.magic=A27_MAGIC,.type=A39_ENGINE_REFUSED};
+-      snprintf(refused.phase,sizeof(refused.phase),"A403_PRELEASE_SOURCE_CONTROL_UNRESERVED");
+-      (void)a27_send(pair[0],&refused,NULL,0);
+-      /* No source directory/lock/marker has been opened by this handler.
+-       * This is not an authenticated reserve service or a successful launch. */
+-      need(r418_launch_abort(),"prelease-refused-owner-reap");return 78;
++      need(!n&&r424_prelease_shape(&m,owner,a27_start(owner)),"a424-prelease-source-shape");
++      A27Message preparation=m,reply=m;
++      reply.type=A27_ACK;reply.error34=R424_PRELEASE_READ_ONLY;
++      /* Existing storeLease.acquire opens the pre-existing lock READ ONLY,
++       * with no O_CREAT. This reply grants NO Source write or reservation.
++       * The final broker admission still reserves and journals both controls
++       * before the actual Guardian writer or baseline performs any effect. */
++      need(!a27_send(pair[0],&reply,NULL,0),"a424-read-only-acquisition-reply");
++      now418=r415_now();
++      need(now418>=0&&now418<=INT64_MAX-R415_DEADLINE_MS&&
++        !r415_receive(pair[0],&packet418,now418+R415_DEADLINE_MS),
++        "a424-prelease-existing-lock-handoff");
++      int hello=packet418.count==sizeof(m)&&packet418.fdCount==2&&packet418.hasCredentials&&
++        packet418.credentials.pid==owner&&packet418.credentials.uid==geteuid()&&
++        packet418.credentials.gid==getegid()&&r417_parent(owner)==getpid()&&
++        a27_start(owner)==preparation.offset34;
++      if(!hello){(void)r415_dispose(&packet418);need(0,"a424-prelease-actor-changed");}
++      memcpy(&m,packet418.bytes,sizeof(m));n=packet418.fdCount;
++      memcpy(fds,packet418.fds,n*sizeof(int));packet418.fdCount=0;
++      need(!r415_dispose(&packet418)&&m.magic==A27_MAGIC&&m.type==A27_HELLO&&
++        m.owner==owner&&m.rootDev==preparation.rootDev&&m.rootIno==preparation.rootIno&&
++        memchr(m.path,0,sizeof(m.path))&&!strcmp(m.path,preparation.path),
++        "a424-correlated-source-handoff");
+     }
+     need(m.type==A27_HELLO&&n==2,"owner-acquired-handoff");
+     struct stat s;need(!fstat(fds[1],&s)&&s.st_dev==m.rootDev&&s.st_ino==m.rootIno,"trusted-source-root");
+@@ -729,9 +833,12 @@ int main(int argc,char **argv){
+     if(source[i]>=0){need(state.sources[i].ino>0,"source-inode-required");expected_source_count++;}
+     total+=state.sources[i].size;record_source(i,"source-initial");
+   }
+-  need(total<=4194304,"source-total");state.baseline=1;need(!a27_marker(root,&state),"durable-baseline");
+-  baseline_fd=memfd_create("rahal-a27-source-baseline",MFD_ALLOW_SEALING|MFD_CLOEXEC);
+-  need(baseline_fd>=0&&write(baseline_fd,&state,sizeof(state))==sizeof(state)&&!fcntl(baseline_fd,F_ADD_SEALS,15),"immutable-source-baseline");
++  need(total<=4194304,"source-total");state.baseline=1;
++  need(engine_admit39()&&r423_control_bind(),"source-control-admission");
++  a27_marker_writer=r423_marker_write;
++  need(!a27_marker(root,&state),"durable-baseline");
++  baseline_fd=r423_baseline_create(&state);
++  need(baseline_fd>=0,"immutable-source-baseline");
+   sealed_baseline=mmap(NULL,sizeof(state),PROT_READ,MAP_SHARED,baseline_fd,0);
+   need(sealed_baseline!=MAP_FAILED,"read-only-baseline");
+   char baseline_sha[65];need(!a27_digest(baseline_fd,baseline_sha),"baseline-receipt-hash");
+@@ -902,6 +1009,19 @@ int main(int argc,char **argv){
+       need(0,"legacy-unregistered-scratch-disabled");
+     }else if(m.type==A27_PHASE){
+       need(!n,"phase-fds");
++      need(memchr(m.phase,0,sizeof(m.phase))!=NULL,"phase-terminated");
++      if(!strcmp(m.phase,R4_PREFLIGHT_PHASE)){
++        /* Existing authenticated primary channel and existing canonical
++         * reservations only. No fixture flag, new receipt or provider grant.
++         * This checks current controls; A22/mapping/close-effects acceptance
++         * is STILL independently required before any Owner source opening. */
++        need(m.owner==state.owner&&m.rootDev==state.rootDev&&m.rootIno==state.rootIno&&
++          m.offset34==state.ownerStart,"r4-correlated-source-control");
++        need(engine_root_held39()&&sealed_baseline&&pinned_metadata_intact()&&intact()&&
++          owner_children_empty()&&work_empty(0)&&auxiliary_empty(0),
++          "r4-source-or-quiescence-control-unproved");
++        reply=m;reply.type=A27_ACK;reply.error34=0;
++      }
+       if(!strcmp(m.phase,"after-copy"))need(copied_lifecycle30(),cleanup_reason30);
+       phase_event(m.phase);
+     }
+
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c b/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c
+index c31d964..525d95d 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c
+@@ -7,6 +7,8 @@
+ #include <stdarg.h>
+ #include "inspectionBrokerA27.node.h"
+ #include "namespaceOperationA403.node.h"
++#include "preleaseWave4.node.h"
++#include "productionInspectionProtocol.node.h"
+ static napi_status a27_properties(napi_env,napi_value,size_t,const napi_property_descriptor*);
+ static napi_status a27_exclusive(napi_env,napi_value,bool*);
+ #define napi_define_properties a27_properties
+@@ -16,6 +18,12 @@ static napi_status a27_exclusive(napi_env,napi_value,bool*);
+ #undef napi_define_properties
+ #undef napi_get_value_bool
+ static lease *active=NULL;
++/* Same retained lease, not a second issuer/lock/ledger. Only the production
++ * entry can mark it; fixture acquire/flags cannot manufacture this binding.
++ * Pin even a failed post-acquire handoff: GC is not terminal release proof. */
++static lease *production_active_r4=NULL;
++static napi_ref production_reference_r4=NULL;
++static int production_issuing_r4=0;
+ static int channel=-1,lost=0,transferred[3]={0},scratch_sent=0,main_sent=0,wal_sent=0;
+ static _Thread_local int inside=0;
+ static char source_root[4096];
+@@ -26,9 +34,6 @@ static _Thread_local int created_fd402=-1;
+ static _Thread_local R403Operation created_operation402;
+ static int created_root403=-1;
+ static uint64_t namespace_id403,namespace_generation403;
+-/* Private native verifier only; no N-API/Owner setter. A plain supervisor ACK
+- * cannot authorize the pre-lease source-control allocation. Contract absent. */
+-static int (*prelease_verifier403)(const A27Message *,const A27Message *);
+ static int exchange(A27Message *message,const int *fds,unsigned count){
+   if(lost)return -1;
+   A27Message reply;int received[3];unsigned n=0,interruptions=0;
+@@ -54,10 +59,15 @@ static int exchange(A27Message *message,const int *fds,unsigned count){
+       !n&&memchr(reply.phase,0,sizeof(reply.phase))&&!cleanup_refusal30[0])
+      snprintf(cleanup_refusal30,sizeof(cleanup_refusal30),"%s",reply.phase);
+    if(!sent&&!got&&message->type==A403_PRELEASE_SOURCE_CONTROL&&reply.type==A27_ACK&&
+-     (!prelease_verifier403||!prelease_verifier403(message,&reply))){
++     (n||!r424_prelease_reply(message,&reply))){
+      for(unsigned k=0;k<n;k++)if(received[k]>=0)(void)close(received[k]);
+      lost=1;return -1;
+    }
++   if(!sent&&!got&&message->type==A27_PHASE&&
++     !strcmp(message->phase,R4_PREFLIGHT_PHASE)&&!r4_preflight_ack(message,&reply,n)){
++     for(unsigned k=0;k<n;k++)if(received[k]>=0)(void)close(received[k]);
++     lost=1;return -1; /* Old generic ACK is not trusted quiescence control. */
++   }
+    if(!sent&&!got&&reply.type==A27_ACK&&message->type==A403_NAMESPACE_CREATE&&n==1&&
+      created_root403<0&&reply.owner==getpid()&&reply.offset34==message->rootIno&&
+      reply.bytes34==message->rootIno&&memchr(reply.path,0,sizeof(reply.path))){
+@@ -135,31 +145,54 @@ static napi_status a27_exclusive(napi_env e,napi_value v,bool *b){
+ }
+ static int marker_present(const char *path){
+   int root=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);if(root<0)return 1;
+-  struct stat s;int result=!fstatat(root,A27_MARKER,&s,AT_SYMLINK_NOFOLLOW)||errno!=ENOENT;close(root);return result;
++  struct stat s;int result=!fstatat(root,A27_MARKER,&s,AT_SYMLINK_NOFOLLOW)||errno!=ENOENT;
++  if(!result)result=!fstatat(root,R424_REFUSAL,&s,AT_SYMLINK_NOFOLLOW)||errno!=ENOENT;
++  close(root);return result;
++}
++static int private_supervisor27(int *descriptor){
++  const char *text=getenv("RAHAL_A27_SOCKET");char *end=NULL;
++  long number=text?strtol(text,&end,10):-1;
++  struct ucred peer={0};socklen_t peer_size=sizeof(peer);
++  int kind=0;socklen_t kind_size=sizeof(kind);
++  if(!text||!end||*end||number<0||number>INT32_MAX||
++    getsockopt((int)number,SOL_SOCKET,SO_TYPE,&kind,&kind_size)||kind!=SOCK_SEQPACKET||
++    getsockopt((int)number,SOL_SOCKET,SO_PEERCRED,&peer,&peer_size)||
++    peer.pid!=getppid()||peer.uid!=geteuid()||peer.gid!=getegid())return 0;
++  *descriptor=(int)number;return 1;
+ }
+ static napi_value guarded_acquire(napi_env e,napi_callback_info i){
++  if(production_reference_r4&&!production_issuing_r4)
++    return fail(e,"R4_PRODUCTION_LEASE_RETAINED");
+   napi_value args[7];size_t n=7,length;char path[4096];
+   if(napi_get_cb_info(e,i,&n,args,NULL,NULL)!=napi_ok||n!=7||
+     napi_get_value_string_utf8(e,args[0],path,sizeof(path),&length)!=napi_ok||length>=sizeof(path)-1)return fail(e,"LEASE_ARGUMENT");
+-  /* This is the private inspection adapter, not storeLease's unchanged D8
+-   * public implementation. Even its initial lock/marker creation needs
+-   * source-control metadata authority BEFORE acquire() can create anything.
+-   * A caller-controlled RAHAL_A27_INSPECT switch cannot bypass this boundary. */
+-  const char *bootstrap_socket=getenv("RAHAL_A27_SOCKET");char *end=NULL;
+-  long socket_number=bootstrap_socket?strtol(bootstrap_socket,&end,10):-1;
+-  struct ucred peer={0};socklen_t peer_size=sizeof(peer);int socket_kind=0;socklen_t kind_size=sizeof(socket_kind);
+-  if(!bootstrap_socket||!end||*end||socket_number<0||socket_number>INT32_MAX||
+-    getsockopt((int)socket_number,SOL_SOCKET,SO_TYPE,&socket_kind,&kind_size)||socket_kind!=SOCK_SEQPACKET||
+-    getsockopt((int)socket_number,SOL_SOCKET,SO_PEERCRED,&peer,&peer_size)||
+-    peer.pid!=getppid()||peer.uid!=geteuid()||peer.gid!=getegid())
++  /* The retained acquire() opens an EXISTING lock read-only, never O_CREAT.
++   * Only the authenticated Guardian may subsequently create Source controls.
++   * A caller-controlled inspection switch cannot enable an Owner writer. */
++  int socket_number=-1;
++  if(!private_supervisor27(&socket_number))
+     return fail(e,"A403_PRELEASE_PRIVATE_SUPERVISOR_UNBOUND");
+-  channel=(int)socket_number;
++  channel=socket_number;
++  uint64_t ids[4];bool lossless;
++  for(unsigned k=0;k<4;k++)
++    if(napi_get_value_bigint_uint64(e,args[k+1],&ids[k],&lossless)!=napi_ok||!lossless)
++      return fail(e,"LEASE_ARGUMENT");
+   A27Message preparation={.type=A403_PRELEASE_SOURCE_CONTROL,.owner=getpid(),.index=8,
+-    .rootIno=a27_start(getpid()),.offset34=UINT64_C(0x4134300000000009),.bytes34=sizeof(A27Marker)};
++    .rootDev=ids[0],.rootIno=ids[1],.offset34=a27_start(getpid()),.bytes34=sizeof(A27Marker)};
+   snprintf(preparation.path,sizeof(preparation.path),"%s",path);
+   if(exchange(&preparation,NULL,0))return fail(e,"A403_PRELEASE_SOURCE_CONTROL_UNRESERVED");
+   if(marker_present(path))return fail(e,"A27_QUARANTINED");
+   napi_value value=acquire(e,i);if(!value)return NULL;
++  if(production_issuing_r4){
++    napi_value pin;
++    /* Object reference supports the pinned Node N-API contract; do not
++     * assume napi_create_reference accepts a bare napi_external value. */
++    if(napi_create_object(e,&pin)!=napi_ok||
++      napi_set_named_property(e,pin,"retainedLease",value)!=napi_ok||
++      napi_create_reference(e,pin,1,&production_reference_r4)!=napi_ok){
++      lost=1;return fail(e,"R4_LEASE_REFERENCE_UNCERTAIN");
++    }
++  }
+   lease *l=NULL;if(napi_get_value_external(e,value,(void**)&l)!=napi_ok||!l)return fail(e,"A27_HANDLE");
+   if(marker_present(path))return fail(e,"A27_QUARANTINED"); /* retained lock intentionally stays held */
+   if(active)return fail(e,"A27_SESSION_ALREADY_ACTIVE");
+@@ -167,15 +200,9 @@ static napi_value guarded_acquire(napi_env e,napi_callback_info i){
+   if(!stage||!run)return fail(e,"A27_BROKER_REQUIRED");
+   active=l;snprintf(source_root,sizeof(source_root),"%s",l->path);
+   struct timeval timeout={15,0};setsockopt(channel,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout));
+-  A27Marker marker={.magic=A27_MAGIC,.version=1,.owner=getpid(),.broker=getppid(),
+-    .ownerStart=a27_start(getpid()),.brokerStart=a27_start(getppid())};
+   struct stat root;if(fstat(l->root,&root))return fail(e,"A27_ROOT");
+-  marker.rootDev=root.st_dev;marker.rootIno=root.st_ino;
+-  struct stat locked;if(fstat(l->lock,&locked))return fail(e,"A27_LOCK");
+-  marker.lockDev=locked.st_dev;marker.lockIno=locked.st_ino;
+-  snprintf(marker.source,sizeof(marker.source),"%s",path);snprintf(marker.stage,sizeof(marker.stage),"%s",stage);snprintf(marker.run,sizeof(marker.run),"%s",run);
+-  int marked=a27_marker(l->root,&marker);
+-  if(marked)return fail(e,"A27_DURABLE_MARKER");
++  /* No Owner marker write. HELLO transfers the exact retained lock/root.
++   * Guardian writes the admitted baseline before returning its ready ACK. */
+   A27Message m={.type=A27_HELLO,.originalFd=(unsigned)l->lock,.owner=getpid(),.rootDev=root.st_dev,.rootIno=root.st_ino};
+   snprintf(m.path,sizeof(m.path),"%s",path);snprintf(m.stage,sizeof(m.stage),"%s",stage);
+   int fds[]={l->lock,l->root};
+@@ -188,19 +215,91 @@ static napi_value guarded_verify(napi_env e,napi_callback_info i){
+   return value;
+ }
+ static napi_value guarded_duplicate(napi_env e,napi_callback_info i){
++  if(production_active_r4&&handle(e,i)==production_active_r4)
++    return fail(e,"R4_FIXTURE_WORKER_HANDOFF_DENIED");
+   if(active&&handle(e,i)==active&&phase("after-copy"))return fail(e,"A27_GUARDIAN_AUTHORITY_LOST");
+   return duplicate(e,i);
+ }
+ static napi_value guarded_release(napi_env e,napi_callback_info i){
++  if(production_active_r4&&handle(e,i)==production_active_r4)
++    return fail(e,"R4_PRODUCTION_TERMINAL_PROOF_REQUIRED");
+   if(active&&handle(e,i)==active){
+     A27Message m={.type=A27_FINAL};
+     if(exchange(&m,NULL,0))return fail(e,"A27_INDEPENDENT_CLEANUP_UNPROVED");
+     active=NULL;
+   }return release(e,i);
+ }
++/* Root/timeout are selectors only. The unchanged retained acquire performs
++ * prelease correlation, existing-lock EXCLUSIVE acquisition and HELLO/ACK.
++ * No MAIN/WAL/SHM inspection or creation happens in this wrapper. */
++static napi_value production_acquire_r4(napi_env e,napi_callback_info i){
++  napi_value input[3],args[7],function,receiver,value;size_t n=3,length=0;
++  char path[4096],canonical[4096],lock_path[8192];double wait;int peer=-1;
++  if(napi_get_cb_info(e,i,&n,input,NULL,NULL)!=napi_ok||n!=2||
++    napi_get_value_string_utf8(e,input[0],path,sizeof(path),&length)!=napi_ok||
++    !length||length>=sizeof(path)-1||strlen(path)!=length||
++    napi_get_value_double(e,input[1],&wait)!=napi_ok||
++    !(wait>=0&&wait<=INT32_MAX)||(int32_t)wait!=wait)
++    return fail(e,"R4_PRODUCTION_SELECTOR_ARGUMENT");
++  if(active||lost||production_reference_r4||production_issuing_r4)
++    return fail(e,"R4_PRODUCTION_LEASE_RETAINED");
++  if(!private_supervisor27(&peer))return fail(e,"A403_PRELEASE_PRIVATE_SUPERVISOR_UNBOUND");
++  /* Only existing root/lock CONTROL identities, before retained acquisition.
++   * Path equality is not a lease, source baseline or mapping proof. */
++  struct stat root_id,lock_id;
++  if(path[0]!='/'||!realpath(path,canonical)||strcmp(path,canonical)||
++    lstat(path,&root_id)||!S_ISDIR(root_id.st_mode)||root_id.st_uid!=geteuid()||
++    (root_id.st_mode&0777)!=0700||
++    snprintf(lock_path,sizeof(lock_path),"%s/%s",path,lock_name)>=(int)sizeof(lock_path)||
++    lstat(lock_path,&lock_id)||!S_ISREG(lock_id.st_mode)||lock_id.st_uid!=geteuid()||
++    lock_id.st_nlink!=1||lock_id.st_size||(lock_id.st_mode&0777)!=0600)
++    return fail(e,"R4_PRODUCTION_CONTROL_IDENTITY");
++  args[0]=input[0];args[6]=input[1];
++  uint64_t ids[4]={(uint64_t)root_id.st_dev,(uint64_t)root_id.st_ino,
++    (uint64_t)lock_id.st_dev,(uint64_t)lock_id.st_ino};
++  for(unsigned k=0;k<4;k++)
++    if(napi_create_bigint_uint64(e,ids[k],&args[k+1])!=napi_ok)return NULL;
++  if(napi_get_boolean(e,true,&args[5])!=napi_ok||napi_get_global(e,&receiver)!=napi_ok||
++    napi_create_function(e,"retainedAcquire",NAPI_AUTO_LENGTH,guarded_acquire,NULL,&function)!=napi_ok)
++    return NULL;
++  production_issuing_r4=1;
++  napi_status status=napi_call_function(e,receiver,function,7,args,&value);
++  production_issuing_r4=0;
++  if(status!=napi_ok)return NULL; /* Preserve the original pending exception. */
++  if(!active||lost||!production_reference_r4)return fail(e,"R4_PRODUCTION_ACQUIRE_UNCERTAIN");
++  production_active_r4=active;
++  return value;
++}
++static napi_value production_verify_r4(napi_env e,napi_callback_info i){
++  lease *l=handle(e,i);int peer=-1;
++  if(lost||!l||l!=active||l!=production_active_r4||!production_reference_r4)
++    return fail(e,"R4_AUTHENTIC_PRODUCTION_LEASE_REQUIRED");
++  if(!private_supervisor27(&peer)||peer!=channel){
++    lost=1;return fail(e,"R4_PRIVATE_CHANNEL_CHANGED_LEASE_RETAINED");
++  }
++  char canonical[4096];
++  if(!realpath(l->path,canonical)||strcmp(canonical,l->path)||!valid(l)){
++    lost=1;return fail(e,"R4_SOURCE_CONTROL_CHANGED_LEASE_RETAINED");
++  }
++  return guarded_verify(e,i);
++}
++static napi_value production_root_r4(napi_env e,napi_callback_info i){
++  if(!production_verify_r4(e,i))return NULL;
++  napi_value value;
++  return napi_create_string_utf8(e,production_active_r4->path,NAPI_AUTO_LENGTH,&value)==napi_ok?value:NULL;
++}
++static napi_value production_preflight_r4(napi_env e,napi_callback_info i){
++  if(!production_verify_r4(e,i))return NULL;
++  struct stat root_id;if(fstat(production_active_r4->root,&root_id))return fail(e,"R4_SOURCE_ROOT_UNCERTAIN");
++  A27Message m={.type=A27_PHASE,.owner=getpid(),.rootDev=root_id.st_dev,
++    .rootIno=root_id.st_ino,.offset34=a27_start(getpid())};
++  snprintf(m.phase,sizeof(m.phase),"%s",R4_PREFLIGHT_PHASE);
++  if(exchange(&m,NULL,0))return fail(e,"R4_GUARDIAN_PREFLIGHT_REFUSED_LEASE_RETAINED");
++  napi_value value;napi_get_undefined(e,&value);return value;
++}
+ static napi_status a27_properties(napi_env e,napi_value exports,size_t n,const napi_property_descriptor *in){
+   if(n>8)return napi_invalid_arg;
+-  napi_property_descriptor p[10];memcpy(p,in,n*sizeof(*p));
++  napi_property_descriptor p[14];memcpy(p,in,n*sizeof(*p));
+   for(size_t k=0;k<n;k++){
+     if(!strcmp(p[k].utf8name,"acquire"))p[k].method=guarded_acquire;
+     if(!strcmp(p[k].utf8name,"verify"))p[k].method=guarded_verify;
+@@ -209,6 +308,10 @@ static napi_status a27_properties(napi_env e,napi_value exports,size_t n,const n
+   }
+   p[n++]=(napi_property_descriptor){.utf8name="scratchCreate30",.method=scratch_create30};
+   p[n++]=(napi_property_descriptor){.utf8name="scratchClean30",.method=scratch_clean30};
++  p[n++]=(napi_property_descriptor){.utf8name="productionAcquireR4",.method=production_acquire_r4};
++  p[n++]=(napi_property_descriptor){.utf8name="productionVerifyR4",.method=production_verify_r4};
++  p[n++]=(napi_property_descriptor){.utf8name="productionRootR4",.method=production_root_r4};
++  p[n++]=(napi_property_descriptor){.utf8name="productionPreflightR4",.method=production_preflight_r4};
+   return napi_define_properties(e,exports,n,p);
+ }
+ static struct {dev_t dev;ino_t ino;R403Operation operation;} copy_objects35[4];
+
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/localStorageA40.node.h b/artifacts/rahal/lib/rawEvidence/persistence/localStorageA40.node.h
+index 3ff74d7..a4ad7c7 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/localStorageA40.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/localStorageA40.node.h
+@@ -56,6 +56,10 @@ struct R40Local {
+ };
+ typedef int (*R40ReferenceAuthority)(const R40LocalObject *object);
+ static inline int r40_local_init(R40Local *l,R39Ledger *issuer,int dir,const R40FilePlan plans[10]){
++  /* The real Scratch binder is one-shot. A repeated initialization must not
++   * memset away its root FD, live objects, namespace or outstanding charges.
++   * Null arguments also refuse before touching caller-owned state. */
++  if(!l||!plans||l->initialized)return R39_BAD_STATE;
+   memset(l,0,sizeof(*l));l->root=-1;l->journalFds[0]=l->journalFds[1]=-1;
+   struct stat st;struct statx x={0};struct statfs fs;
+   if(!r39_owner(issuer)||fstat(dir,&st)||!S_ISDIR(st.st_mode)||st.st_uid!=geteuid()||
+@@ -127,8 +131,9 @@ static inline int r420_local_create_kind(R40Local *l,unsigned category,uint64_t
+   struct statvfs fs;uint64_t rounded;
+   if(fstatvfs(l->root,&fs)||(fs.f_flag&ST_RDONLY)||
+     !r39_round(plan->maximumBytes,fs.f_frsize,&rounded)||rounded>INT64_MAX)return R39_BAD_STATE;
+-  uint64_t request[R39_DOMAINS][R39_CATEGORIES]={{0}},id=0,object=++l->sequence;
++  uint64_t request[R39_DOMAINS][R39_CATEGORIES]={{0}},id=0;
+   if(!r40_add(rounded,plan->metadataBytes,&request[R39_STORAGE][category]))return R39_OVER_LIMIT;
++  uint64_t object=++l->sequence;
+   int rc=r39_reserve(l->issuer,object,epoch,request,&id);if(rc)return rc;
+   R40LocalObject *o=&l->objects[slot];memset(o,0,sizeof(*o));
+   *o=(R40LocalObject){.reservation=id,.sourceToken=sourceToken,.generation=object,.epoch=epoch,
+
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/pinnedImageA415.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/pinnedImageA415.node.ts
+index 7f05c00..51c5e61 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/pinnedImageA415.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/pinnedImageA415.node.ts
+@@ -119,3 +119,24 @@ export function inheritedLeaseModule415(label:string):unknown|undefined{
+   verifyPin415(inheritedLease415.image);
+   return inheritedLease415.module.exports;
+ }
++
++/** Production consumes only the already pinned inherited image. Unlike the
++ * maintained fixture loader, there is no pathname/require fallback or host
++ * argument. This image check alone is NOT an authenticated source lease. */
++export function inheritedProductionLease415():Readonly<{
++  productionAcquireR4(root:string,wait:number):unknown;
++  productionVerifyR4(handle:unknown):void;
++  productionRootR4(handle:unknown):string;
++  productionPreflightR4(handle:unknown):void;
++}>{
++  if(!inheritedLease415||inheritedLease415.state!=='ready')
++    throw new Error('R4_INHERITED_PRODUCTION_LEASE_IMAGE_REQUIRED');
++  verifyPin415(inheritedLease415.image);
++  const api=inheritedLease415.module.exports as Record<string,unknown>;
++  for(const name of ['productionAcquireR4','productionVerifyR4','productionRootR4','productionPreflightR4']){
++    const descriptor=Object.getOwnPropertyDescriptor(api,name);
++    if(!descriptor||typeof descriptor.value!=='function'||descriptor.writable||descriptor.configurable)
++      throw new Error('R4_PINNED_PRODUCTION_LEASE_API_REQUIRED');
++  }
++  return api as ReturnType<typeof inheritedProductionLease415>;
++}
+
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
+index 1d14522..370223a 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
+@@ -5,6 +5,8 @@ import {createHash} from 'node:crypto';
+ import {pinImage415,verifyPin415} from './pinnedImageA415.node.ts';
+ import {registerGuardianAnchor413} from './guardianAnchorA413.node.ts';
+ import {guardianSqliteUri413} from './guardianSqliteUriA413.node.ts';
++import {requireWholeInspectionMaterialization29} from './inspectionAdmissionA29.node.ts';
++import {withInspectionCleanup} from './inspectionCleanup.node.ts';
+ import {insist,AmbiguousCommitError,INVOCATION_FIELDS,JOURNAL_FIELDS,parseInvocationImage,
+   invocationProjectionImage,journalImage,validateJournalShape,type InvocationProjection,type InvocationEvent} from './model.ts';
+ import type {Binding,Row} from './store.ts';
+@@ -73,17 +75,33 @@ export function openStoreConnection29(path:string):PrivateConnection29{
+     // Frozen Node applies constructor limits to the real connection, before
+     // application SQL. Backup uses independent handles, never ATTACH.
+     limits:{attach:0},
+-  }),handle=native.create(db);
++  });
++  // Database construction and native binding are distinct acquisitions.
++  // If native binding fails there is no handle to invalidate/quarantine, but
++  // the already-created SQLite wrapper still requires one close attempt.
++  let handle:object;
++  try{handle=native.create(db);}
++  catch(error){return withInspectionCleanup(()=>{throw error;},()=>db.close());}
+   let transaction=0,closed=false,active=false,releaseUncertain=false;
++  const retirementErrors:unknown[]=[];
++  const retirementFailure=()=>{
++    const error=new AmbiguousCommitError();
++    if(retirementErrors.length)Object.defineProperty(error,'cause',{
++      value:new AggregateError([...retirementErrors],'A29_CONNECTION_RETIREMENT_FAILED'),
++    });
++    return error;
++  };
+   const check=()=>insist(!closed&&active&&transaction>0,'A29_TRANSACTION_EXPIRED');
+   // FIRST connection operation after construction; no app statement precedes it.
+-  db.setAuthorizer((...action)=>native.authorize(handle,...action));
+-  try{insist(db.limits.attach===0,'A420_SINGLE_DATABASE_LIMIT_NOT_APPLIED');}
++  try{
++    db.setAuthorizer((...action)=>native.authorize(handle,...action));
++    insist(db.limits.attach===0,'A420_SINGLE_DATABASE_LIMIT_NOT_APPLIED');
++  }
+   catch(error){
+     // This does not authorize a replacement/open retry. A close whose
+     // outcome is uncertain leaves the native identity quarantined.
+-    try{db.close();}finally{native.quarantine(handle);}
+-    throw error;
++    return withInspectionCleanup(()=>{throw error;},
++      ()=>withInspectionCleanup(()=>db.close(),()=>native.quarantine(handle)));
+   }
+   // Closing the JS wrapper is not proof that its native references or SQLite
+   // connection were released. Attempt both cleanups even if either fails.
+@@ -93,15 +111,18 @@ export function openStoreConnection29(path:string):PrivateConnection29{
+     if(closed)return !releaseUncertain;
+     closed=true;active=false;
+     let nativeReleased=false,databaseReleased=false;
+-    try{db.close();databaseReleased=true;}catch{/* retained connection obligation */}
++    try{db.close();databaseReleased=true;}catch(error){retirementErrors.push(error);}
+     if(databaseReleased){
+-      try{nativeReleased=native.invalidate(handle);}catch{/* retained native obligation */}
++      try{
++        nativeReleased=native.invalidate(handle);
++        if(!nativeReleased)retirementErrors.push(new Error('A29_NATIVE_REFERENCE_RELEASE_UNPROVEN'));
++      }catch(error){retirementErrors.push(error);}
+     }
+     if(!databaseReleased||!nativeReleased){
+       // Keep the database reference, native slot and module charge pinned
+       // when SQLite's close outcome is uncertain. Do not first delete the
+       // reference and then depend on the JS caller keeping this wrapper alive.
+-      try{native.quarantine(handle);}catch{/* no release can be claimed */}
++      try{native.quarantine(handle);}catch(error){retirementErrors.push(error);}
+     }
+     releaseUncertain=!(nativeReleased&&databaseReleased);
+     return !releaseUncertain;
+@@ -115,7 +136,8 @@ export function openStoreConnection29(path:string):PrivateConnection29{
+     catch{try{native.controlDone(handle,false);}catch{/* invalidate below */}return unknown();}
+   };
+   const read=(sql:string,values:Binding[],all:boolean)=>{
+-    check();const stmt=db.prepare(sql);try{return all?stmt.all(...values):stmt.get(...values);}finally{stmt.close();}
++    check();const stmt=db.prepare(sql);
++    return withInspectionCleanup(()=>all?stmt.all(...values):stmt.get(...values),()=>stmt.close());
+   };
+   const execute=(token:CompiledOperation29):never=>{
+     const plan=operationForPrivateHost29(token);
+@@ -150,7 +172,7 @@ export function openStoreConnection29(path:string):PrivateConnection29{
+     get:(sql:string,...v:Binding[])=>read(sql,v,false) as Row|undefined,
+     all:(sql:string,...v:Binding[])=>read(sql,v,true) as Row[],
+     run:():never=>{throw new Error('A29_DIRECT_SQL_MUTATION_DENIED');},execute,
+-    close:()=>{if(!retire())throw new AmbiguousCommitError();},
++    close:()=>{if(!retire())throw retirementFailure();},
+   });
+ }
+ function throwBeforeOpening29():void{
+@@ -158,3 +180,15 @@ function throwBeforeOpening29():void{
+   // exists for the retained V2 ownership and maximum-live handoff.
+   throw new Error('V2_CATALOG_AND_TRUSTED_SCRATCH_HANDOFF_UNRESOLVED');
+ }
++
++/** Actual inspection-only factory entry, separate from the still-refused
++ * writable Store factory. Lazy loading leaves fixture imports unchanged.
++ * It cannot accept a FixtureBinding, native host or fabricated lease. */
++export async function prepareProductionStoreInspection29(root:string,waitMs:number,memoryBudget:number):Promise<never>{
++  // Deterministic canonical refusal precedes even loading the session entry.
++  requireWholeInspectionMaterialization29(memoryBudget);
++  const {beginProductionInspectionSession,prepareProductionInspection}=
++    await import('./productionInspectionSession.node.ts');
++  const session=beginProductionInspectionSession(root,waitMs,memoryBudget);
++  return prepareProductionInspection(session,memoryBudget);
++}
+
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/productionInspectionProtocol.node.h b/artifacts/rahal/lib/rawEvidence/persistence/productionInspectionProtocol.node.h
+new file mode 100644
+index 0000000..e0379de
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/productionInspectionProtocol.node.h
+@@ -0,0 +1,16 @@
++/* Correlation only, NOT an authority issuer. The native caller must already
++ * hold the authenticated primary channel and exact retained production lease.
++ * Uses the existing A27Message layout; no persisted bytes/layout are changed. */
++#ifndef RAHAL_PRODUCTION_INSPECTION_PROTOCOL
++#define RAHAL_PRODUCTION_INSPECTION_PROTOCOL
++#define R4_PREFLIGHT_PHASE "production-inspection-preflight"
++static inline int r4_preflight_ack(const A27Message *request,const A27Message *reply,unsigned fds){
++ return request&&reply&&!fds&&request->magic==A27_MAGIC&&request->type==A27_PHASE&&
++  request->owner>0&&request->rootIno&&request->offset34&&
++  memchr(request->phase,0,sizeof(request->phase))&&!strcmp(request->phase,R4_PREFLIGHT_PHASE)&&
++  reply->magic==A27_MAGIC&&reply->type==A27_ACK&&reply->owner==request->owner&&
++  reply->rootDev==request->rootDev&&reply->rootIno==request->rootIno&&
++  reply->offset34==request->offset34&&!reply->error34&&
++  memchr(reply->phase,0,sizeof(reply->phase))&&!strcmp(reply->phase,request->phase);
++}
++#endif
+
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/productionInspectionSession.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/productionInspectionSession.node.ts
+new file mode 100644
+index 0000000..8bb4f66
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/productionInspectionSession.node.ts
+@@ -0,0 +1,80 @@
++/**
++ * Inspection-only Owner boundary. No FixtureBinding, SQLite opener, caller
++ * authority callback or release API. The SAME native retained lock is issued
++ * only after the existing private Supervisor/Guardian prelease + HELLO/ACK.
++ */
++import {inheritedProductionLease415} from './pinnedImageA415.node.ts';
++import {requireWholeInspectionMaterialization29} from './inspectionAdmissionA29.node.ts';
++import {insist} from './model.ts';
++
++export type ProductionInspectionSession = Readonly<{kind:'R4_PRODUCTION_INSPECTION_SESSION'}>;
++type State = {
++  native:ReturnType<typeof inheritedProductionLease415>;handle:unknown;root:string;
++  phase:'ACQUIRING'|'LEASE_HELD'|'GUARDIAN_CONTROL_CHECKED'|'RETAINED_UNCERTAIN';
++};
++const sessions=new WeakMap<ProductionInspectionSession,State>();
++// A dropped JS token, failed acquire, callback return or local close must not
++// collect a live lease. One process-lifetime slot, not another resource ledger.
++let retained:Readonly<{token:ProductionInspectionSession;state:State}>|undefined;
++function stateFor(token:ProductionInspectionSession){
++  const state=sessions.get(token);
++  insist(state&&retained?.token===token,'R4_AUTHENTIC_PRODUCTION_SESSION_REQUIRED');
++  return state;
++}
++function current(state:State){
++  insist(inheritedProductionLease415()===state.native,'R4_LEASE_IMAGE_SUBSTITUTION');
++  state.native.productionVerifyR4(state.handle);
++  insist(state.native.productionRootR4(state.handle)===state.root,'R4_SOURCE_ROOT_SUBSTITUTION');
++}
++export function beginProductionInspectionSession(root:string,waitMs:number,memoryBudget:number):ProductionInspectionSession{
++  // Direct callers cannot bypass canonical admission. Leave this outside the
++  // post-acquisition catch: refusal here owns no lease and retains no token.
++  requireWholeInspectionMaterialization29(memoryBudget);
++  // Authenticate the image BEFORE path work. A FixtureBinding, path switch,
++  // arbitrary host object or runtime configuration cannot issue this session.
++  const native=inheritedProductionLease415();
++  insist(typeof root==='string'&&root.startsWith('/')&&!root.includes('\0')&&
++    Number.isInteger(waitMs)&&waitMs>=0&&waitMs<=0x7fffffff,'R4_INSPECTION_SELECTOR');
++  insist(!retained,'R4_INSPECTION_SESSION_RETAINED');
++  const token=Object.freeze({kind:'R4_PRODUCTION_INSPECTION_SESSION' as const});
++  const state:State={native,handle:undefined,root,phase:'ACQUIRING'};
++  retained=Object.freeze({token,state});sessions.set(token,state);
++  try{
++    state.handle=native.productionAcquireR4(root,waitMs);
++    current(state);state.phase='LEASE_HELD';
++    return token;
++  }catch(error){
++    // Native acquire can fail AFTER flock/HELLO. Never infer no ownership
++    // merely because JS received no external. Its native reference also pins.
++    state.phase='RETAINED_UNCERTAIN';throw error;
++  }
++}
++export function productionInspectionState(token:ProductionInspectionSession){
++  const state=stateFor(token);
++  return Object.freeze({phase:state.phase,leaseDisposition:'RETAINED' as const,
++    ownerSourceOpened:false as const,physicalCatalogInspected:false as const,
++    scratchCreated:false as const,sqliteOpened:false as const,
++    applicationAdmission:'CLOSED' as const,capacityStatus:'NOT_RESERVED' as const,
++    accountingComplete:false as const,inspectionComplete:false as const});
++}
++/** Connected production preflight, not acceptance or an alternative copier.
++ * Reverify admission after authentic lease and correlated Guardian controls,
++ * even if future canonical evidence permits the early check. No source open,
++ * Backup or Scratch open is reachable while whole
++ * engine memory, close-effects and runtime authority remain unproved. */
++export function prepareProductionInspection(token:ProductionInspectionSession,memoryBudget:number):never{
++  const state=stateFor(token);
++  insist(state.phase==='LEASE_HELD','R4_INSPECTION_RETRY_REQUIRES_RECOVERY');
++  try{
++    current(state);
++    state.native.productionPreflightR4(state.handle);
++    state.phase='GUARDIAN_CONTROL_CHECKED';
++    // Existing canonical policy, not a caller's complete/ready/reserved flag.
++    requireWholeInspectionMaterialization29(memoryBudget);
++  }catch(error){
++    state.phase='RETAINED_UNCERTAIN';
++    // A fixture A22Refusal.safeToCleanup must never escape as permission to
++    // clean/release this production lease. Preserve it as the primary cause.
++    throw new AggregateError([error],'R4_INSPECTION_REFUSED_LEASE_RETAINED');
++  }
++}
+
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/providerReservationA40.node.h b/artifacts/rahal/lib/rawEvidence/persistence/providerReservationA40.node.h
+index 286e6a7..4aa5092 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/providerReservationA40.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/providerReservationA40.node.h
+@@ -24,6 +24,15 @@ typedef struct {
+   R40ProviderVerify verify;const char *provider,*workspace,*volume,*lease,*pinnedKey;
+   R40ProviderBody reservation;char signedHash[65];unsigned state;
+ } R40Provider;
++/* Volatile provenance, published ONLY by the authenticated release boundary.
++ * Merely assigning RELEASED (or installing a verifier) cannot mint this.
++ * No provider bytes, keys or new persisted journal fields are introduced. */
++typedef struct {
++ const R40Provider *owner;R40ProviderVerify verifier;
++ R40ProviderBody reservation,release;
++ char reservationHash[65],releaseHash[65];
++} R424ProviderRelease;
++static R424ProviderRelease provider_release424;
+ static inline int r40_provider_string(const char *s,size_t n){
+   const char *end=memchr(s,0,n);return end&&end!=s;
+ }
+@@ -65,6 +74,21 @@ static inline int r40_provider_release(R40Provider *p,const R40ProviderBody *b,u
+   char digest[65]={0};
+   if(!canonical.bytes||!canonical.length||canonical.length>65536||!signature.bytes||!signature.length||
+     signature.length>8192||!p->verify(canonical,signature,p->pinnedKey,b,digest)||!r40_hash(digest))return 0;
++  provider_release424=(R424ProviderRelease){.owner=p,.verifier=p->verify,
++    .reservation=p->reservation,.release=*b};
++  memcpy(provider_release424.reservationHash,p->signedHash,65);
++  memcpy(provider_release424.releaseHash,digest,65);
+   p->state=R40_PROVIDER_RELEASED;return 1;
+ }
++static inline int r424_provider_released(const R40Provider *p){
++ const R424ProviderRelease *w=&provider_release424;
++ return p&&w->owner==p&&p->state==R40_PROVIDER_RELEASED&&p->verify&&
++  p->verify==w->verifier&&p->pinnedKey&&p->provider&&p->workspace&&p->volume&&p->lease&&
++  r40_hash(w->releaseHash)&&r40_hash(w->reservationHash)&&
++  !memcmp(&w->reservation,&p->reservation,sizeof(p->reservation))&&
++  !memcmp(w->reservationHash,p->signedHash,65)&&
++  !strcmp(p->pinnedKey,w->release.key)&&!strcmp(p->provider,w->release.provider)&&
++  !strcmp(p->workspace,w->release.workspace)&&!strcmp(p->volume,w->release.volume)&&
++  !strcmp(p->lease,w->release.lease);
++}
+ #endif
+
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/resourceAdmissionA39.node.h b/artifacts/rahal/lib/rawEvidence/persistence/resourceAdmissionA39.node.h
+index fbedc08..b8593b3 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/resourceAdmissionA39.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceAdmissionA39.node.h
+@@ -30,12 +30,30 @@ typedef struct {
+   uint64_t byCategory[R39_DOMAINS][R39_CATEGORIES],instances[R39_DOMAINS][R39_CATEGORIES];
+   R39Policy policy;R39Obligation obligations[R39_SLOTS];
+ } R39Ledger;
++/* Guardian-private hooks into the EXISTING metadata authority. No second
++ * issuer and no change to the frozen ledger/journal representation. Bind once
++ * after bootstrap, before native object creation. Reserve runs after all R39
++ * checks but before the atomic commit; quarantine never forgives charges. */
++typedef struct {
++  int (*reserve)(R39Ledger *,unsigned,const R39Obligation *);
++  void (*quarantine)(R39Ledger *,const R39Obligation *);
++  int (*terminal)(R39Ledger *,const R39Obligation *);
++} R39Lifecycle;
++static R39Ledger *r39_lifecycle_issuer;
++static const R39Lifecycle *r39_lifecycle;
+ static inline void r39_init(R39Ledger *l,const R39Policy *p){
+   memset(l,0,sizeof(*l));l->magic=0x5233394c;l->version=1;l->guardian=getpid();l->policy=*p;
+ }
+ static inline int r39_owner(const R39Ledger *l){
+   return l->magic==0x5233394c&&l->version==1&&l->guardian==getpid();
+ }
++static inline int r39_bind_lifecycle(R39Ledger *l,const R39Lifecycle *hooks){
++  if(!l||!r39_owner(l)||!hooks||!hooks->reserve||!hooks->quarantine||!hooks->terminal)
++    return R39_BAD_STATE;
++  if(r39_lifecycle)
++    return r39_lifecycle_issuer==l&&r39_lifecycle==hooks?R39_OK:R39_BAD_STATE;
++  r39_lifecycle_issuer=l;r39_lifecycle=hooks;return R39_OK;
++}
+ static inline int r39_complete_policy(const R39Ledger *l){
+   if(!r39_owner(l))return 0;
+   for(unsigned d=0;d<R39_DOMAINS;d++){
+@@ -74,7 +92,11 @@ static inline int r39_reserve(R39Ledger *l,uint64_t object,uint64_t epoch,
+   if(!total[R39_MEMORY]&&!total[R39_STORAGE])return R39_BAD_STATE;
+   if(index==R39_SLOTS||l->sequence==UINT64_MAX)return R39_EXHAUSTED;
+   R39Obligation next={.id=l->sequence+1,.object=object,.actorEpoch=epoch,.state=R39_HELD};
+-  memcpy(next.bytes,request,sizeof(next.bytes));l->obligations[index]=next;l->sequence=next.id;
++  memcpy(next.bytes,request,sizeof(next.bytes));
++  if(r39_lifecycle_issuer==l&&r39_lifecycle){
++    int rc=r39_lifecycle->reserve(l,index,&next);if(rc!=R39_OK)return rc;
++  }
++  l->obligations[index]=next;l->sequence=next.id;
+   for(unsigned d=0;d<R39_DOMAINS;d++){
+     l->charged[d]+=total[d];if(total[d])l->live[d]++;
+     for(unsigned c=0;c<R39_CATEGORIES;c++)if(request[d][c]){
+@@ -90,7 +112,9 @@ static inline R39Obligation *r39_find(R39Ledger *l,uint64_t id){
+ static inline int r39_quarantine(R39Ledger *l,uint64_t id){
+   R39Obligation *o=r39_find(l,id);
+   if(!o||(o->state!=R39_HELD&&o->state!=R39_QUARANTINED))return R39_BAD_STATE;
+-  o->state=R39_QUARANTINED;return R39_OK;
++  o->state=R39_QUARANTINED;
++  if(r39_lifecycle_issuer==l&&r39_lifecycle)r39_lifecycle->quarantine(l,o);
++  return R39_OK;
+ }
+ /* Private native destructor boundary, NOT an exported capability operation.
+  * Quarantine cannot be released by a retry in this process. New recovery must
+@@ -108,6 +132,9 @@ static inline int r39_destroyed(R39Ledger *l,uint64_t id){
+     }
+     if(l->charged[d]<total||(total&&!l->live[d]))return R39_BAD_STATE;
+   }
++  if(r39_lifecycle_issuer==l&&r39_lifecycle){
++    int rc=r39_lifecycle->terminal(l,o);if(rc!=R39_OK)return rc;
++  }
+   for(unsigned d=0;d<R39_DOMAINS;d++){
+     uint64_t total=0;
+     for(unsigned c=0;c<R39_CATEGORIES;c++)if(o->bytes[d][c]){
+
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/resourceEnvelopeA40.node.h b/artifacts/rahal/lib/rawEvidence/persistence/resourceEnvelopeA40.node.h
+index 38c4436..d8f8a09 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/resourceEnvelopeA40.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceEnvelopeA40.node.h
+@@ -106,6 +106,30 @@ static inline int r40_evaluate(const R40Manifest *m,R40Evaluation *out){
+   }
+   out->missingEvidence=0;out->result=R39_OK;return out->result;
+ }
++/* A phase-specific batch uses the same immutable source envelope and R39
++ * issuer. It adds no counters. Global peak caps alone must not authorize an
++ * allocation in a phase where its actual source terms are absent. */
++static inline int r40_reserve_request(R39Ledger *l,const R40Manifest *m,unsigned phase,
++ uint64_t object,uint64_t epoch,const uint64_t request[R39_DOMAINS][R39_CATEGORIES],
++ uint64_t *id){
++ if(!l||!m||!request||!id||!r39_owner(l)||phase>=R40_PHASES)return R39_BAD_STATE;
++ R40Evaluation evaluated;
++ int rc=r40_evaluate(m,&evaluated);if(rc)return rc;
++ if(memcmp(&l->policy,&evaluated.policy,sizeof(l->policy)))return R39_BAD_STATE;
++ uint64_t maximum[R39_DOMAINS][R39_CATEGORIES]={{0}};
++ for(unsigned i=0;i<m->count;i++){
++  const R40Term *t=&m->terms[i];if(!(t->phases&(1U<<phase)))continue;
++  uint64_t unit,count,amount;
++  if(!r40_add(t->payload,t->metadata,&unit)||
++   !r40_mul(t->instances,t->actors,&count)||!r40_mul(unit,count,&amount)||
++   !r40_add(maximum[t->domain][t->category],amount,&maximum[t->domain][t->category]))
++   return R39_OVER_LIMIT;
++ }
++ for(unsigned d=0;d<R39_DOMAINS;d++)for(unsigned c=0;c<R39_CATEGORIES;c++)
++  if(request[d][c]>maximum[d][c]||
++   l->byCategory[d][c]>maximum[d][c]-request[d][c])return R39_OVER_LIMIT;
++ return r39_reserve(l,object,epoch,request,id);
++}
+ /* A phase controller carries no byte counters and grants no capacity. Every
+  * byte remains charged in R39. Term IDs are immutable manifest indices. */
+ typedef struct {unsigned phase;uint16_t term[R39_SLOTS];} R40Phase;
+@@ -123,7 +147,11 @@ static inline int r40_advance(R39Ledger *l,const R40Manifest *m,R40Phase *p,unsi
+ }
+ static inline int r40_reserve(R39Ledger *l,const R40Manifest *m,R40Phase *p,unsigned term,
+   uint64_t object,uint64_t epoch,uint64_t payload,uint64_t *id){
+-  if(!r39_owner(l)||term>=m->count||p->phase>=R40_PHASES)return R39_BAD_STATE;
++  if(!l||!m||!p||!id||!m->terms||!r39_owner(l)||term>=m->count||
++    m->count>R40_TERMS||p->phase>=R40_PHASES)return R39_BAD_STATE;
++  R40Evaluation evaluated;
++  int validated=r40_evaluate(m,&evaluated);if(validated)return validated;
++  if(memcmp(&l->policy,&evaluated.policy,sizeof(l->policy)))return R39_BAD_STATE;
+   const R40Term *t=&m->terms[term];uint64_t cap,amount,limit;unsigned held=0;
+   if(t->evidence!=R40_ALL||!(t->phases&(1U<<p->phase))||payload>t->payload||
+     !r40_add(t->payload,t->metadata,&cap)||!r40_add(payload,t->metadata,&amount)||
+
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts
+index a1b530c..8995836 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts
+@@ -2,10 +2,14 @@
+ import {freezeData} from '../serialization.ts';
+ import {CATALOG_BOUNDS28} from './inspectionLimitsA33.node.ts';
+ import {resourceProof33,maximumLive33} from './resourceProofA33.node.ts';
++import {catalogReaderPayloadProof34,currentComparatorBinding34,type CatalogPayloadSources34} from './resourceCatalogProofA34.node.ts';
++import {catalogAllocationProof,type CatalogAllocationSources} from './catalogAllocationProof.node.ts';
++export {CATALOG_PAYLOAD_SOURCES34,type CatalogPayloadSources34} from './resourceCatalogProofA34.node.ts';
+ export const READER_LIFETIMES34=freezeData([
+   {term:'native Reader row arena',source:'catalogReaderA28.node.c#Reader.row',maximumInstances:null,perInvocationMaximumInstances:1,
+-    maximumPayload:CATALOG_BOUNDS28.rowBytes,overhead:null,start:'begin',end:'destroy',
+-    overlap:'SQLite transient result and JS native-to-Buffer conversion may coexist',release:'sqlite3 destructor after final reference',enforcement:'ROWMAX, send, fail'},
++    perExtensionImageMaximumInstances:1,
++    maximumPayload:CATALOG_BOUNDS28.rowBytes,overhead:null,start:'image static storage, before claim',end:'image/process lifetime; physical residency unmeasured',
++    overlap:'SQLite transient result and JS native-to-Buffer conversion may coexist',release:'destroy resets static workspace/claim; does not free image storage',enforcement:'ROWMAX, atomic per-image claim; global image count unknown'},
+   {term:'SQLite result transient copy',source:'catalogReaderA28.node.c#send',maximumInstances:null,
+     maximumPayload:CATALOG_BOUNDS28.rowBytes,overhead:null,start:'sqlite3_result_blob SQLITE_TRANSIENT',end:'SQLite releases result',
+     overlap:'Native row arena and next JS Buffer must coexist conservatively',release:'same-engine statement release',enforcement:'ROWMAX; SQLite allocator total unproved'},
+@@ -48,7 +52,7 @@ export const DISK_LIFETIMES34=freezeData([
+     bound:'LOGMAX=268435456 trace payload only; helper artifacts/counts and filesystem metadata still unknown',
+     start:'tracer/helper bootstrap',end:'all retainers, descendants and physical artifacts reconciled',payload:null,overhead:null},
+ ]);
+-export function resourceProof34(){
++export function resourceProof34(catalogSources?:CatalogPayloadSources34,allocationSources?:CatalogAllocationSources){
+   const base=resourceProof33();
+   const memoryTerms=base.memory.terms.map(t=>t.id==='NodeV8'?{...t,
+     capacityOrigin:'Canonical Node executable/support identities and SQLite/N-API compatibility accepted; preventive V8/process heap maximum still unproved'}:t);
+@@ -61,6 +65,9 @@ export function resourceProof34(){
+     maximumInstances:null,capacityOrigin});
+   return freezeData({...base,memory:{...base.memory,terms:memoryTerms,...maximumLive33(memoryTerms)},
+     reader:READER_LIFETIMES34,diskLifetimes:DISK_LIFETIMES34,
++    catalogReaderPayload:catalogSources===undefined?null:catalogReaderPayloadProof34(catalogSources),
++     catalogSemanticAllocation:allocationSources===undefined?null:catalogAllocationProof(allocationSources),
++     catalogComparatorBinding:catalogSources===undefined?null:currentComparatorBinding34(catalogSources),
+     derivations:{maximumFrames:CATALOG_BOUNDS28.rows+CATALOG_BOUNDS28.projections,
+       maximumCells:CATALOG_BOUNDS28.rows*8,
+       simultaneousWirePayloadBytes:2*(CATALOG_BOUNDS28.bodyBytes+32),
+
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/sourcePolicyA40.node.h b/artifacts/rahal/lib/rawEvidence/persistence/sourcePolicyA40.node.h
+index a5752f3..c21ab3d 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/sourcePolicyA40.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/sourcePolicyA40.node.h
+@@ -16,6 +16,17 @@
+    .destructor=destroy_,.payload=payload_,.domain=R39_MEMORY,.category=category_, \
+    .phases=255,.evidence=R40_SITE}
+ static R40Term production_terms40[]={
++  /* These new connected lifetimes are inventoried, NOT implicitly free.
++   * Diagnostic payload ceilings do not bound Promise/V8/Map/IPC overhead.
++   * R40_SITE only keeps whole-engine admission unknown pending semantic proof. */
++  TERM40("InspectionAsyncLifetime","inspectionAsyncCleanup.node.ts","withInspectionAsyncCleanup",
++   "Promise continuation, callbacks and nested cleanup AggregateError",
++   "whole-engine admission before Inspector/Owner work",
++   "await operation and cleanup; uncertain resources retain their existing ledger",0,0),
++  TERM40("InspectionFailureIPC","inspectionFailure.node.ts","inspectionFailureEnvelope",
++   "bounded diagnostic graph and text; Map, Error and IPC backing still unproved",
++   "diagnostic 64-node/16384-text-byte checks; whole-engine admission separately required",
++   "worker reap and receiver diagnostic lifetime, no storage release authority",0,0),
+   TERM40("SharedBackingA420","guardianSharedA420.node.h","r420_shared_create",
+    "Guardian memfd, seals, preallocated pages, SCM offers, native lease and kernel objects",
+    "engine_admit39 plus source-bound SHM file plan and R39 reserve before memfd",
+
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts
+index c199599..b74e8a6 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts
+@@ -23,6 +23,9 @@ import { A22Refusal } from './inspectionMemory.node.ts';
+ import { loadPrivateA23Support, type A23NativeSupport } from './inspectionAddressSpace.node.ts';
+ import { A23_NATIVE_PINS } from './inspectionA23Pins.node.ts';
+ import { runA24SupervisedFixture,a24CleanupProved,type A24RunConfig } from './inspectionSupervisorA24.node.ts';
++import { withInspectionCleanup } from './inspectionCleanup.node.ts';
++import { withInspectionAsyncCleanup } from './inspectionAsyncCleanup.node.ts';
++import { inspectionFailureEnvelope, inspectionFailureSummary, inspectionWorkerFailure } from './inspectionFailure.node.ts';
+ 
+ type Db = Parameters<typeof configureV2ScratchPragmas>[0] & {
+   close(): void;
+@@ -58,7 +61,7 @@ const sourceId = '2026-10-09 15:46:58 be8d059e9a49089ab2dce5ed26dd87aaf598fdc5fb
+ const noExtensions = { allowExtension: false, enableDoubleQuotedStringLiterals: false, defensive: true };
+ const scalar = (db: Db, statement: string) => {
+   const s = db.prepare(statement);
+-  try { return s.get(); } finally { s.close(); }
++  return withInspectionCleanup(() => s.get(), () => s.close());
+ };
+ function verifyRuntime(db: Db) {
+   const id = scalar(db, 'SELECT sqlite_version() AS version, sqlite_source_id() AS sourceId');
+@@ -189,8 +192,9 @@ function mutateCatalogFixture30(binding:FixtureBinding,adversary:CatalogAdversar
+         WHERE type='table' AND instr(sql,${quote(from)})>0;
+       PRAGMA writable_schema=OFF;`);
+     const check=db.prepare('SELECT changes() AS n');
+-    try{insist(Number(check.get()?.n)>0,'A30_ADVERSARY_DID_NOT_CHANGE_PHYSICAL_CATALOG');}
+-    finally{(check as unknown as {close():void}).close();}
++    withInspectionCleanup(()=>{
++      insist(Number(check.get()?.n)>0,'A30_ADVERSARY_DID_NOT_CHANGE_PHYSICAL_CATALOG');
++    },()=>check.close());
+   };
+   if(adversary==='missing-object')db.exec(`DROP INDEX ${V2_INDEXES[0].name}`);
+   if(adversary==='extra-trigger')db.exec('CREATE TRIGGER a30_unexpected AFTER INSERT ON meta BEGIN SELECT 1; END');
+@@ -301,13 +305,13 @@ function captureBytes(source: string, identity: V2InspectionFileIdentities['main
+   insist(identity.bytes>=0n&&identity.bytes<=BigInt(Number.MAX_SAFE_INTEGER)&&bytes.length>0,
+     'V2_SOURCE_COPY_NUMERIC_BOUND');
+   const input = pinned?.input ?? openSync(source, fs.O_RDONLY | fs.O_NOFOLLOW | fs.O_NONBLOCK);
+-  try {
++  return withInspectionCleanup(() => {
+     const s = fstatSync(input, { bigint: true });
+     insist(s.isFile() && s.nlink === 1n && s.dev === identity.dev && s.ino === identity.ino &&
+       s.size === identity.bytes && s.mtimeNs === identity.mtime && s.ctimeNs === identity.ctime, 'V2_SOURCE_IDENTITY');
+     const output = pinned?.output ?? (destination === undefined ? undefined : openSync(destination, 'wx', 0o600));
+-    const hash = createHash('sha256');
+-    try {
++    return withInspectionCleanup(() => {
++      const hash = createHash('sha256');
+       let remaining = Number(identity.bytes);
+       let position=0;
+       while (remaining > 0) {
+@@ -328,8 +332,8 @@ function captureBytes(source: string, identity: V2InspectionFileIdentities['main
+       }
+       insist(readSync(input, bytes, 0, 1,position) === 0, 'V2_SOURCE_GREW');
+       return hash.digest('hex');
+-    } finally { if (output !== undefined&&pinned?.output===undefined) closeSync(output); }
+-  } finally { if(pinned?.input===undefined)closeSync(input); }
++    }, () => { if (output !== undefined&&pinned?.output===undefined) closeSync(output); });
++  }, () => { if(pinned?.input===undefined)closeSync(input); });
+ }
+ 
+ type Request = { mode: 'shared' | 'exclusive' | 'seed'; binding: FixtureBinding; timeout: number } |
+@@ -356,7 +360,7 @@ function startWorker(request: Request) {
+ function catalogChild(path: string, policy: Policy, limits: V2SqliteLimits) {
+   readSourceIdentity(path);
+   const db = new Database(path, v2ScratchConnectionOptions(policy));
+-  try {
++  return withInspectionCleanup(() => {
+     verifyRuntime(db);
+     configureV2ScratchPragmas(db, policy);
+     for (const [key, limit] of Object.entries(limits)) {
+@@ -364,7 +368,7 @@ function catalogChild(path: string, policy: Policy, limits: V2SqliteLimits) {
+     }
+     const readbacks = applyV2ScratchLimits(db, limits);
+     db.exec('BEGIN');
+-    try {
++    return withInspectionCleanup(() => {
+       const measured = measureV2ScratchCatalogLogical(db, readbacks);
+       const logical = checkV2U2CatalogLogicalPreflight(policy, measured, readbacks);
+       // Exercise only a constant scalar, not a catalog-cell iterator. The
+@@ -373,17 +377,17 @@ function catalogChild(path: string, policy: Policy, limits: V2SqliteLimits) {
+         setReturnArrays(enabled: boolean): void;
+         iterate(): Iterator<unknown>;
+       };
+-      try {
++      withInspectionCleanup(() => {
+         statement.setReturnArrays(true);
+         const rows = statement.iterate();
+         const first = rows.next();
+         insist(!first.done && Array.isArray(first.value) && first.value.length === 1 && first.value[0] === 1n
+           && rows.next().done, 'V2_INSPECTOR_ARRAY_SMOKE');
+-      } finally { statement.close(); }
++      }, () => statement.close());
+       return { ...logical, limitReadbacks: readbacks, arrayScalarSmoke: true,
+         schemaLimitExposed: Object.hasOwn(db.limits, 'schema'), v8: process.versions.v8 };
+-    } finally { db.exec('ROLLBACK'); }
+-  } finally { db.close(); }
++    }, () => db.exec('ROLLBACK'));
++  }, () => db.close());
+ }
+ function supervisedCatalog(path: string, policy: Policy, limits: V2SqliteLimits, timeout: number) {
+   insist(timeout > 0, 'V2_INSPECTION_LEASE_DEADLINE');
+@@ -391,17 +395,26 @@ function supervisedCatalog(path: string, policy: Policy, limits: V2SqliteLimits,
+     const child = startWorker({ mode: 'catalog', path, policy, limits });
+     let receipt: Record<string, unknown> | undefined;
+     let failure: Error | undefined;
+-    const timer = setTimeout(() => { failure = new Error('V2_INSPECTOR_TIMEOUT'); child.kill('SIGKILL'); }, timeout);
+-    child.on('error', error => { failure = error; child.kill('SIGKILL'); });
++    const fail=(error:Error)=>{
++      failure=failure===undefined?error:new AggregateError([failure,error],'V2_INSPECTOR_SUPERVISION_FAILED');
++      try{child.kill('SIGKILL');}
++      catch(killError){failure=new AggregateError([failure,killError],'V2_INSPECTOR_TERMINATION_UNPROVEN');}
++    };
++    const timer = setTimeout(() => fail(new Error('V2_INSPECTOR_TIMEOUT')), timeout);
++    child.on('error', fail);
+     child.on('message', (data: unknown) => {
+       if (receipt || !data || typeof data !== 'object') {
+-        failure = new Error('V2_INSPECTOR_RECEIPT'); child.kill('SIGKILL');
++        fail(new Error('V2_INSPECTOR_RECEIPT'));
+       } else receipt = data as Record<string, unknown>;
+     });
+     child.on('close', code => {
+       clearTimeout(timer);
+       if (!failure && code === 0 && receipt?.nativeMaterialization === 'REFUSED') resolve(receipt);
+-      else reject(failure ?? new Error(`V2_INSPECTOR_REFUSED:${String(receipt?.error ?? code)}`));
++      else {
++        const remote=inspectionWorkerFailure(receipt?.errorEvidence);
++        reject(failure===undefined?remote:receipt?.errorEvidence===undefined?failure:
++          new AggregateError([failure,remote],'V2_INSPECTOR_SUPERVISION_FAILED'));
++      }
+     });
+   });
+ }
+@@ -412,9 +425,12 @@ async function withOwnedStaging<T>(closed: () => boolean, use: (path: string) =>
+   // supported Scratch lifecycle. There is deliberately no recursive fallback.
+   insist(nativeCleanup,'A30_NATIVE_SCRATCH_CLEANUP_REQUIRED');
+   const dir = nativeCleanup.create();
+-  const before = lstatSync(dir, { bigint: true });
++  let before: { mode: bigint; dev: bigint; ino: bigint } | undefined;
+   let result: T;
+   try {
++    const created = lstatSync(dir, { bigint: true });
++    before = created;
++    insist(created.isDirectory(), 'V2_STAGING_NOT_DIRECTORY');
+     insist((before.mode & 0o777n) === 0o700n, 'V2_STAGING_PERMISSIONS');
+     result = await use(join(dir, storeName));
+   } catch (error) {
+@@ -427,8 +443,14 @@ async function withOwnedStaging<T>(closed: () => boolean, use: (path: string) =>
+ 
+   function cleanup() {
+     insist(closed(), 'V2_STAGING_CLOSE_UNCERTAIN');
+-    const after=lstatSync(dir,{bigint:true});
+-    insist(after.isDirectory() && after.dev === before.dev && after.ino === before.ino, 'V2_STAGING_DIRECTORY_CHANGED');
++    if (before !== undefined) {
++      const after=lstatSync(dir,{bigint:true});
++      insist(after.isDirectory() && after.dev === before.dev && after.ino === before.ino, 'V2_STAGING_DIRECTORY_CHANGED');
++    }
++    // A failed initial stat never entered use(). Creation has already
++    // registered the namespace with Guardian; only its no-argument cleanup
++    // capability may resolve that case. Its independent registry/source/
++    // descriptor/resource checks still apply; there is no pathname fallback.
+     nativeCleanup!.clean();
+     try {
+       lstatSync(dir);
+@@ -499,14 +521,12 @@ export async function inspectV2OwnershipFixture(binding: FixtureBinding, policy:
+       // This retained ownership path is still a qualification caller, not
+       // proof that the application's trusted Inspector has been integrated.
+       const stageDb = new Database(guardianSqliteUri413(staging,'rw'), noExtensions);
+-      let pages: number;
+-      let pageSize: number;
+-      try {
++      const {pages,pageSize} = await withInspectionAsyncCleanup(async () => {
+         stageDb.exec('PRAGMA trusted_schema=OFF');
+         stageDb.exec('PRAGMA mmap_size=0');
+         insist(Number(scalar(stageDb,'PRAGMA mmap_size')?.mmap_size)===0,'A413_BACKUP_SOURCE_MMAP');
+         verifyRuntime(stageDb);
+-        pageSize = Number(scalar(stageDb, 'PRAGMA page_size')?.page_size);
++        const pageSize = Number(scalar(stageDb, 'PRAGMA page_size')?.page_size);
+         const pageCount = Number(scalar(stageDb, 'PRAGMA page_count')?.page_count);
+         // Budget the simultaneous staging and backup copies BEFORE backup.
+         const predicted = BigInt(pageCount) * BigInt(pageSize);
+@@ -516,9 +536,10 @@ export async function inspectV2OwnershipFixture(binding: FixtureBinding, policy:
+         insist(predicted > 0n && predicted + stagingBytes + BigInt(policy.inspectionScratchAllowanceBytes)
+           <= BigInt(policy.maxInspectionScratchBytes), 'INSPECTION_SCRATCH_LIMIT');
+         verify();
+-        pages = await backup(stageDb, guardianSqliteUri413(inspected,'rwc'), { rate: 1, progress() { verify(); } });
++        const pages = await backup(stageDb, guardianSqliteUri413(inspected,'rwc'), { rate: 1, progress() { verify(); } });
+         insist(pages === pageCount, 'V2_SCRATCH_BACKUP_PAGE_COUNT');
+-      } finally { stageDb.close(); uncertain = false; }
++        return {pages,pageSize};
++      }, () => { stageDb.close(); uncertain = false; });
+       const image = readSourceIdentity(inspected);
+       const envelope = verifyV2ScratchPageEnvelope(policy, image, pages, pageSize);
+       const stagedAfter = readSourceIdentity(staging);
+@@ -529,7 +550,7 @@ export async function inspectV2OwnershipFixture(binding: FixtureBinding, policy:
+         Math.floor(Math.min(policy.inspectionBudgetMs, deadline - performance.now())));
+       checkOriginal!();
+       return { envelope, preflight };
+-    });
++    }, undefined, lease.scratch);
+     checkOriginal();
+     const receipt = { ...result, original: before, preserved: true, scratchCleaned: true } as const;
+     releaseStarted = true;
+@@ -599,6 +620,7 @@ async function inspectBoundedCore(binding:FixtureBinding,policy:Policy,config:A2
+   };
+   const verify=()=>{lease.verify();insist(performance.now()<deadline,'V2_INSPECTION_LEASE_DEADLINE');};
+   let checkOriginal:(()=>void)|undefined;
++  return withInspectionAsyncCleanup(async()=>{
+   try {
+     verify();
+     const original=join(binding.root,storeName),baseline=readSourceIdentity(original);
+@@ -649,10 +671,13 @@ async function inspectBoundedCore(binding:FixtureBinding,policy:Policy,config:A2
+             const fd=openSync(scratch+['','-wal','-shm'][n],'wx+',0o600);outputs[n]=fd;
+             native.reserve(fd,length);
+           }
+-        }catch(error){closeFiles(outputs);throw error;}
++        }catch(error){
++          // A partially reserved output remains charged. Preserve the original
++          // reservation error even if consuming one of its FDs also fails.
++          withInspectionCleanup(()=>{throw error;},()=>closeFiles(outputs));
++        }
+       }
+-      let copy:ReturnType<typeof hashes>;
+-      try{copy=hashes(baseline,original,scratch);}finally{closeFiles(outputs);}
++      const copy=withInspectionCleanup(()=>hashes(baseline,original,scratch),()=>closeFiles(outputs));
+       insist(copy.main===before.main&&copy.wal===before.wal&&copy.shm===before.shm,'V2_SOURCE_CONTENT_CHANGED');
+       const image=readSourceIdentity(scratch);
+       insist(native?image.shm?.bytes===reservation?.shm:image.shm===null,'V2_SCRATCH_STAGING_MISMATCH');
+@@ -697,12 +722,20 @@ async function inspectBoundedCore(binding:FixtureBinding,policy:Policy,config:A2
+       catch(proofError) {throw new AggregateError([error,proofError],'V2_INSPECTION_RELEASE_UNPROVEN');}
+     }
+     throw error;
+-  }finally{closeFiles(outputs);closeFiles(sources);}
++  }
++  },()=>withInspectionCleanup(()=>closeFiles(outputs),()=>closeFiles(sources)));
+ }
+ 
+ function runWorker() {
+   process.once('message', (request: Request) => {
+-    const sendError = (error: unknown) => process.send?.({ error: error instanceof Error ? error.message : String(error) });
++    const sendError = (error: unknown) => {
++      const errorEvidence=inspectionFailureEnvelope(error);
++      process.send?.({
++      // Legacy text is retained for maintained fixture consumers. It is not
++      // sufficient to classify a denial or grant cleanup/release authority.
++        error: inspectionFailureSummary(errorEvidence),errorEvidence,
++      });
++    };
+     try {
+       if (request.mode === 'catalog') {
+         process.send?.(catalogChild(request.path, request.policy, request.limits));
+@@ -720,7 +753,10 @@ function runWorker() {
+         checkpoint = reader.checkpoint;
+         version = reader.readVersion();
+         try { reader.proveWriteDenied(); throw new Error('V2_OWNER_WRITE_ALLOWED'); }
+-        catch (error) { insist(/not authorized/i.test(String(error)), 'V2_OWNER_WRITE_DENIAL_MISMATCH'); }
++        catch (error) {
++          insist(error instanceof Error&&!(error instanceof AggregateError)&&
++            /not authorized/i.test(error.message), 'V2_OWNER_WRITE_DENIAL_MISMATCH');
++        }
+       } else if (request.mode === 'seed') {
+         close = prepareFixture(request.binding);
+       } else if(request.mode==='mutate-catalog'){

@@ -1,0 +1,415 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h b/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h
+index 3e1d02b..8422b04 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h
+@@ -98,6 +98,10 @@ typedef struct {
+    * Both are represented in the existing objects/phases arrays below. */
+   R40Local *sourceControls,*boundLocal;
+ } R403Bootstrap;
++/* Volatile Guardian-private consumer. NULL means no retained dimensional
++ * evidence, never permission to recover capacity. Called on raw, accepted
++ * base/reference images BEFORE normalization, including reset on failure. */
++static int (*r403_recovery_observer)(const R403NamespaceImage *,const R418ReferenceImage *);
+ static inline int r403_directory(int fd,R403Directory *out){
+   struct stat s;struct statx x={0};
+   if(fd<0||fstat(fd,&s)||!S_ISDIR(s.st_mode)||s.st_uid!=geteuid()||
+@@ -443,7 +447,7 @@ static inline int r403_namespace_bind(R40Local *l,R403Bootstrap *b){
+ /* Reads are inventory-only. A valid image never restores a live issuer, FD,
+  * provider reservation, metadata lease, or reusable slot. Both slots must
+  * validate; a torn newer slot is not permission to fall back to older FREE. */
+-static inline int r403_recover_readonly(R403Bootstrap *b,R403NamespaceImage **out){
++static inline int r403_recover_base_raw(R403Bootstrap *b,R403NamespaceImage **out){
+   if(!b||!out||!r403_directory_same(&b->storage)||b->busy)return 0;
+   for(unsigned i=0;i<2;i++){
+     R403NamespaceImage *im=&b->work[i];struct stat st,n;
+@@ -475,7 +479,6 @@ static inline int r403_recover_readonly(R403Bootstrap *b,R403NamespaceImage **ou
+   R403NamespaceImage *latest=a->sequence>c->sequence?a:c;
+   R403NamespaceImage *older=latest==a?c:a;
+   if(latest->version<older->version)return 0;
+-  r416_inventory_quarantine(&latest->ledger,latest->objects,latest->phases);
+   *out=latest;return 1;
+ }
+ /* Explicit new-format sideband inventory. Old v1/v2 journals with no A418
+@@ -500,11 +503,14 @@ static inline int r420_reference_decode(int fd,R418ReferenceImage *im){
+ static inline int r418_reference_recover(R403Bootstrap *b,const R403NamespaceImage *base){
+  R418ReferenceJournal *j=&b->references;unsigned missing=0;int bad=0;
+  for(unsigned i=0;i<2;i++){
+-  R418ReferenceSlot *s=&j->slots[i];s->fd=-1;
++  R418ReferenceSlot *s=&j->slots[i];
+   int n=snprintf(s->leaf,sizeof(s->leaf),".a418-references-%016llx-%u",
+    (unsigned long long)b->namespaceId,i);
+   if(n<0||n>=(int)sizeof(s->leaf))return -1;
+-  s->fd=openat(b->storage.fd,s->leaf,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW|O_NOATIME);
++  /* Owner-loss inspection retains existing journal FDs. Never overwrite a
++   * live descriptor with another open and lose custody of the original. */
++  if(s->fd<0)
++   s->fd=openat(b->storage.fd,s->leaf,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW|O_NOATIME);
+   if(s->fd<0){if(errno==ENOENT)missing++;else bad=1;continue;}
+   struct stat st,named;struct statx x={0};
+   if(fstat(s->fd,&st)||!S_ISREG(st.st_mode)||st.st_uid!=geteuid()||st.st_nlink!=1||
+@@ -536,6 +542,9 @@ static inline int r418_reference_recover(R403Bootstrap *b,const R403NamespaceIma
+    !r418_reference_matches_base(latest,base))return -1;
+  for(unsigned i=0;i<2;i++)
+   if(latest->inodes[i]!=j->slots[i].ino)return -1;
++ return 1;
++}
++static inline void r424_reference_quarantine(R418ReferenceImage *latest){
+  /* Keep all original reference/observation identities in work[] for the
+   * recovery reader, but explicitly quarantine every nonempty live record.
+   * sha remains the historical bytes' hash; this is decoded inventory. */
+@@ -547,7 +556,28 @@ static inline int r418_reference_recover(R403Bootstrap *b,const R403NamespaceIma
+   if(latest->observations[s].state&&latest->observations[s].state!=R418_OBS_TERMINAL)
+    latest->observations[s].state=R418_OBS_QUARANTINED;
+  }
+- return 1;
++}
++static inline int r403_recover_readonly(R403Bootstrap *b,R403NamespaceImage **out){
++ if(!out)return 0;
++ *out=NULL;
++ if(r403_recovery_observer)(void)r403_recovery_observer(NULL,NULL);
++ R403NamespaceImage *base=NULL;
++ if(!r403_recover_base_raw(b,&base))return 0;
++ int references=r418_reference_recover(b,base);
++ R418ReferenceImage *ref=NULL;
++ if(references>0)ref=b->references.work[0].sequence>b->references.work[1].sequence?
++   &b->references.work[0]:&b->references.work[1];
++ /* Only accepted pairs reach the observer. Legacy absence is explicit NULL;
++  * a torn/mismatched sideband never produces dimensional facts. */
++ int accepted=references>=0;
++ if(accepted&&r403_recovery_observer)
++  accepted=r403_recovery_observer(base,ref)==1;
++ /* Even failure returns no raw/live inventory to a caller. Both levels are
++  * normalized AFTER handoff. Hashes continue to identify historical bytes. */
++ r416_inventory_quarantine(&base->ledger,base->objects,base->phases);
++ if(ref)r424_reference_quarantine(ref);
++ if(!accepted)return 0;
++ *out=base;return 1;
+ }
+ /* 0 = no new-format pair exists, 1 = decoded quarantine inventory,
+  * -1 = any partial/malformed/replayed pair. A -1 MUST NOT fall back to legacy
+@@ -585,7 +615,7 @@ static inline int r403_recovery_open(R403Bootstrap *b,int storage,pid_t owner,ui
+     return 0;
+   }
+   b->phase=R403_BOOT_QUARANTINED;
+-  if(bad||missing||!r403_recover_readonly(b,out)||r418_reference_recover(b,*out)<0)return -1;
++  if(bad||missing||!r403_recover_readonly(b,out))return -1;
+   return 1;
+ }
+ #endif
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+index 4518f73..b047b5b 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+@@ -177,6 +177,9 @@ static int engine_native_create402(const A27Message *,R40LocalObject **);
+ static int engine_native_temp420(unsigned,R40LocalObject **);
+ #include "guardianServiceA415.node.h"
+ #include "markerLifecycleWave3.node.h"
++#include "lifecycleControllerWave4.node.h"
++#include "preleaseWave4.node.h"
++#include "recoveryHandoffWave4.node.h"
+ static int engine_admit39(void){
+   if(root_reservation39){
+     if(owner_admitted423||!engine_root_held39()||!r423_control_ready())return 0;
+@@ -203,6 +206,7 @@ static int engine_admit39(void){
+    * pass above. File bytes are issued by their creation operation. */
+   request[R39_MEMORY][0]=sizeof(engine39)+sizeof(bootstrap403)+sizeof(local_pool405)+sizeof(scratch_pool413)+sizeof(local40)+
+     sizeof(file_plans40)+sizeof(metadata_pool422)+sizeof(source_controls423)+sizeof(r423_accepted)+sizeof(owner_admitted423)+
++    sizeof(lifecycle424)+sizeof(terminal_authority424)+sizeof(recovery424)+sizeof(r403_recovery_observer)+
+     2*sizeof(A30Registry)+2*sizeof(A27Message)+R417_SESSION_WORKSPACE_BYTES;
+   int result=r40_reserve_request(&engine39,&manifest40,R40_BOOTSTRAP,
+     state.rootIno,state.ownerStart,request,&root_reservation39);
+@@ -463,33 +467,52 @@ static int source_proof(void){
+   return 1;
+ }
+ static int release_proved(int recovering){
+-  if(!engine_clear39())return 0;
++  /* Startup's engine_clear39() must reject active bootstrap/holds. Runtime
++   * local retirement is a different transition and retains those holds. */
+   if(registry_recovery_blocked35)return 0;
++  if(lifecycle424.phase==R424_UNCERTAIN||lifecycle424.phase==R424_RETIRING)return 0;
++  if(lifecycle424.phase==R424_LOCAL_RETIRED)goto terminal;
++  /* A missing/previously consumed baseline is not evidence of retirement.
++   * The Guardian owns the borrowed FD; its exact local checkpoint is checked
++   * again by r423_control_retire before any close is attempted. */
++  if(!sealed_baseline||baseline_fd<0||
++    baseline_fd!=source_controls423.objects[R40_LOCAL_SLOTS-2].fd||
++    source_controls423.phases[R40_LOCAL_SLOTS-2]!=R402_SYNC_COMMITTED)return 0;
+   for(unsigned k=0;k<registry30.count;k++)if(object_fds30[k]>=0||object_close_uncertain37[k])return 0;
+   int w=work_empty(0),a=auxiliary_empty(0),c=owner_children_empty(),s=intact();
+   dprintf(1,"{\"event\":\"release-checks\",\"workEmpty\":%s,\"auxEmpty\":%s,\"ownerChildrenEmpty\":%s,\"sourceIntact\":%s}\n",
+     w?"true":"false",a?"true":"false",c?"true":"false",s?"true":"false");
+   if(!w||!a||!c||!s||!source_proof())return 0;
+-  if(recovering&&!clean_stage())return 0;
+-  if(!recovering&&saw_work&&(!registry30.magic||registry30.removed!=1))return 0;
+-  if(scratch>=0){struct stat s;if(fstat(scratch,&s)||s.st_nlink!=0)return 0;}
++  if(!r424_begin(&lifecycle424,&bootstrap403,&engine39))return 0;
+   for(unsigned n=0;n<3;n++)if(source[n]>=0){
+-    int fd=source[n];source[n]=-1;if(close(fd))return 0;
++    int fd=source[n];source[n]=-1;if(close(fd))goto uncertain;
+   }
+-  if(scratch>=0){int fd=scratch;scratch=-1;if(close(fd))return 0;}
+   if(sealed_baseline){
+     const A27Marker *mapping=sealed_baseline;sealed_baseline=NULL;baseline_fd=-1;
+     if(munmap((void*)mapping,sizeof(state))||
+-      !r423_control_retire(R40_LOCAL_SLOTS-2))return r403_quarantine(&bootstrap403);
++      !r423_control_retire(R40_LOCAL_SLOTS-2))goto uncertain;
+   }
++  if(!r424_local_done(&lifecycle424,&bootstrap403))goto uncertain;
++  a27_log("local-source-retirement",state.owner,"holds-marker-and-exclusive-lease-retained");
++terminal:
++  /* No normal or recovery path can turn a close/unmap/journal ACK into
++   * terminal proof or provider release. Both callbacks remain unavailable.
++   * Canonical R39 settlement, not this controller, must retire every hold. */
++  if(!r424_final_allowed(&lifecycle424,&bootstrap403,&engine39,&provider40))return 0;
++  if(recovering&&!clean_stage())return 0;
++  if(!recovering&&saw_work&&(!registry30.magic||registry30.removed!=1))return 0;
++  if(scratch>=0){struct stat st;if(fstat(scratch,&st)||st.st_nlink!=0)return 0;
++    int fd=scratch;scratch=-1;if(close(fd))goto uncertain;}
+   /* Owner still holds its original reference on normal release. In recovery
+    * all source/process/Scratch checks precede last-reference close. */
+   if(registry30.magic&&(!registry30.removed||unlinkat(root,A30_REGISTRY,0)||fsync(root)))return 0;
+   if(!r423_control_retire(R40_LOCAL_SLOTS-1))return 0;
+-  if(close(lock))return 0;
+-  lock=-1;
++  {int fd=lock;lock=-1;if(close(fd))goto uncertain;}
+   a27_log("independent-release",state.owner,recovering?"explicit-native-recovery":"normal-independent-proof");
+   return 1;
++uncertain:
++  lifecycle424.phase=R424_UNCERTAIN;
++  return r403_quarantine(&bootstrap403);
+ }
+ static void phase_event(const char *name){
+   a27_log("phase",state.owner,name);
+@@ -555,7 +578,8 @@ static void quarantine_recovery(void){
+   if(bootstrap403.phase>=R403_BOOT_JOURNALS){
+     R403NamespaceImage *inventory=NULL;
+     int decoded=r403_recover_readonly(&bootstrap403,&inventory);
+-    if(decoded&&inventory)(void)r422_recover_inventory(inventory);
++    /* Raw accepted evidence was consumed by r424_recovery_handoff before
++     * decoding normalized inventory. Never rehash the normalized object. */
+     dprintf(2,"{\"event\":\"a403-recovery-inventory\",\"decoded\":%s,\"quarantineOnly\":true,\"liveIssuerRestored\":false,\"providerRelease\":false}\n",
+       decoded?"true":"false");
+     for(unsigned i=0;i<R39_SLOTS;i++)if(engine39.obligations[i].state==R39_HELD)
+@@ -597,6 +621,7 @@ int main(int argc,char **argv){
+     static const char refused[]="A403_ACTOR_SOURCE_ENVELOPE_UNPROVED\n";
+     (void)write(2,refused,sizeof(refused)-1);return 78;
+   }
++  r403_recovery_observer=r424_recovery_handoff;
+   if(argc==3&&!strcmp(argv[1],"--recover")){
+     root=open(argv[2],O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);need(root>=0,"recovery-root");
+     int fd=openat(root,A27_MARKER,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);struct stat m;
+@@ -625,7 +650,7 @@ int main(int argc,char **argv){
+     int journal=r403_recovery_open(&bootstrap403,stage,state.owner,state.ownerStart,
+       state.ownerStart,state.ownerStart,state.rootDev,state.rootIno,source_hash,&recovered);
+     if(journal){
+-      if(journal>0&&recovered)(void)r422_recover_inventory(recovered);
++      /* Raw-image handoff already ran before quarantine normalization. */
+       /* Even a valid image is only inventory. External lease freshness and
+        * all actor/OFD/VMA references have not been re-proved after a crash. */
+       registry_recovery_blocked35=1;registry_writable35=0;
+@@ -712,15 +737,29 @@ int main(int argc,char **argv){
+       "owner-correlated-private-handoff");
+     r418_launch.state=R418_LAUNCH_ACTOR_AUTHENTICATED;
+     if(m.type==A403_PRELEASE_SOURCE_CONTROL){
+-      need(!n&&m.index==R39_RECOVERY&&m.offset34==r403_sites[R39_RECOVERY].token&&
+-        m.rootIno==a27_start(owner)&&m.bytes34==sizeof(A27Marker)&&
+-        memchr(m.path,0,sizeof(m.path)),"a403-prelease-source-shape");
+-      A27Message refused={.magic=A27_MAGIC,.type=A39_ENGINE_REFUSED};
+-      snprintf(refused.phase,sizeof(refused.phase),"A403_PRELEASE_SOURCE_CONTROL_UNRESERVED");
+-      (void)a27_send(pair[0],&refused,NULL,0);
+-      /* No source directory/lock/marker has been opened by this handler.
+-       * This is not an authenticated reserve service or a successful launch. */
+-      need(r418_launch_abort(),"prelease-refused-owner-reap");return 78;
++      need(!n&&r424_prelease_shape(&m,owner,a27_start(owner)),"a424-prelease-source-shape");
++      A27Message preparation=m,reply=m;
++      reply.type=A27_ACK;reply.error34=R424_PRELEASE_READ_ONLY;
++      /* Existing storeLease.acquire opens the pre-existing lock READ ONLY,
++       * with no O_CREAT. This reply grants NO Source write or reservation.
++       * The final broker admission still reserves and journals both controls
++       * before the actual Guardian writer or baseline performs any effect. */
++      need(!a27_send(pair[0],&reply,NULL,0),"a424-read-only-acquisition-reply");
++      now418=r415_now();
++      need(now418>=0&&now418<=INT64_MAX-R415_DEADLINE_MS&&
++        !r415_receive(pair[0],&packet418,now418+R415_DEADLINE_MS),
++        "a424-prelease-existing-lock-handoff");
++      int hello=packet418.count==sizeof(m)&&packet418.fdCount==2&&packet418.hasCredentials&&
++        packet418.credentials.pid==owner&&packet418.credentials.uid==geteuid()&&
++        packet418.credentials.gid==getegid()&&r417_parent(owner)==getpid()&&
++        a27_start(owner)==preparation.offset34;
++      if(!hello){(void)r415_dispose(&packet418);need(0,"a424-prelease-actor-changed");}
++      memcpy(&m,packet418.bytes,sizeof(m));n=packet418.fdCount;
++      memcpy(fds,packet418.fds,n*sizeof(int));packet418.fdCount=0;
++      need(!r415_dispose(&packet418)&&m.magic==A27_MAGIC&&m.type==A27_HELLO&&
++        m.owner==owner&&m.rootDev==preparation.rootDev&&m.rootIno==preparation.rootIno&&
++        memchr(m.path,0,sizeof(m.path))&&!strcmp(m.path,preparation.path),
++        "a424-correlated-source-handoff");
+     }
+     need(m.type==A27_HELLO&&n==2,"owner-acquired-handoff");
+     struct stat s;need(!fstat(fds[1],&s)&&s.st_dev==m.rootDev&&s.st_ino==m.rootIno,"trusted-source-root");
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c b/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c
+index c31d964..c28c375 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c
+@@ -7,6 +7,7 @@
+ #include <stdarg.h>
+ #include "inspectionBrokerA27.node.h"
+ #include "namespaceOperationA403.node.h"
++#include "preleaseWave4.node.h"
+ static napi_status a27_properties(napi_env,napi_value,size_t,const napi_property_descriptor*);
+ static napi_status a27_exclusive(napi_env,napi_value,bool*);
+ #define napi_define_properties a27_properties
+@@ -26,9 +27,6 @@ static _Thread_local int created_fd402=-1;
+ static _Thread_local R403Operation created_operation402;
+ static int created_root403=-1;
+ static uint64_t namespace_id403,namespace_generation403;
+-/* Private native verifier only; no N-API/Owner setter. A plain supervisor ACK
+- * cannot authorize the pre-lease source-control allocation. Contract absent. */
+-static int (*prelease_verifier403)(const A27Message *,const A27Message *);
+ static int exchange(A27Message *message,const int *fds,unsigned count){
+   if(lost)return -1;
+   A27Message reply;int received[3];unsigned n=0,interruptions=0;
+@@ -54,7 +52,7 @@ static int exchange(A27Message *message,const int *fds,unsigned count){
+       !n&&memchr(reply.phase,0,sizeof(reply.phase))&&!cleanup_refusal30[0])
+      snprintf(cleanup_refusal30,sizeof(cleanup_refusal30),"%s",reply.phase);
+    if(!sent&&!got&&message->type==A403_PRELEASE_SOURCE_CONTROL&&reply.type==A27_ACK&&
+-     (!prelease_verifier403||!prelease_verifier403(message,&reply))){
++     (n||!r424_prelease_reply(message,&reply))){
+      for(unsigned k=0;k<n;k++)if(received[k]>=0)(void)close(received[k]);
+      lost=1;return -1;
+    }
+@@ -141,10 +139,9 @@ static napi_value guarded_acquire(napi_env e,napi_callback_info i){
+   napi_value args[7];size_t n=7,length;char path[4096];
+   if(napi_get_cb_info(e,i,&n,args,NULL,NULL)!=napi_ok||n!=7||
+     napi_get_value_string_utf8(e,args[0],path,sizeof(path),&length)!=napi_ok||length>=sizeof(path)-1)return fail(e,"LEASE_ARGUMENT");
+-  /* This is the private inspection adapter, not storeLease's unchanged D8
+-   * public implementation. Even its initial lock/marker creation needs
+-   * source-control metadata authority BEFORE acquire() can create anything.
+-   * A caller-controlled RAHAL_A27_INSPECT switch cannot bypass this boundary. */
++  /* The retained acquire() opens an EXISTING lock read-only, never O_CREAT.
++   * Only the authenticated Guardian may subsequently create Source controls.
++   * A caller-controlled inspection switch cannot enable an Owner writer. */
+   const char *bootstrap_socket=getenv("RAHAL_A27_SOCKET");char *end=NULL;
+   long socket_number=bootstrap_socket?strtol(bootstrap_socket,&end,10):-1;
+   struct ucred peer={0};socklen_t peer_size=sizeof(peer);int socket_kind=0;socklen_t kind_size=sizeof(socket_kind);
+@@ -154,8 +151,12 @@ static napi_value guarded_acquire(napi_env e,napi_callback_info i){
+     peer.pid!=getppid()||peer.uid!=geteuid()||peer.gid!=getegid())
+     return fail(e,"A403_PRELEASE_PRIVATE_SUPERVISOR_UNBOUND");
+   channel=(int)socket_number;
++  uint64_t ids[4];bool lossless;
++  for(unsigned k=0;k<4;k++)
++    if(napi_get_value_bigint_uint64(e,args[k+1],&ids[k],&lossless)!=napi_ok||!lossless)
++      return fail(e,"LEASE_ARGUMENT");
+   A27Message preparation={.type=A403_PRELEASE_SOURCE_CONTROL,.owner=getpid(),.index=8,
+-    .rootIno=a27_start(getpid()),.offset34=UINT64_C(0x4134300000000009),.bytes34=sizeof(A27Marker)};
++    .rootDev=ids[0],.rootIno=ids[1],.offset34=a27_start(getpid()),.bytes34=sizeof(A27Marker)};
+   snprintf(preparation.path,sizeof(preparation.path),"%s",path);
+   if(exchange(&preparation,NULL,0))return fail(e,"A403_PRELEASE_SOURCE_CONTROL_UNRESERVED");
+   if(marker_present(path))return fail(e,"A27_QUARANTINED");
+@@ -167,15 +168,9 @@ static napi_value guarded_acquire(napi_env e,napi_callback_info i){
+   if(!stage||!run)return fail(e,"A27_BROKER_REQUIRED");
+   active=l;snprintf(source_root,sizeof(source_root),"%s",l->path);
+   struct timeval timeout={15,0};setsockopt(channel,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout));
+-  A27Marker marker={.magic=A27_MAGIC,.version=1,.owner=getpid(),.broker=getppid(),
+-    .ownerStart=a27_start(getpid()),.brokerStart=a27_start(getppid())};
+   struct stat root;if(fstat(l->root,&root))return fail(e,"A27_ROOT");
+-  marker.rootDev=root.st_dev;marker.rootIno=root.st_ino;
+-  struct stat locked;if(fstat(l->lock,&locked))return fail(e,"A27_LOCK");
+-  marker.lockDev=locked.st_dev;marker.lockIno=locked.st_ino;
+-  snprintf(marker.source,sizeof(marker.source),"%s",path);snprintf(marker.stage,sizeof(marker.stage),"%s",stage);snprintf(marker.run,sizeof(marker.run),"%s",run);
+-  int marked=a27_marker(l->root,&marker);
+-  if(marked)return fail(e,"A27_DURABLE_MARKER");
++  /* No Owner marker write. HELLO transfers the exact retained lock/root.
++   * Guardian writes the admitted baseline before returning its ready ACK. */
+   A27Message m={.type=A27_HELLO,.originalFd=(unsigned)l->lock,.owner=getpid(),.rootDev=root.st_dev,.rootIno=root.st_ino};
+   snprintf(m.path,sizeof(m.path),"%s",path);snprintf(m.stage,sizeof(m.stage),"%s",stage);
+   int fds[]={l->lock,l->root};
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.test.c b/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.test.c
+index a2359c8..0dbe408 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.test.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/metadataLifecycleWave2.node.test.c
+@@ -72,7 +72,10 @@ static int reserve_model(unsigned category,uint64_t object,int anonymous,uint64_
+  uint64_t q[2][10]={{0}};q[1][category]=68;if(anonymous)q[0][category]=68;
+  return r39_reserve(&engine39,object,17,q,id);
+ }
+-int main(void){
++#ifndef RAHAL_PURE_MODEL_ENTRY
++#define RAHAL_PURE_MODEL_ENTRY main
++#endif
++int RAHAL_PURE_MODEL_ENTRY(void){
+  reset_model();
+  CHECK(r39_bind_lifecycle(&engine39,&r422_lifecycle)==R39_OK);
+  CHECK(r39_bind_lifecycle(&engine39,&r422_lifecycle)==R39_OK);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/metadataWiringWave2.node.test.ts b/artifacts/rahal/lib/rawEvidence/persistence/metadataWiringWave2.node.test.ts
+index 2c94604..c7ae3e4 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/metadataWiringWave2.node.test.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/metadataWiringWave2.node.test.ts
+@@ -14,6 +14,10 @@ const accepted=load('journalCheckpointWave3.node.h');
+ const marker=load('markerLifecycleWave3.node.h');
+ const base=load('bootstrapJournalA403.node.h');
+ const broker=load('inspectionBrokerA27.node.h');
++const controller=load('lifecycleControllerWave4.node.h');
++const prelease=load('preleaseWave4.node.h');
++const recoveryHandoff=load('recoveryHandoffWave4.node.h');
++const lease=load('inspectionLeaseA27.node.c');
+ function order(text:string,...parts:string[]){
+  let at=-1;
+  for(const part of parts){const next=text.indexOf(part,at+1);
+@@ -47,13 +51,49 @@ test('SHM reserves before memfd and settles only after identity and journal',()=
+  assert.equal((shm.match(/close\(fd\)/g)??[]).length,1);
+ });
+ test('recovery adds quarantined metadata inventory only after maintained decoding',()=>{
+- order(guardian,'int decoded=r403_recover_readonly','if(decoded&&inventory)(void)r422_recover_inventory');
+- order(guardian,'int journal=r403_recovery_open','if(journal>0&&recovered)(void)r422_recover_inventory');
++ order(base,'static inline int r403_recover_readonly','r403_recovery_observer(NULL,NULL)',
++  'r403_recover_base_raw(b,&base)','r418_reference_recover(b,base)',
++  'r403_recovery_observer(base,ref)','r416_inventory_quarantine(&base->ledger');
++ assert.ok(!guardian.includes('r422_recover_inventory(inventory)')&&
++  !guardian.includes('r422_recover_inventory(recovered)'));
+  const recovery=metadata.slice(metadata.indexOf('static int r422_recover_inventory'));
+  assert.ok(recovery.includes('.dimensionEvidence=0'));
+  assert.ok(recovery.includes('p->state=R422_META_QUARANTINED'));
+  assert.ok(!recovery.includes('r39_init(')&&!recovery.includes('r39_destroyed('));
+ });
++test('runtime local retirement is distinct from startup cleanliness and terminal release',()=>{
++ const runtime=guardian.slice(guardian.indexOf('static int release_proved'),
++  guardian.indexOf('static void phase_event(const char *name){'));
++ assert.ok(!runtime.includes('if(!engine_clear39())'));
++ order(runtime,'source_proof()','r424_begin(','source[n]=-1','munmap(',
++  'r423_control_retire(R40_LOCAL_SLOTS-2)','r424_local_done(',
++  'r424_final_allowed(','r423_control_retire(R40_LOCAL_SLOTS-1)','lock=-1');
++ assert.ok(controller.includes('!terminal_authority424')&&
++  controller.includes('p->state!=R40_PROVIDER_RELEASED')&&
++  controller.includes('l->obligations[i].state!=R39_DESTROYED'));
++ assert.ok(!controller.includes('r39_destroyed('));
++ assert.ok(guardian.includes('if(bootstrap403.phase)return 0;'));
++});
++test('prelease permission cannot authorize an Owner marker or invent capacity',()=>{
++ order(lease,'SO_PEERCRED','peer.pid!=getppid()','A27Message preparation=',
++  'exchange(&preparation,NULL,0)','napi_value value=acquire(e,i)','A27Message m={.type=A27_HELLO');
++ assert.ok(!lease.includes('a27_marker(')&&!lease.includes('prelease_verifier403'));
++ assert.ok(lease.includes('n||!r424_prelease_reply(message,&reply)'));
++ assert.ok(prelease.includes('reply->error34==R424_PRELEASE_READ_ONLY'));
++ order(guardian,'r424_prelease_shape(&m,owner','reply.error34=R424_PRELEASE_READ_ONLY',
++  'a424-prelease-existing-lock-handoff','a424-correlated-source-handoff');
++ const acquire=load('storeLease.node.c').split('static napi_value acquire')[1]
++  .split('static lease *handle')[0];
++ assert.ok(!acquire.includes('O_CREAT')&&!acquire.includes('write('));
++});
++test('raw recovery keeps pair hashes and dimensions before normalization, not live capabilities',()=>{
++ order(recoveryHandoff,'r424_recovery_pair(im,ref)','r422_recover_inventory(im)',
++  'recovery424=(R424RecoveryEvidence)','s->accepted.referenceSequence!=ref->sequence','s->fd=-1');
++ assert.ok(recoveryHandoff.includes('a24sha_final(&h,hash)')&&
++  recoveryHandoff.includes('r418_reference_matches_base(ref,im)'));
++ assert.ok(!recoveryHandoff.includes('r39_init(')&&!recoveryHandoff.includes('r39_destroyed('));
++ assert.ok(!recoveryHandoff.includes('open(')&&!recoveryHandoff.includes('close('));
++});
+ test('resource requests independently evaluate complete source policy before issuer mutation',()=>{
+  const request=envelope.slice(envelope.indexOf('static inline int r40_reserve_request'));
+  order(request,'r40_evaluate(m,&evaluated)','l->byCategory[d][c]>maximum[d][c]-request[d][c]',
+@@ -103,4 +143,5 @@ test('recovery dimensions need exact accepted journal and object identity',()=>{
+ });
+ console.log('STATIC_WIRING_INPUT_SHA256',createHash('sha256')
+  .update(guardian).update(ledger).update(shm).update(local).update(metadata).update(envelope)
+- .update(accepted).update(marker).update(base).update(broker).digest('hex'));
++ .update(accepted).update(marker).update(base).update(broker)
++ .update(controller).update(prelease).update(recoveryHandoff).update(lease).digest('hex'));

@@ -1,0 +1,1526 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h b/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h
+index 72ec71e9bcf7defa400fe53aa953cc593063c720..b3d95815df0697ba4aec42a292aa5fd51de9039b 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h
+@@ -194,7 +194,7 @@ static inline int r418_reference_commit(R403Bootstrap *b){
+   const R403NamespaceImage *base=&b->work[0];
+   if(base->sequence!=b->sequence||!r40_hash(base->sha))return r403_quarantine(b);
+   j->busy=1;R418ReferenceImage *im=&j->work[0];memset(im,0,sizeof(*im));
+-  im->magic=UINT32_C(0x41343138);im->version=3;im->bytes=sizeof(*im);
++  im->magic=UINT32_C(0x41343138);im->version=4;im->bytes=sizeof(*im);
+   im->sequence=j->sequence+1;im->bootstrapSequence=b->sequence;
+   im->epoch=b->epoch;im->namespaceId=b->namespaceId;im->namespaceGeneration=b->generation;
+   im->guardian=(uint64_t)getpid();im->guardianStart=r415_start(getpid());
+@@ -468,6 +468,22 @@ static inline int r403_recover_readonly(R403Bootstrap *b,R403NamespaceImage **ou
+ /* Explicit new-format sideband inventory. Old v1/v2 journals with no A418
+  * files stay readable as legacy inventory only. A partial sideband is never
+  * treated as legacy absence. Nothing here restores an FD, session or lease. */
++static inline int r420_reference_decode(int fd,R418ReferenceImage *im){
++ uint32_t version=0;
++ if(pread(fd,&version,sizeof(version),offsetof(R418ReferenceImage,version))!=sizeof(version))
++  return 0;
++ if(version==4)
++  return r416_journal_read(fd,im,sizeof(*im),offsetof(R418ReferenceImage,sha),
++   UINT32_C(0x41343138),4,1)&&r418_reference_shape(im);
++ if(version<1||version>3)return 0;
++ static R420LegacyReferenceImage legacy;
++ if(!r416_journal_read(fd,&legacy,sizeof(legacy),offsetof(R420LegacyReferenceImage,sha),
++   UINT32_C(0x41343138),version,1))return 0;
++ memset(im,0,sizeof(*im));
++ memcpy(im,&legacy,offsetof(R420LegacyReferenceImage,sha));
++ memcpy(im->sha,legacy.sha,sizeof(im->sha));
++ return r418_reference_shape(im); /* inventory only, old hash not relabelled */
++}
+ static inline int r418_reference_recover(R403Bootstrap *b,const R403NamespaceImage *base){
+  R418ReferenceJournal *j=&b->references;unsigned missing=0;int bad=0;
+  for(unsigned i=0;i<2;i++){
+@@ -486,11 +502,7 @@ static inline int r418_reference_recover(R403Bootstrap *b,const R403NamespaceIma
+     !(x.stx_mask&STATX_MNT_ID)||x.stx_mnt_id!=b->storage.mount){bad=1;continue;}
+   s->dev=st.st_dev;s->ino=st.st_ino;s->mount=x.stx_mnt_id;
+   R418ReferenceImage *im=&j->work[i];
+-  uint32_t version=0;
+-  if(pread(s->fd,&version,sizeof(version),offsetof(R418ReferenceImage,version))!=sizeof(version)||
+-    (version!=1&&version!=2&&version!=3)||
+-    !r416_journal_read(s->fd,im,sizeof(*im),offsetof(R418ReferenceImage,sha),
+-    UINT32_C(0x41343138),version,1)||!r418_reference_shape(im)||
++  if(!r420_reference_decode(s->fd,im)||
+     (im->sequence&1U)!=i||im->epoch!=b->epoch||im->namespaceId!=b->namespaceId||
+     im->namespaceGeneration!=b->generation||im->stageDev!=b->storage.dev||
+     im->stageIno!=b->storage.ino||im->stageMount!=b->storage.mount||
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c b/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c
+index 0fd390bf9fa9ab2a37b1f70033e5ec6104e21e39..e46b13c76786b5658600a7c49d65adf47680e97f 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c
+@@ -159,6 +159,11 @@ static napi_value authorize(napi_env env,napi_callback_info info){
+   Host29 *h=n?context(env,a[0]):NULL;
+   int32_t code=0;char f[4][256];unsigned nulls=0;int ok=n==6&&h&&napi_get_value_int32(env,a[1],&code)==napi_ok;
+   for(unsigned i=0;i<4&&ok;i++){int isnull=0;ok=nullable_text(env,a[i+2],f[i],&isnull);if(isnull)nulls|=1u<<i;}
++  /* Single-database Owner contract: neither a phase, an expected action
++   * schedule nor an automatic reprepare can authorize ATTACH or DETACH.
++   * Deliberately use the frozen SQLite authorizer action numbers; this NAPI
++   * image does not obtain a second sqlite3 engine or unwrap a JS sqlite3*. */
++  if(code==24||code==25)ok=0;
+   int yes=0;
+   if(ok&&h->phase==CONTROL29)yes=code==22&&!strcmp(f[0],h->control)&&nulls==14;
+   else if(ok&&h->phase==READ29){
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianClientA415.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianClientA415.node.h
+index 5fbd8945f3f459c353e2f93a9079b1d4e2ff87bd..ef8016101f3ba5e35e70f5b6e5bc0adfe0f2646e 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianClientA415.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianClientA415.node.h
+@@ -47,6 +47,7 @@ static int r418_operation_leave(uint64_t connection){
+  * subject to the whole-engine source policy; it is not zero-cost admission. */
+ typedef struct {
+  uint32_t result,category,dataBytes;
++ int fd;
+  uint64_t ticket,cleanup,reservation,generation,ownerStart,namespaceId,
+   namespaceGeneration,maximum,sourceToken,rootDev,rootIno,rootMount;
+  int64_t observed;unsigned char data[4096];
+@@ -86,12 +87,15 @@ static int r415_exchange(unsigned op,const R405VfsRequest *q,
+    c->packet.credentials.gid!=getegid()||
+    r415_start(c->guardian)!=c->guardianStart||
+    (op!=R415_BIND&&(r->namespaceId!=c->namespaceId||
+-    r->namespaceGeneration!=c->namespaceGeneration||r->fdCount)))goto dispose;
++    r->namespaceGeneration!=c->namespaceGeneration||
++    (r->fdCount&&!(op==R420_SHARED&&action==R420_SHARED_MAP&&
++      r->fdPurpose==R420_SHARED_OBJECT_FD&&r->result==SQLITE_OK)))))goto dispose;
+  if(op!=R415_BIND){
+   if(r->connection!=f->connection||r->object!=f->object||
+     r->action!=f->action||r->flags!=f->flags||
+     r->offset!=f->offset||r->length!=f->length||
+-    (op!=R415_IO&&op!=R420_TEMP_ACQUIRE&&r->dataBytes)||
++    (op!=R415_IO&&op!=R420_TEMP_ACQUIRE&&
++     !(op==R420_SHARED&&action==R420_SHARED_MAP)&&r->dataBytes)||
+     r->rootDev||r->rootIno||r->rootMount||r->capabilities)
+    goto dispose;
+   if(op!=R415_ACQUIRE&&op!=R420_TEMP_ACQUIRE&&(r->reservation!=f->reservation||
+@@ -106,14 +110,19 @@ static int r415_exchange(unsigned op,const R405VfsRequest *q,
+  if(op==R415_BIND&&r->result==SQLITE_OK){
+   if(c->packet.fdCount!=1||r->fdPurpose!=R415_NAMESPACE_FD)goto dispose;
+   c->root=c->packet.fds[0];c->packet.fds[0]=-1;c->packet.fdCount=0;
+- }else if(c->packet.fdCount)goto dispose;
++ }else if(c->packet.fdCount&&!(op==R420_SHARED&&action==R420_SHARED_MAP&&
++   r->result==SQLITE_OK&&r->observed==1&&c->packet.fdCount==1&&
++   r->fdPurpose==R420_SHARED_OBJECT_FD))goto dispose;
+  if(r->dataBytes>sizeof(out->data))goto dispose;
+- *out=(R417Reply){.result=r->result,.category=r->category,.dataBytes=r->dataBytes,
++ *out=(R417Reply){.result=r->result,.category=r->category,.dataBytes=r->dataBytes,.fd=-1,
+   .ticket=r->ticket,.cleanup=r->cleanup,.reservation=r->reservation,.generation=r->generation,
+   .ownerStart=r->ownerStart,.namespaceId=r->namespaceId,.namespaceGeneration=r->namespaceGeneration,
+   .maximum=r->maximum,.sourceToken=r->sourceToken,.rootDev=r->rootDev,
+   .rootIno=r->rootIno,.rootMount=r->rootMount,.observed=r->observed};
+  if(r->dataBytes)memcpy(out->data,r->data,r->dataBytes);
++ if(op==R420_SHARED&&c->packet.fdCount==1){
++  out->fd=c->packet.fds[0];c->packet.fds[0]=-1;c->packet.fdCount=0;
++ }
+  ok=1;
+ dispose:
+  if(!r415_dispose(&c->packet))ok=0;
+@@ -150,6 +159,35 @@ static int r420_temporary(const R405VfsRequest *q,R407VfsGrant *grant,
+  }
+  memcpy(path,reply.data,reply.dataBytes);return 1;
+ }
++static int r420_shared(const R405VfsRequest *q,unsigned action,R420SharedTransfer *out){
++ if(!q||!out)return SQLITE_MISUSE;
++ *out=(R420SharedTransfer){.fd=-1};
++ if(!r418_operation_enter(q->connection))return SQLITE_BUSY;
++ R417Reply reply;
++ if(r415_exchange(R420_SHARED,q,(R408OperationTicket){0},action,NULL,0,&reply))
++  return SQLITE_IOERR;
++ if(reply.result==SQLITE_OK&&action==R420_SHARED_MAP){
++  if(reply.observed==1&&reply.fd>=0&&reply.dataBytes==sizeof(out->identity)){
++   memcpy(&out->identity,reply.data,sizeof(out->identity));out->fd=reply.fd;
++  }else if(reply.observed||reply.fd>=0||reply.dataBytes){
++   if(reply.fd>=0){int consumed=reply.fd;reply.fd=-1;(void)close(consumed);}
++   r415_client.poisoned=1;return SQLITE_IOERR;
++  }
++ }else if(reply.fd>=0){
++  int consumed=reply.fd;reply.fd=-1;(void)close(consumed);
++  r415_client.poisoned=1;return SQLITE_IOERR;
++ }
++ /* An IOERR may follow a persisted offer or lock/map transition. Keep the
++  * lane poisoned/retained; no retry can be presented as a clean refusal. */
++ if((reply.result&255)==SQLITE_IOERR){
++  r415_client.poisoned=1;return (int)reply.result;
++ }
++ if(!r418_operation_leave(q->connection)){
++  if(out->fd>=0){int consumed=out->fd;out->fd=-1;(void)close(consumed);}
++  return SQLITE_IOERR;
++ }
++ return (int)reply.result;
++}
+ static int r418_observe(const R405VfsRequest *q,int *out){
+  if(!out)return SQLITE_MISUSE;
+  *out=0;
+@@ -294,8 +332,10 @@ __attribute__((visibility("hidden"))) int rahal_guardian_transport_bind413(
+   .rootDev=r->rootDev,.rootIno=r->rootIno,.rootMount=r->rootMount,.engine=api,
+   .host={.before=r415_before,.after=r415_after,.acquire=r415_acquire,
+    .object_settle=r415_object_settle,.ticket_settle=r415_ticket_settle,
+-   .shm_settle=r415_shm_settle,.io=r415_io,.observe=r418_observe,.temporary=r420_temporary,
+-   .epoch=c->ownerStart,.namespaceId=c->namespaceId}};
++   .shm_settle=r415_shm_settle,.io=r415_io,.observe=r418_observe,
++   .temporary=r420_temporary,.shared=r420_shared,
++   .epoch=c->ownerStart,.namespaceId=c->namespaceId,
++   .namespaceGeneration=c->namespaceGeneration}};
+  memcpy(binding->host.root,r->data,r->dataBytes);
+  return SQLITE_OK;
+ }
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianIoA415.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianIoA415.node.h
+index db278c16feb43f826f4811b0b538aeb57f6d3bb1..39c742da63ac4d8f7835d8c281f93024b7ba316c 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianIoA415.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianIoA415.node.h
+@@ -2,8 +2,8 @@
+  * R405 slot, with all identity and tickets there. NOT an OS sqlite3_file.
+  * Its method table contains no parent file method. No protected FD is held.
+  * The existing before/after/settle state machine surrounds each RPC.
+- * This version intentionally advertises iVersion=1 until real SHM lease and
+- * mapping admission are implemented. It cannot claim WAL qualification. */
++ * Version2 supplies actual Guardian SHM page/lock/map methods below.
++ * Source implementation and registration are NOT WAL qualification. */
+ #ifndef RAHAL_GUARDIAN_IO415
+ #define RAHAL_GUARDIAN_IO415
+ static R405VfsFile *r415_proxy_owner(sqlite3_file *p){
+@@ -100,12 +100,15 @@ static int r415_proxy_characteristics(sqlite3_file *p){
+  return r415_proxy_call(p,R411_VFS_CHARACTERISTICS,0,0,0,NULL,0,NULL,0,&value)==SQLITE_OK?
+   (int)value:0;
+ }
++#include "proxySharedA420.node.h"
+ static const sqlite3_io_methods r415_proxy_methods={
+- .iVersion=1,.xClose=r415_proxy_close,.xRead=r415_proxy_read,.xWrite=r415_proxy_write,
++ .iVersion=2,.xClose=r415_proxy_close,.xRead=r415_proxy_read,.xWrite=r415_proxy_write,
+  .xTruncate=r415_proxy_truncate,.xSync=r415_proxy_sync,.xFileSize=r415_proxy_size,
+  .xLock=r415_proxy_lock,.xUnlock=r415_proxy_unlock,.xCheckReservedLock=r415_proxy_reserved,
+  .xFileControl=r415_proxy_control,.xSectorSize=r415_proxy_sector,
+- .xDeviceCharacteristics=r415_proxy_characteristics};
++ .xDeviceCharacteristics=r415_proxy_characteristics,
++ .xShmMap=r420_proxy_shm_map,.xShmLock=r420_proxy_shm_lock,
++ .xShmBarrier=r420_proxy_shm_barrier,.xShmUnmap=r420_proxy_shm_unmap};
+ static int r415_proxy_open(R405VfsFile *f,int flags,int *out){
+  R405VfsRequest q=r405_vfs_request405(f,R405_VFS_OPEN,0,0);q.flags=flags;
+  sqlite3_int64 actualFlags=0;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianRegistrationA413.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianRegistrationA413.node.h
+index ed723e25829eb3c097bb21ca561db4c0a243f715..e48845352d85a623444e26b905b59d1c609ef284 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianRegistrationA413.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianRegistrationA413.node.h
+@@ -79,6 +79,7 @@ static int r413_binding_valid413(const R413GuardianBinding *b,
+     r413_process_start413(b->owner)!=b->ownerStart||
+     r413_process_start413(b->guardian)!=b->guardianStart||
+     b->host.epoch!=b->ownerStart||!b->host.namespaceId||
++    b->host.namespaceGeneration!=b->namespaceGeneration||
+     b->channel<0||b->namespaceFd<0||
+     getsockopt(b->channel,SOL_SOCKET,SO_TYPE,&type,&typeSize)||type!=SOCK_SEQPACKET||
+     getsockopt(b->channel,SOL_SOCKET,SO_PEERCRED,&peer,&peerSize)||
+@@ -93,6 +94,9 @@ static int r413_binding_valid413(const R413GuardianBinding *b,
+     !r413_same_image413((const void *)b->host.ticket_settle)||
+     !r413_same_image413((const void *)b->host.shm_settle)||
+     !r413_same_image413((const void *)b->host.io)||
++    !r413_same_image413((const void *)b->host.observe)||
++    !r413_same_image413((const void *)b->host.temporary)||
++    !r413_same_image413((const void *)b->host.shared)||
+     fstat(b->namespaceFd,&pinned)||!S_ISDIR(pinned.st_mode)||
+     pinned.st_uid!=geteuid()||(pinned.st_mode&0777)!=0700||
+     (uint64_t)pinned.st_dev!=b->rootDev||(uint64_t)pinned.st_ino!=b->rootIno||
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h
+index 1333ff94302f0a7c330b03de82fcea3a349d1164..4ca4e47cfe1a9a4008b6d9ec007d0363810dbc61 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h
+@@ -26,6 +26,8 @@ static int r418_reference_snapshot(R418ReferenceImage *im){
+  if(!im)return 0;
+  _Static_assert(R418_SESSIONS==R417_SESSIONS&&R418_REFERENCES==R415_REFS,
+   "sideband cardinality must equal actual production tables");
++ for(unsigned i=0;i<R420_SHARED_OBJECTS;i++)
++  im->sharedObjects[i]=r420_shared_objects[i].record;
+  for(unsigned i=0;i<R417_SESSIONS;i++){
+   R415Service *s=&r417_services[i];R417SessionIdentity *a=&s->identity;
+   if(!a->live)continue;
+@@ -40,6 +42,7 @@ static int r418_reference_snapshot(R418ReferenceImage *im){
+   for(unsigned n=0;n<R415_REFS;n++){
+    R415Reference *r=&s->refs[n];R40LocalObject *o=r->object;
+    if(!o)continue;
++   im->sharedReferences[i][n]=r->shared;
+    unsigned state=r->terminal?R418_REF_TERMINAL:
+     o->state==R39_QUARANTINED||s->poisoned?R418_REF_QUARANTINED:
+     r->closed?(r->ofdGeneration?R418_REF_CLOSED:R418_REF_ISSUED):
+@@ -142,8 +145,21 @@ static void r417_session_quarantine(R415Service *s){
+   s->observation.state=R418_OBS_QUARANTINED;
+   s->observation.cleanup=s->seq?s->seq:UINT64_MAX;
+  }
+- for(unsigned i=0;i<R415_REFS;i++)if(s->refs[i].object)
+-  (void)r415_quarantine(&s->refs[i],s->seq?s->seq:UINT64_MAX);
++ for(unsigned i=0;i<R415_REFS;i++)if(s->refs[i].object){
++  R415Reference *r=&s->refs[i];
++  if(r->shared.identity.lease&&r->shared.state!=R420_MAP_TERMINAL){
++   r->shared.state=R420_MAP_QUARANTINED;
++   r->shared.cleanup=s->seq?s->seq:UINT64_MAX;
++   for(unsigned n=0;n<R420_SHARED_OBJECTS;n++){
++    R420SharedObjectRecord *o=&r420_shared_objects[n].record;
++    if(o->live&&o->reservation==r->shared.identity.reservation){
++     o->quarantined=1;o->cleanup=r->shared.cleanup;
++     (void)r39_quarantine(&engine39,o->reservation);
++    }
++   }
++  }
++  (void)r415_quarantine(r,s->seq?s->seq:UINT64_MAX);
++ }
+  if(bootstrap403.references.ready&&!bootstrap403.references.uncertain)
+   (void)r418_reference_commit(&bootstrap403);
+  /* Never recycle channel/reference slots until actual reap, FD closure and
+@@ -440,6 +456,14 @@ static int r420_temp_acquire_service(const R415Frame *q,R415Frame *reply){
+   if(!r->object)available=1;
+  }
+  if(!available)return SQLITE_FULL;
++ /* Validate all root/output capacity BEFORE the native creator can reserve,
++  * journal, create an object or issue a reference. The maximum leaf includes
++  * its NUL. No later path-formatting failure may strand an issued grant. */
++ char name[4096];
++ if(!r415_root_name(name))return SQLITE_CANTOPEN;
++ size_t n=strlen(name);
++ if(n+1+sizeof(((R40LocalObject *)0)->name)>sizeof(reply->data)||
++   n+1+sizeof(((R40LocalObject *)0)->name)>4096)return SQLITE_TOOBIG;
+  R40LocalObject *o=NULL;
+  if(engine_native_temp420(p.kind,&o)!=R39_OK)return SQLITE_IOERR;
+  int rc=r420_issue_reference(q,o,reply);
+@@ -447,10 +471,18 @@ static int r420_temp_acquire_service(const R415Frame *q,R415Frame *reply){
+   o->state=R39_QUARANTINED;(void)r39_quarantine(&engine39,o->reservation);
+   (void)r415_journal(o,R402_QUARANTINED);return SQLITE_IOERR;
+  }
+- char name[4096];
+- if(!r415_root_name(name))return SQLITE_IOERR;
+- size_t n=strlen(name),leaf=strlen(o->name);
+- if(n+1+leaf>=4096)return SQLITE_IOERR;
++ size_t leaf=strnlen(o->name,sizeof(o->name));
++ if(leaf==sizeof(o->name)||
++   !r420_temp_kind(o->name,o->epoch,o->generation,(unsigned)(o-local40.objects))){
++  /* A violated native name invariant after issue is an explicit durable
++   * cleanup obligation, never a clean pre-effect refusal. */
++  for(unsigned i=0;i<R415_REFS;i++){
++   R415Reference *r=&r415_active->refs[i];
++   if(r->object==o&&r->connection==q->connection)
++    (void)r415_quarantine(r,q->sequence);
++  }
++  return SQLITE_IOERR;
++ }
+  memcpy(reply->data,name,n);reply->data[n]='/';
+  memcpy(reply->data+n+1,o->name,leaf+1);reply->dataBytes=(unsigned)(n+leaf+2);
+  return SQLITE_OK;
+@@ -507,6 +539,9 @@ static int r415_operation_service(const R415Frame *q,R415Frame *reply){
+  }
+  if(o->state!=R39_HELD||!r417_operation_identity(r,q))return SQLITE_AUTH;
+  if(q->op==R415_BEFORE){
++  if(r->shared.pendingSequence)return SQLITE_BUSY;
++  if(q->object==R405_VFS_CLOSE&&r->shared.state&&
++    r->shared.state!=R420_MAP_TERMINAL)return SQLITE_IOERR_CLOSE;
+   int route=r417_grant_operation(r->acquired,r->acquireFlags,r->fd,r->closed,q);
+   if(route!=SQLITE_OK)return route;
+   if(q->ticket||o->rpcTicket||q->dataBytes!=4096||q->offset<0||q->length<0||
+@@ -524,6 +559,7 @@ static int r415_operation_service(const R415Frame *q,R415Frame *reply){
+   reply->ticket=o->rpcTicket;return SQLITE_OK;
+  }
+  if(q->op==R415_OBJECT_SETTLE){
++  if(r->shared.state&&r->shared.state!=R420_MAP_TERMINAL)return SQLITE_AUTH;
+   if(o->rpcTicket||r->fd>=0||(q->action!=1&&q->action!=2)||
+     (q->action==2&&!r->closed))return SQLITE_AUTH;
+   if(!o->rpcConnection||r->ticket)return SQLITE_AUTH;
+@@ -635,6 +671,7 @@ static int r418_observe_service(const R415Frame *q,R415Frame *reply){
+  if(!r418_reference_commit(&bootstrap403))return SQLITE_IOERR_ACCESS;
+  reply->observed=observed;return SQLITE_OK;
+ }
++#include "guardianSharedA420.node.h"
+ static int r415_service_dispatch(R415Service *s,R415Packet *packet){
+  int socket=s->identity.socket;
+  r415_active=s;R415Frame *q=&s->request,*reply=&s->response;
+@@ -672,7 +709,8 @@ static int r415_service_dispatch(R415Service *s,R415Packet *packet){
+    }
+   }else if(s->bound&&q->namespaceId==local40.namespaceId&&
+     q->namespaceGeneration==local40.namespaceGeneration){
+-   reply->result=q->op==R420_TEMP_ACQUIRE?r420_temp_acquire_service(q,reply):
++   reply->result=q->op==R420_SHARED?r420_shared_service(q,reply,&right):
++    q->op==R420_TEMP_ACQUIRE?r420_temp_acquire_service(q,reply):
+     q->op==R418_NAMESPACE_OBSERVE?r418_observe_service(q,reply):
+     q->op==R415_ACQUIRE?r415_acquire_service(q,reply):
+     r415_operation_service(q,reply);
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianSessionStateA417.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianSessionStateA417.node.h
+index a36f56840566bb6a41297b0528ec400b5bb89e28..266e46f1f6126c7d68168f13965381751be17dc6 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianSessionStateA417.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianSessionStateA417.node.h
+@@ -15,7 +15,10 @@ typedef struct {
+   * into an FD from journal bytes. */
+  uint64_t ofdGeneration;
+  unsigned terminal,operationState,dirty;
++ R420SharedReferenceRecord shared;
+ } R415Reference;
++typedef struct {R420SharedObjectRecord record;int fd;} R420NativeShared;
++static R420NativeShared r420_shared_objects[R420_SHARED_OBJECTS];
+ typedef struct {
+  R417SessionIdentity identity;
+  uint64_t seq;int bound,poisoned;
+@@ -26,5 +29,6 @@ typedef struct {
+ /* Exact static payload, not a bound on stack/kernel/allocator/runtime costs.
+  * Actor multiplicity, overlap and destruction evidence remain mandatory. */
+ #define R417_SESSION_WORKSPACE_BYTES \
+- (sizeof(R415Service)*R417_SESSIONS+sizeof(R415Service *)+2*sizeof(uint64_t)+4096)
++ (sizeof(R415Service)*R417_SESSIONS+sizeof(r420_shared_objects)+ \
++  sizeof(R415Service *)+2*sizeof(uint64_t)+4096)
+ #endif
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h
+index 7dd2bd1efaa0ce03dd051945dfbe6f828e473d28..820b8f374a1406d5662ad8050ed0dbeeb3619ec7 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianVfsA405.node.h
+@@ -30,6 +30,7 @@
+ #define R405_VFS_PATH 4096
+ #include "guardianOpsA415.node.h"
+ #include "sqliteFilePolicyA420.node.h"
++#include "sharedMemoryA420.node.h"
+ /* Category values are the retained R39 ABI: MAIN=0,WAL=1,SHM=2,TEMP=3.
+  * All ten categories remain Guardian-owned; non-SQLite categories do not
+  * acquire an alternate creation path through this wrapper. */
+@@ -54,6 +55,7 @@ typedef struct {
+   uint64_t generation,epoch,namespaceId,maximum,token;
+   unsigned category;
+ } R407VfsGrant;
++typedef struct {R420SharedDescriptor identity;int fd;} R420SharedTransfer;
+ typedef struct {
+   /* These callbacks must independently bind actual native namespace/site,
+    * provider/local holds, Source and actor epoch. Returning success without
+@@ -73,7 +75,7 @@ typedef struct {
+   int (*shm_settle)(const R405VfsRequest *,R408ShmLeaseId,
+     R408ShmSettlement,R408CleanupObligation *);
+   char root[R405_VFS_PATH];
+-  uint64_t epoch,namespaceId;
++  uint64_t epoch,namespaceId,namespaceGeneration;
+   int (*acquire)(const R405VfsRequest *,R407VfsGrant *);
+   /* Protected I/O is a native Guardian RPC, never the OS/default file VFS.
+    * Scalar out parameters are copied explicitly; no process pointer crosses
+@@ -87,7 +89,13 @@ typedef struct {
+   /* NULL-name SQLite opens: Guardian mints and durably owns the opaque name
+    * and one-use object grant. The caller supplies no filesystem pathname. */
+   int (*temporary)(const R405VfsRequest *,R407VfsGrant *,char *,unsigned);
++  int (*shared)(const R405VfsRequest *,unsigned,R420SharedTransfer *);
+ } R405VfsHost;
++typedef struct {
++ R420SharedDescriptor identity;
++ void *pages[R420_SHM_PAGES];
++ int fd;unsigned uncertain,attached,unmapping;
++} R420ProxyShared;
+ typedef struct {
+   sqlite3_file base,*real; /* real now points ONLY to the native RPC facade */
+   R408StorageId reservation;
+@@ -101,6 +109,7 @@ typedef struct {
+   unsigned cleanupCount,unsettled,objectLive,parentClosed;
+   R408OperationTicket pendingTicket;
+   int shmPageBytes,openFlags;
++  R420ProxyShared shared;
+   char shmPath[R405_VFS_PATH];
+   char path[R405_VFS_PATH];
+   _Alignas(max_align_t) unsigned char os[R405_VFS_OS_BYTES];
+@@ -124,8 +133,10 @@ static void r405_vfs_unlock405(void){
+ static int r405_vfs_ready405(void){
+   return r405_vfs_host.before&&r405_vfs_host.after&&
+     r405_vfs_host.object_settle&&r405_vfs_host.ticket_settle&&r405_vfs_host.shm_settle&&
+-    r405_vfs_host.acquire&&r405_vfs_host.io&&r405_vfs_host.observe&&r405_vfs_host.temporary&&
+-    r405_vfs_host.epoch&&r405_vfs_host.namespaceId&&r405_vfs_host.root[0]=='/'&&
++    r405_vfs_host.acquire&&r405_vfs_host.io&&r405_vfs_host.observe&&
++    r405_vfs_host.temporary&&r405_vfs_host.shared&&
++    r405_vfs_host.epoch&&r405_vfs_host.namespaceId&&r405_vfs_host.namespaceGeneration&&
++    r405_vfs_host.root[0]=='/'&&
+     memchr(r405_vfs_host.root,0,sizeof(r405_vfs_host.root));
+ }
+ static int r405_vfs_category405(const char *path){
+@@ -305,20 +316,25 @@ static R405VfsFile *r408_vfs_allocate405(unsigned category,const char *path){
+   }
+   r405_vfs_slot_used[index]=1;r405_vfs_live++;
+   R405VfsFile *f=&r405_vfs_files[index];memset(f,0,sizeof(*f));
++  f->shared.fd=-1;
+   f->connection=++r407_vfs_connection;f->category=category;
+   memcpy(f->path,path,strlen(path)+1);
+   f->real=(sqlite3_file *)f->os;r405_vfs_unlock405();return f;
+ }
+ static int r408_vfs_recycle405(R405VfsFile *f){
+   if(f->failed||f->objectLive||f->cleanupCount||f->unsettled||f->pendingTicket.value||
++    f->shared.uncertain||f->shared.attached||f->shared.fd>=0||
+     (f->shmState!=R408_SHM_NONE&&f->shmState!=R408_SHM_RELEASED))return 0;
+   if(!r405_vfs_lock405()){f->unsettled=1;return 0;}
+   size_t index=(size_t)(f-r405_vfs_files);memset(f,0,sizeof(*f));
+   r405_vfs_slot_used[index]=0;r405_vfs_live--;r405_vfs_unlock405();return 1;
+ }
++static int r405_vfs_shm_unmap405(sqlite3_file *,int);
+ static int r405_vfs_close405(sqlite3_file *p){
+   R405VfsFile *f=r405_vfs_file405(p);
+   if(!f||f->parentClosed)return SQLITE_IOERR_CLOSE;
++  if(f->shared.attached&&r405_vfs_shm_unmap405(p,0)!=SQLITE_OK)
++    return SQLITE_IOERR_CLOSE;
+   R405VfsRequest q=r405_vfs_request405(f,R405_VFS_CLOSE,0,0);
+   R408OperationTicket ticket={0};
+   /* Even an uncertain object must be closed once; hold/quarantine survives.
+@@ -580,6 +596,11 @@ static int r408_vfs_cancel_shm405(R405VfsFile *f,R405VfsRequest *q){
+ }
+ static int r405_vfs_shm_map405(sqlite3_file *p,int page,int bytes,int extend,void volatile **out){
+   R405VfsFile *f=r405_vfs_file405(p);if(out)*out=NULL;
++  if(r405_vfs_host.shared){
++    if(!f||f->failed||f->category!=0||!out||!f->real->pMethods||
++      f->real->pMethods->iVersion<2||!f->real->pMethods->xShmMap)return SQLITE_IOERR_SHMMAP;
++    return f->real->pMethods->xShmMap(f->real,page,bytes,extend,out);
++  }
+   if(!f||f->failed||!out||f->category!=0||page<0||bytes<=0||
+     (f->shmPageBytes&&f->shmPageBytes!=bytes)||
+     f->real->pMethods->iVersion<2||!f->real->pMethods->xShmMap)return SQLITE_IOERR_SHMMAP;
+@@ -642,6 +663,11 @@ static int r405_vfs_shm_map405(sqlite3_file *p,int page,int bytes,int extend,voi
+ }
+ static int r405_vfs_shm_lock405(sqlite3_file *p,int offset,int n,int flags){
+   R405VfsFile *f=r405_vfs_file405(p);
++  if(r405_vfs_host.shared){
++    if(!f||f->failed||!f->real->pMethods||f->real->pMethods->iVersion<2||
++      !f->real->pMethods->xShmLock)return SQLITE_IOERR_SHMLOCK;
++    return f->real->pMethods->xShmLock(f->real,offset,n,flags);
++  }
+   if(!f||f->failed||!f->shm.shmLease.value||f->real->pMethods->iVersion<2||
+     !f->real->pMethods->xShmLock)return SQLITE_IOERR_SHMLOCK;
+   if(offset<0||n<=0||offset>SQLITE_SHM_NLOCK-n||!f->shmAttached||
+@@ -659,7 +685,7 @@ static void r405_vfs_barrier405(sqlite3_file *p){
+   /* A quarantined mapping still needs ordering until it has been detached.
+    * These fences are not fsync, a successful settlement or provider release. */
+   atomic_thread_fence(memory_order_seq_cst);
+-  if(f&&!f->parentClosed&&f->shmAttached&&f->real->pMethods&&
++  if(f&&!f->parentClosed&&(f->shmAttached||f->shared.attached)&&f->real->pMethods&&
+     f->real->pMethods->iVersion>=2&&f->real->pMethods->xShmBarrier)
+     f->real->pMethods->xShmBarrier(f->real);
+   atomic_thread_fence(memory_order_seq_cst);
+@@ -667,6 +693,11 @@ static void r405_vfs_barrier405(sqlite3_file *p){
+ static int r405_vfs_shm_unmap405(sqlite3_file *p,int remove){
+   R405VfsFile *f=r405_vfs_file405(p);
+   if(!f)return SQLITE_IOERR_SHMMAP;
++  if(r405_vfs_host.shared){
++    if(!f->real->pMethods||f->real->pMethods->iVersion<2||
++      !f->real->pMethods->xShmUnmap)return SQLITE_IOERR_SHMMAP;
++    return f->real->pMethods->xShmUnmap(f->real,remove);
++  }
+   if(f->shmState==R408_SHM_NONE||f->shmState==R408_SHM_RELEASED)return SQLITE_OK;
+   R405VfsRequest q=r407_vfs_shm_request405(f,R405_VFS_UNMAP,0,f->shmExtent);
+   if(f->shmState==R408_SHM_RESERVED)
+@@ -918,7 +949,8 @@ static inline int r405_vfs_register405(const R405VfsHost *host){
+    * Registration never upgrades a SQL/JS caller or accepts an ACK as host. */
+   if(!host||!host->before||!host->after||!host->object_settle||
+     !host->ticket_settle||!host->shm_settle||!host->acquire||!host->io||!host->observe||
+-    !host->temporary||!host->epoch||!host->namespaceId||host->root[0]!='/'||
++    !host->temporary||!host->shared||!host->epoch||!host->namespaceId||
++    !host->namespaceGeneration||host->root[0]!='/'||
+     !memchr(host->root,0,sizeof(host->root)))return SQLITE_AUTH;
+   if(!r405_vfs_lock405())return SQLITE_BUSY;
+   if(r405_vfs_registered){r405_vfs_unlock405();return SQLITE_MISUSE;}
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianWireA415.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianWireA415.node.h
+index 7e4566c0f123a97959fe6e074a0250d09587fd49..9d50352bb5bd1659bc93a62a1e387f674b62e7ad 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianWireA415.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianWireA415.node.h
+@@ -1,4 +1,4 @@
+-/* Native-only, same-host ABI v2. Bounded SOCK_SEQPACKET transport shared by
++/* Native-only, same-host ABI v4. Bounded SOCK_SEQPACKET transport shared by
+  * the actual Guardian dispatcher and the extension. Framing is NOT authority.
+  * All integers are native-endian: no network or cross-architecture use.
+  * No packet, environment value or descriptor number can mint a reservation. */
+@@ -17,14 +17,15 @@
+ #include <stdlib.h>
+ #include <errno.h>
+ #include <time.h>
++#include "sharedMemoryA420.node.h"
+ #define R415_MAGIC UINT32_C(0x41343135)
+-#define R415_VERSION 3
++#define R415_VERSION 4
+ #define R415_DATA 8192
+ #define R415_DEADLINE_MS 5000
+ enum {R415_BIND=1,R415_ACQUIRE,R415_BEFORE,R415_IO,R415_AFTER,
+  R415_OBJECT_SETTLE,R415_TICKET_SETTLE,R415_SHM_SETTLE,
+- R418_NAMESPACE_OBSERVE,R420_TEMP_ACQUIRE};
+-enum {R415_NO_FD=0,R415_NAMESPACE_FD=1};
++ R418_NAMESPACE_OBSERVE,R420_TEMP_ACQUIRE,R420_SHARED};
++enum {R415_NO_FD=0,R415_NAMESPACE_FD=1,R420_SHARED_OBJECT_FD=2};
+ enum {R415_REQUEST=0,R415_REPLY=1};
+ typedef struct {
+  uint32_t magic,version,headerBytes,bytes,kind,op,result,systemError;
+@@ -126,9 +127,14 @@ static inline int r415_decode(const R415Packet *p,R415Frame *f){
+  memset(f,0,sizeof(*f));memcpy(f,p->bytes,p->count);
+  if(f->magic!=R415_MAGIC||f->version!=R415_VERSION||f->headerBytes!=R415_HEADER||
+    f->bytes!=p->count||f->dataBytes>R415_DATA||f->bytes!=R415_HEADER+f->dataBytes||
+-   f->kind>R415_REPLY||f->op<R415_BIND||f->op>R420_TEMP_ACQUIRE||
++   f->kind>R415_REPLY||f->op<R415_BIND||f->op>R420_SHARED||
+    f->fdCount!=p->fdCount||f->fdCount>1||
+-   (f->fdCount?(f->fdPurpose!=R415_NAMESPACE_FD):(f->fdPurpose!=R415_NO_FD))||
++   (f->fdCount?
++    !((f->fdPurpose==R415_NAMESPACE_FD&&f->op==R415_BIND)||
++      (f->fdPurpose==R420_SHARED_OBJECT_FD&&f->op==R420_SHARED&&
++       f->kind==R415_REPLY&&f->action==R420_SHARED_MAP&&
++       f->result==0&&f->observed==1)):
++    (f->fdPurpose!=R415_NO_FD))||
+    !f->sequence||!f->owner||!f->guardian||!f->ownerStart||!f->guardianStart)return 0;
+  for(unsigned i=0;i<4;i++)if(f->reserved[i])return 0;
+  return 1;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
+index b5c52e84c5ce182b0648f9ab80541295cbb377c2..1d14522a093bfc6cb0fcc5f34622c28f3d6ae337 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
+@@ -11,6 +11,7 @@ import type {Binding,Row} from './store.ts';
+ import {operationForPrivateHost29,type CompiledOperation29} from './operationRegistryA29.node.ts';
+ type Statement={get(...v:Binding[]):Row|undefined;all(...v:Binding[]):Row[];run(...v:Binding[]):{changes:number|bigint};close():void};
+ type Database={setAuthorizer(cb:(a:number,b:string|null,c:string|null,d:string|null,e:string|null)=>number):void;
++  readonly limits:{readonly attach:number};
+   exec(s:string):void;prepare(s:string):Statement;close():void};
+ export interface NativeObjectHost29 {
+   create(db:object):object;begin(h:object,db:object):number;control(h:object,tx:number,s:string):void;
+@@ -69,11 +70,21 @@ export function openStoreConnection29(path:string):PrivateConnection29{
+   const api=sqlite as unknown as {Database:new(path:string,opts:object)=>Database};
+   const db=new api.Database(guardianSqliteUri413(path,'rw'),{
+     defensive:true,allowExtension:false,enableDoubleQuotedStringLiterals:false,
++    // Frozen Node applies constructor limits to the real connection, before
++    // application SQL. Backup uses independent handles, never ATTACH.
++    limits:{attach:0},
+   }),handle=native.create(db);
+   let transaction=0,closed=false,active=false,releaseUncertain=false;
+   const check=()=>insist(!closed&&active&&transaction>0,'A29_TRANSACTION_EXPIRED');
+   // FIRST connection operation after construction; no app statement precedes it.
+   db.setAuthorizer((...action)=>native.authorize(handle,...action));
++  try{insist(db.limits.attach===0,'A420_SINGLE_DATABASE_LIMIT_NOT_APPLIED');}
++  catch(error){
++    // This does not authorize a replacement/open retry. A close whose
++    // outcome is uncertain leaves the native identity quarantined.
++    try{db.close();}finally{native.quarantine(handle);}
++    throw error;
++  }
+   // Closing the JS wrapper is not proof that its native references or SQLite
+   // connection were released. Attempt both cleanups even if either fails.
+   // An uncertain result is sticky: repeated close() cannot report success
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/referenceJournalA418.node.h b/artifacts/rahal/lib/rawEvidence/persistence/referenceJournalA418.node.h
+index f0f3035620eda26462c9d9ee870f45921ec209dc..bf18b71dbc68487809dbc4e524ad238251a6cfdf 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/referenceJournalA418.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/referenceJournalA418.node.h
+@@ -32,8 +32,9 @@ typedef struct {
+  int64_t offset,length,progress,deadline,observed;
+  uint32_t state,openFlags,lock,operation,operationFlags,operationState,
+   result,dirty,category,afterVerified;
+- /* SHM authority is deliberately absent until the page-capability path is
+-  * connected. Nonzero values must be rejected by this format's reader. */
++ /* Frozen legacy-prefix fields always remain zero. Sideband v4 carries
++  * connected SHM authority in separate explicitly versioned records; never
++  * reinterpret these historical zero-only fields. */
+  uint64_t shmLease,shmPages,shmSharedMask,shmExclusiveMask;
+ } R418ReferenceRecord;
+ typedef struct {
+@@ -46,19 +47,29 @@ typedef struct {
+   * retain their zero-tail interpretation and unchanged byte length. */
+  unsigned char operation,reserved[6];
+ } R418ObservationRecord;
+-typedef struct {
+- uint32_t magic,version,bytes,reserved;
+- uint64_t sequence,bootstrapSequence,epoch,namespaceId,namespaceGeneration,
+-  guardian,guardianStart,stageDev,stageIno,stageMount;
+- uint64_t inodes[2],reservations[2];
+- char sourceHash[65],bootstrapHash[65];
+- unsigned char hashPadding[6];
+- R418SessionRecord sessions[R418_SESSIONS];
+- R418ReferenceRecord references[R418_SESSIONS][R418_REFERENCES];
++#define R420_REFERENCE_PREFIX \
++ uint32_t magic,version,bytes,reserved; \
++ uint64_t sequence,bootstrapSequence,epoch,namespaceId,namespaceGeneration, \
++  guardian,guardianStart,stageDev,stageIno,stageMount; \
++ uint64_t inodes[2],reservations[2]; \
++ char sourceHash[65],bootstrapHash[65]; \
++ unsigned char hashPadding[6]; \
++ R418SessionRecord sessions[R418_SESSIONS]; \
++ R418ReferenceRecord references[R418_SESSIONS][R418_REFERENCES]; \
+  R418ObservationRecord observations[R418_SESSIONS];
++typedef struct {
++ R420_REFERENCE_PREFIX
++ char sha[65];
++ unsigned char tailPadding[7];
++} R420LegacyReferenceImage;
++typedef struct {
++ R420_REFERENCE_PREFIX
++ R420SharedObjectRecord sharedObjects[R420_SHARED_OBJECTS];
++ R420SharedReferenceRecord sharedReferences[R418_SESSIONS][R418_REFERENCES];
+  char sha[65];
+  unsigned char tailPadding[7];
+ } R418ReferenceImage;
++#undef R420_REFERENCE_PREFIX
+ typedef struct {
+  int fd;uint64_t reservation,object,dev,ino,mount,rounded;
+  char leaf[80];
+@@ -72,8 +83,9 @@ typedef struct {
+  * caller. Snapshot failure cannot be replaced with an empty authority table. */
+ static inline int r418_reference_shape(const R418ReferenceImage *im){
+  if(!im||im->magic!=UINT32_C(0x41343138)||
+-   (im->version!=1&&im->version!=2&&im->version!=3)||
+-   im->bytes!=sizeof(*im)||im->reserved||!im->sequence||!im->bootstrapSequence||
++   (im->version<1||im->version>4)||
++   im->bytes!=(im->version<4?sizeof(R420LegacyReferenceImage):sizeof(*im))||
++   im->reserved||!im->sequence||!im->bootstrapSequence||
+    !im->epoch||!im->namespaceId||!im->namespaceGeneration||!im->guardian||
+    !im->guardianStart||!r40_hash(im->sourceHash)||!r40_hash(im->bootstrapHash)||
+    !im->inodes[0]||!im->inodes[1]||im->inodes[0]==im->inodes[1]||
+@@ -97,6 +109,34 @@ static inline int r418_reference_shape(const R418ReferenceImage *im){
+     return 0;
+   for(unsigned n=0;n<R418_REFERENCES;n++){
+    const R418ReferenceRecord *r=&im->references[s][n];
++   const R420SharedReferenceRecord *m=&im->sharedReferences[s][n];
++   if(m->state>R420_MAP_QUARANTINED||m->reserved||m->sharedLocks>255||
++     m->exclusiveLocks>255||(m->sharedLocks&m->exclusiveLocks))return 0;
++   if(m->state){
++    if(im->version<4||!r->state||!a->live||!m->identity.lease||
++      m->identity.session!=a->id||m->identity.epoch!=im->epoch||
++      m->identity.namespaceId!=im->namespaceId||
++      m->identity.namespaceGeneration!=im->namespaceGeneration||
++      m->identity.mainReservation!=r->reservation||
++      m->identity.mainGeneration!=r->generation||!m->identity.ino||
++      !m->identity.mount||m->identity.capacity!=R420_SHM_CAPACITY||
++      m->identity.pageBytes!=R420_SHM_PAGE_BYTES||
++      m->pendingPage>=R420_SHM_PAGES)return 0;
++    if(m->state==R420_MAP_TERMINAL&&(m->mapped[0]||m->mapped[1]||
++      m->pendingSequence||m->sharedLocks||m->exclusiveLocks))return 0;
++    unsigned found=0;
++    for(unsigned k=0;k<R420_SHARED_OBJECTS;k++){
++     const R420SharedObjectRecord *b=&im->sharedObjects[k];
++     if(!b->live||b->reservation!=m->identity.reservation)continue;
++     if(b->generation!=m->identity.generation||
++       b->mainReservation!=m->identity.mainReservation||
++       b->mainGeneration!=m->identity.mainGeneration||b->dev!=m->identity.dev||
++       b->ino!=m->identity.ino||b->mount!=m->identity.mount||
++       b->capacity!=m->identity.capacity)return 0;
++     found++;
++    }
++    if(found!=1)return 0;
++   }
+    if(r->state>R418_REF_QUARANTINED||r->shmLease||r->shmPages||
+      r->shmSharedMask||r->shmExclusiveMask)return 0;
+    if(!r->state)continue;
+@@ -125,6 +165,16 @@ static inline int r418_reference_shape(const R418ReferenceImage *im){
+     (o->operation==R420_OBSERVE_DELETE_PROBE?o->flags>1:
+      o->flags>SQLITE_ACCESS_READ)))return 0;
+  }
++ for(unsigned i=0;i<R420_SHARED_OBJECTS;i++){
++  const R420SharedObjectRecord *o=&im->sharedObjects[i];
++  if(!o->live)continue;
++  if(im->version<4||o->live!=1||o->quarantined>1||o->descriptorClosed>1||
++    o->deleteRequested>1||!o->reservation||!o->generation||
++    !o->mainReservation||!o->mainGeneration||o->capacity!=R420_SHM_CAPACITY||
++    o->presentPages>R420_SHM_PAGES||o->epoch!=im->epoch||
++    o->namespaceId!=im->namespaceId||o->namespaceGeneration!=im->namespaceGeneration)
++   return 0;
++ }
+  return 1;
+ }
+ #endif
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/sourcePolicyA40.node.h b/artifacts/rahal/lib/rawEvidence/persistence/sourcePolicyA40.node.h
+index 66c2e4635e2cd276594950a2ee9e205d5db6f363..a5752f3bedc139e5653d00a171acd99590a57ae6 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/sourcePolicyA40.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/sourcePolicyA40.node.h
+@@ -16,6 +16,14 @@
+    .destructor=destroy_,.payload=payload_,.domain=R39_MEMORY,.category=category_, \
+    .phases=255,.evidence=R40_SITE}
+ static R40Term production_terms40[]={
++  TERM40("SharedBackingA420","guardianSharedA420.node.h","r420_shared_create",
++   "Guardian memfd, seals, preallocated pages, SCM offers, native lease and kernel objects",
++   "engine_admit39 plus source-bound SHM file plan and R39 reserve before memfd",
++   "exact native unmap/close acknowledgements, final Guardian FD close; provider hold retained",0,R39_SHM),
++  TERM40("SharedMappingA420","proxySharedA420.node.h","r420_shared_mapping",
++   "65536-byte static maps inventory, per-connection page pointers and kernel mapping attestation FD",
++   "engine_admit39 plus source-bound image and page offers before mmap",
++   "native unmap/close with durable Guardian terminal acknowledgement",65536,R39_SHM),
+   TERM40("GuardianRPC415","guardianServiceA415.node.h","r415_service_dispatch","bounded per-actor references, frames, kernel credential/FD receiver and fair dispatcher","same whole-engine gate plus native namespace and durable ticket","OFD close or retained quarantine; original object/provider hold not released",R417_SESSION_WORKSPACE_BYTES,0),
+   TERM40("GuardianClient415","guardianClientA415.node.h","r415_exchange","fixed native client frame arenas and serialized request stream","private inherited FD20 peer/epoch; no alternate socket","process/image lifetime; ambiguous request never replayed",0,0),
+   TERM40("RegistrationAnchor413","guardianAnchorA413.node.ts","registerGuardianAnchor413","one node:sqlite memory registration connection and verified DSO load","native Guardian authentication plus whole-engine admission","disable extension loading; anchor close; permanent DSO retained",0,0),
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/storageSitesA403.node.h b/artifacts/rahal/lib/rawEvidence/persistence/storageSitesA403.node.h
+index 5f429902f97295b22c3aada7f672cfcceec6e0c3..c0cf63125516d295723361db87daf61c358e14c5 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/storageSitesA403.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/storageSitesA403.node.h
+@@ -15,8 +15,8 @@ static const R403StorageSite r403_sites[10]={
+     "catalog.sqlite","artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c","create_preflight40"},
+   {R39_WAL,R403_SCOPE_SCRATCH,15,1,UINT64_C(0x4134300000000002),
+     "catalog.sqlite-wal","artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c","create_preflight40"},
+-  {R39_SHM,R403_SCOPE_SCRATCH,15,1,UINT64_C(0x4134300000000003),
+-    "catalog.sqlite-shm","artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c","create_preflight40"},
++  {R39_SHM,R403_SCOPE_SCRATCH,15,0,UINT64_C(0x4134300000000003),
++    NULL,"artifacts/rahal/lib/rawEvidence/persistence/guardianSharedA420.node.h","r420_shared_create"},
+   {R39_SQLITE_TEMP,R403_SCOPE_SCRATCH,15,1,UINT64_C(0x4134300000000004),
+     "catalog.sqlite-journal","artifacts/rahal/lib/rawEvidence/persistence/inspectionLeaseA27.node.c","create_preflight40"},
+   {R39_WORKER_FILES,R403_SCOPE_SCRATCH,15,0,UINT64_C(0x4134300000000005),
+diff --git a/scripts/p212/build-a418.py b/scripts/p212/build-a418.py
+index 9ba5def02455c736daa26b7642d70c0f601c569a..29ba9f2acdd18d75f69a1a943addc602352aeaa6 100644
+--- a/scripts/p212/build-a418.py
++++ b/scripts/p212/build-a418.py
+@@ -122,9 +122,10 @@ semanticReviewComplete:false,inventoryComplete:r.inventoryComplete}));
+ """
+     result["inventory"] = json.loads(run("source-discovery-static",
+         [NODE, "--input-type=module", "-e", code, OUT], source_inputs + [NODE, SUPPORT], node=True))
+-    if OUT.parent.name == "p212-a419":
+-        changed_ts = [P / n for n in ("pinnedImageA415.node.ts", "storeOwnership.node.ts",
+-                                      "inspectionActualA27.node.ts")]
++    if OUT.parent.name in ("p212-a419", "p212-a420"):
++        changed_ts = [P / n for n in (
++            ("pinnedImageA415.node.ts", "storeOwnership.node.ts", "inspectionActualA27.node.ts")
++            if OUT.parent.name == "p212-a419" else ("privateConnectionA29.node.ts",))]
+         syntax = """
+ import fs from 'node:fs';import vm from 'node:vm';import {stripTypeScriptTypes} from 'node:module';
+ for(const p of process.argv.slice(1)){
+@@ -139,6 +140,7 @@ for(const p of process.argv.slice(1)){
+              "-mtls-dialect=gnu", "-I", SDK, "-I", NAPI,
+              '-DRAHAL_SOURCE_BINDING_HEADER="' + str(OUT / "source-bindings.h") + '"']
+     for name, extra in (
++        ("connectionHostA29.node.c", ["-fPIC", "-shared"]),
+         ("catalogReaderA28.node.c", ["-fPIC", "-shared"]),
+         ("catalogCombinedA28.node.c", ["-fPIC", "-shared", "-DRAHAL_A30_REGISTERED_CLEANUP"]),
+         ("inspectionGuardianA27.node.c", []),
+@@ -174,7 +176,10 @@ for(const p of process.argv.slice(1)){
+             'unsigned char r418_layout_object[sizeof(R40LocalObject)];\n' +
+             'unsigned char r418_layout_legacy[sizeof(R416LegacyBootstrap)];\n' +
+             'unsigned char r418_layout_reference[sizeof(R418ReferenceImage)];\n' +
+-            'unsigned char r418_layout_observation[sizeof(R418ObservationRecord)];\n')
++            'unsigned char r418_layout_observation[sizeof(R418ObservationRecord)];\n' +
++            '#ifdef R420_SHARED_OBJECTS\n' +
++            'unsigned char r418_layout_legacy_reference[sizeof(R420LegacyReferenceImage)];\n' +
++            '#else\nunsigned char r418_layout_legacy_reference[sizeof(R418ReferenceImage)];\n#endif\n')
+         obj = BUILD / ("layout-" + label + ".o")
+         run("layout-compile-" + label, flags + ["-c", projection, "-o", obj],
+             closure(projection) | {OUT / "source-bindings.h"})
+@@ -183,9 +188,14 @@ for(const p of process.argv.slice(1)){
+             m.group(2): int(m.group(1), 16)
+             for m in re.finditer(r"^[0-9a-f]+ ([0-9a-f]+) [A-Za-z] (r418_layout_\w+)$", symbols, re.M)
+         }
+-        assert len(layouts[label]) == 6
+-    assert layouts["entry"] == layouts["final"], layouts
+-    result["v2LayoutCompilerEquality"] = layouts
++        assert len(layouts[label]) == 7
++    frozen = {k: v for k, v in layouts["entry"].items() if k != "r418_layout_reference"}
++    assert all(layouts["final"][k] == v for k, v in frozen.items()), layouts
++    result["v2LayoutCompilerEquality"] = frozen
++    result["referenceSidebandSizeEvolution"] = {
++        "entry": layouts["entry"]["r418_layout_reference"],
++        "final": layouts["final"]["r418_layout_reference"],
++        "retainedLegacy": layouts["final"]["r418_layout_legacy_reference"]}
+     # Python syntax check uses compile(), not py_compile (no source-tree cache).
+     for source in (Path(__file__), ROOT / "scripts/p212/package-a418.py",
+                    ROOT / "scripts/p212/package-a419.py",
+diff --git a/scripts/p212/package-a420.py b/scripts/p212/package-a420.py
+index 88bc7ac32fd57d2232446a4584291e50c8adf9ae..14ba23af87d8f167bfd6c6e377073d87788209ca 100644
+--- a/scripts/p212/package-a420.py
++++ b/scripts/p212/package-a420.py
+@@ -117,6 +117,7 @@ for c in commands:
+     if not stale and not stale_out and c["exitCode"] == 0:
+         current[c["name"]] = c
+ required = ["source-discovery-static", "compile-catalogReaderA28.node.c",
++            "compile-connectionHostA29.node.c", "changed-TypeScript-syntax",
+             "compile-catalogCombinedA28.node.c", "compile-inspectionGuardianA27.node.c",
+             "launcher-disassembly", "layout-compile-entry", "layout-compile-final",
+             "layout-symbols-entry", "layout-symbols-final", "frozen-node-ELF-dependencies"]
+@@ -143,27 +144,31 @@ assert len(rows) == 30
+ locations = {
+  "C01": ("guardianVfsA405.node.h", "int temporary=path==NULL;",
+          "PARTIAL_CONNECTED", "Shared single-kind/access/CREATE/EXCLUSIVE validator; NULL-name temp dispatch.",
+-         "Named temp/suffix aliases and exact super-journal multi-database linkage remain local work."),
++         "Named temp/suffix aliases remain local work. Single-DB Owner prohibits the unsupported super-journal route."),
+  "C02": ("guardianVfsA405.node.h", "r420_temp_kind(path+n+1",
+          "PARTIAL_CONNECTED", "Canonical namespace accepts exact Guardian-minted temp names bound to epoch.",
+          "Legal SQLite suffix alias-to-physical-slot mapping and filename API integration remain local work."),
+  "C03": ("guardianServiceA415.node.h", "r420_temp_acquire_service(",
+          "PARTIAL_CONNECTED", "Guardian-generated one-use NULL-name TEMP_DB/TEMP_JOURNAL/TRANSIENT_DB/SUBJOURNAL objects use existing issuer/journal/pool.",
+-         "Complete source-bound temp maxima, physical metadata reuse and named/multi-DB cases remain incomplete."),
++         "Complete source-bound temp maxima, physical metadata reuse and named cases remain incomplete; multi-DB route prohibited."),
+  "C04": ("guardianServiceA415.node.h", "r420_delete_physical(",
+          "CONNECTED_SUBSET_UNQUALIFIED", "Explicit sidecar DELETE reaches last-reference identity-safe local release; directory fsync; absent-file extended result.",
+          "Source/SHM/internal categories and reusable generation pools remain incomplete; no aggregate/provider release."),
+- "C05": ("guardianIoA415.node.h", ".iVersion=1",
+-         "LOCAL_SOURCE_INCOMPLETE", "Version1 retained honestly.", "Actual proxy SHM v2 is not implemented."),
+- "C06": ("guardianWireA415.node.h", "R415_NAMESPACE_FD",
+-         "LOCAL_SOURCE_INCOMPLETE", "Wire v3 adds TEMP_ACQUIRE; FD allowlist remains namespace-only.",
+-         "Typed SHM FD transfer and per-reply FD custody remain unimplemented."),
+- "C07": ("guardianServiceA415.node.h", "r415_physical(",
+-         "LOCAL_SOURCE_INCOMPLETE", "No SHM backing invented.", "Fixed shared backing, physical capacity and page/map leases remain local work."),
+- "C08": ("guardianVfsA405.node.h", "r405_vfs_shm_lock405(",
+-         "LOCAL_SOURCE_INCOMPLETE", "Existing unadmitted wrapper preserved.", "Guardian eight-slot lock ownership/transitions remain unimplemented."),
+- "C09": ("referenceJournalA418.node.h", "uint64_t shmLease",
+-         "LOCAL_SOURCE_INCOMPLETE", "No false SHM release.", "Durable SHM objects/pages/maps/locks and recovery remain unimplemented."),
++ "C05": ("guardianIoA415.node.h", ".iVersion=2",
++         "CONNECTED_UNQUALIFIED", "All four inner SHM callbacks now reach actual Guardian/page/map/lock handling.",
++         "Semantic cost, metadata/provider admission and deferred runtime acceptance are unresolved."),
++ "C06": ("guardianWireA415.node.h", "R420_SHARED_OBJECT_FD",
++         "CONNECTED_UNQUALIFIED", "Wire v4 types successful MAP-only SCM rights; invalid rights are disposed; same-image host callback verified.",
++         "Actual FD transfer, failure/replay/restart behavior not executed."),
++ "C07": ("guardianSharedA420.node.h", "r420_shared_create(",
++         "CONNECTED_UNQUALIFIED", "Fixed 4MiB memfd, exact plan/source validation, R39 reservation, physical allocation and no-grow/shrink seals before offer.",
++         "Finite source maxima, physical metadata authority, actual execution and terminal local reuse unresolved."),
++ "C08": ("guardianSharedA420.node.h", "r420_shared_locks(",
++         "CONNECTED_UNQUALIFIED", "Eight-slot per-session/per-reference shared/exclusive ownership; invalid upgrades refused; uncertainty is not BUSY.",
++         "Concurrent execution, death/restart recovery and mandatory acceptance deferred."),
++ "C09": ("referenceJournalA418.node.h", "sharedObjects[R420_SHARED_OBJECTS]",
++         "CONNECTED_UNQUALIFIED", "Sideband v4 persists object, map, lock, offer and unmap obligations with bounded graph validation.",
++         "Recovery imports inventory/quarantine only, never live authority. Exact re-adoption/reuse remains unimplemented."),
+  "C10": ("guardianServiceA415.node.h", "r415_acquire_service(",
+          "PARTIAL_CONNECTED", "MAIN/WAL/journal subset extended with sidecar DELETE and opaque SQLiteTemp issuance.",
+          "All ten role-specific production lifecycles and original-source role remain incomplete."),
+@@ -193,15 +198,15 @@ locations = {
+  "C19": ("pinnedImageA415.node.ts", "bindInheritedLease415(",
+          "LOCAL_SOURCE_INCOMPLETE", "A419 same-image loader and FD24 preserved.",
+          "PT_INTERP/transitive DSOs/all native actors and mapped-image proof remain incomplete."),
+- "C20": ("referenceJournalA418.node.h", "unsigned char operation,reserved[6]",
+-         "PARTIAL_CONNECTED", "Sideband v3 types access/delete absence observations; v1/v2 remain readable at the same byte length.",
+-         "Complete SHM/map/lock/cross-actor durable graph remains local work; A403 v2 layout unchanged."),
++ "C20": ("bootstrapJournalA403.node.h", "r420_reference_decode(",
++         "CONNECTED_UNQUALIFIED", "Separate byte-exact v1-v3 decoder; v4 expands reference sideband, not frozen A403 v2/object layout.",
++         "Crash/recovery qualification and complete terminal re-adoption/reuse remain deferred or incomplete."),
+  "C21": ("guardianServiceA415.node.h", "reply->observed=4096",
+          "LOCAL_SOURCE_INCOMPLETE", "A419 VFSNAME ownership and notifications preserved.",
+          "Backend-derived sector policy and complete used frozen-engine controls remain incomplete."),
+  "C22": ("guardianVfsA405.node.h", "if(f->openFlags&SQLITE_OPEN_DELETEONCLOSE)",
+-         "PARTIAL_CONNECTED", "Close OFD, delete using same object/ref, settle ticket then close object; no recursive grant/double unlink.",
+-         "SHM-bearing and complete named/multi-DB temporary lifecycle remain incomplete."),
++         "PARTIAL_CONNECTED", "SHM unmap now precedes ordinary close; temp path/root capacity is checked before issue, post-issue failures quarantine.",
++         "Complete named aliases, source-bound costs, pool reuse and qualification remain incomplete; multi-DB route remains prohibited."),
+  "C23": ("guardianServiceA415.node.h", "unsigned matchingLaunch=0;",
+          "PARTIAL_CONNECTED", "Exact session waitid reconciles launcher's separate pidfd; all launch slots remain retained.",
+          "Whole-graph resource/metadata/provider closure and safe reuse remain local work."),
+@@ -212,8 +217,8 @@ locations = {
+          "PARTIAL_REFACTOR", "Extracted actual common reference issue path used by ordinary and temporary acquisitions.",
+          "Complete source graph/dead-code review remains incomplete; no historical evidence deleted."),
+  "C26": ("sqliteFilePolicyA420.node.h", "r420_file_policy(",
+-         "PARTIAL_CONNECTED", "Single file-kind policy, same grant issuer/reference ledger/deletion settlement; no second engine.",
+-         "Complete SHM/roles/categories/Inspector/Owner composition remains local work."),
++         "PARTIAL_CONNECTED", "Single file-kind policy, same engine/issuer/ledger, with connected Guardian SHM protocol.",
++         "Full SHM admission/roles/categories/Inspector/Owner composition remains local work."),
+  "C27": ("actorExecA416.node.h", "r416_owner_environment(",
+          "PARTIAL_PRESERVED", "Six-entry explicit environment and raw no-VFORK supervisor preserved.",
+          "Secondary production actors and their exact source-required environment binding remain incomplete."),
+@@ -250,6 +255,29 @@ with zipfile.ZipFile(prior) as z:
+         for n in z.namelist() if n.startswith("source/") and not n.endswith("/")])
+ old = {r["site"]: r for r in historical}
+ sites = {r["site"]: r for r in inventory["sites"]}
++narrow = {}
++for key, r in sites.items():
++    if r["file"] not in (P+"guardianSharedA420.node.h", P+"proxySharedA420.node.h"):
++        continue
++    function, creator = r["function"], r["creator"]
++    control = creator in ("fcntl", "syscall") and function in (
++        "r420_shared_identity", "r420_shared_fd")
++    narrow[key] = dict(
++        semanticDisposition="REVIEWED_EFFECTS_NOT_ADMITTED",
++        allocator=("CONTROL_QUERY_NOT_NEW_DESCRIPTOR; kernel transient cost UNKNOWN" if control
++                   else "Linux kernel object/VMA; exact structure/slab cost UNKNOWN"),
++        bytes=("No retained userspace allocation at this query; kernel cost UNKNOWN" if control
++               else "Backing fixed 4194304; each map 32768; static maps buffer 65536; kernel overhead UNKNOWN"),
++        metadata="UNKNOWN_NOT_ZERO",
++        multiplicity=("query per existing lease" if control else
++                      "Backing <=64 and admitted plan maximum; pages <=128/connection; connection slots <=128"),
++        actors="Guardian for backing; exact authenticated SQLite actor for received FD/mmap",
++        phase="Before offer / after typed offer / identity proof / durable confirm or retained quarantine",
++        overlap="Guardian backing survives actor views; all actor/engine/kernel overlap NOT_YET_PROVEN",
++        destructor="Native close-once/munmap -> durable unmap-end -> last Guardian close; provider hold retained",
++        preEffectReservation="R39 and source-plan gates present; exact cost/metadata evidence still UNKNOWN",
++        terminalRelease="Local protocol implemented; external provider release UNKNOWN; reuse/re-adoption incomplete")
++save("narrow-semantic-review.json", narrow)
+ table("resource-site-matrix.csv", [
+     dict(site=key, canonical=old[key]["canonical"] if key in old else False,
+          current=key in sites,
+@@ -260,7 +288,7 @@ table("resource-site-matrix.csv", [
+          semanticDisposition="LOCAL_REVIEW_REQUIRED" if key in sites else "HISTORICAL_RECONCILIATION_ONLY",
+          allocator="UNREVIEWED", bytes="UNKNOWN", metadata="UNKNOWN", multiplicity="UNKNOWN",
+          actors="UNREVIEWED", phase="UNREVIEWED", overlap="UNREVIEWED", destructor="UNREVIEWED",
+-         preEffectReservation="NOT_PROVEN_PER_SITE", terminalRelease="NOT_PROVEN_PER_SITE")
++         preEffectReservation="NOT_PROVEN_PER_SITE", terminalRelease="NOT_PROVEN_PER_SITE") | narrow.get(key,{})
+     for key in sorted(set(old) | set(sites))])
+ table("category-matrix.csv", [
+     dict(category=name, location=loc(f, needle), connected=actual, missing=missing, accepted=False)
+@@ -269,12 +297,13 @@ table("category-matrix.csv", [
+          "Existing Scratch MAIN open/read/write subset; MAIN deletion refused.",
+          "Original-source RO issuer and actual Owner role missing."),
+         ("WAL","guardianServiceA415.node.h","r420_delete_physical(",
+-         "Existing ordinary WAL subset plus last-reference delete.","True SHM and complete lifecycle missing."),
+-        ("SHM","guardianIoA415.node.h",".iVersion=1",
+-         "No physical SHM authority issued.","Entire v2 page/map/lock path missing."),
++         "Existing ordinary WAL subset plus last-reference delete and SHM v2 source.","Complete lifecycle/acceptance missing."),
++        ("SHM","guardianSharedA420.node.h","r420_shared_service(",
++         "Inner callbacks -> native client -> authenticated Guardian -> R39 -> fixed backing -> typed FD -> exact mapping/ack -> locks/unmap.",
++         "Metadata/resource/provider admission and executed qualification missing; no fabricated physical receipt."),
+         ("SQLiteTemp","guardianServiceA415.node.h","r420_temp_acquire_service(",
+          "Named journal plus Guardian-minted NULL ephemeral requests and DELETEONCLOSE.",
+-         "Semantic maxima/local metadata reuse/named aliases/super-journal linkage missing."),
++         "Semantic maxima/local metadata reuse/named aliases missing; single-DB super-journal route remains prohibited."),
+         ("WorkerFiles","storageSitesA403.node.h","R39_WORKER_FILES",
+          "Existing internal token inventory.","Actual Worker producer lifecycle missing."),
+         ("Scratch","inspectionGuardianA27.node.c","engine_scratch403(",
+@@ -295,17 +324,17 @@ table("metadata-matrix.csv", [
+     for d in ["bytes_extents","inodes_objects","directory_entries","registry_slots",
+               "sideband_slots","Scratch_slots","SHM_pages","generation_owner_death"]])
+ table("SHM-matrix.csv", [
+-    dict(operation=op, location=loc(f,n), sourceState="INCOMPLETE", runtimeExecuted=False)
++    dict(operation=op, location=loc(f,n), sourceState="CONNECTED_UNQUALIFIED", runtimeExecuted=False)
+     for op,f,n in [
+-        ("inner v2","guardianIoA415.node.h",".iVersion=1"),
+-        ("typed rights","guardianWireA415.node.h","R415_NAMESPACE_FD"),
+-        ("fixed backing","guardianServiceA415.node.h","r415_physical("),
+-        ("map","guardianVfsA405.node.h","r405_vfs_shm_map405("),
+-        ("eight locks","guardianVfsA405.node.h","r405_vfs_shm_lock405("),
+-        ("barrier","guardianVfsA405.node.h","r405_vfs_barrier405("),
+-        ("unmap","guardianVfsA405.node.h","r405_vfs_shm_unmap405("),
+-        ("lease settle","guardianClientA415.node.h","r415_shm_settle("),
+-        ("durable refs","referenceJournalA418.node.h","uint64_t shmLease")]])
++        ("inner v2","guardianIoA415.node.h",".iVersion=2"),
++        ("typed rights","guardianWireA415.node.h","R420_SHARED_OBJECT_FD"),
++        ("fixed backing","guardianSharedA420.node.h","r420_shared_create("),
++        ("map","proxySharedA420.node.h","r420_proxy_shm_map("),
++        ("eight locks","guardianSharedA420.node.h","r420_shared_locks("),
++        ("barrier","proxySharedA420.node.h","r420_proxy_shm_barrier("),
++        ("unmap","proxySharedA420.node.h","r420_proxy_shm_unmap("),
++        ("lease settle","guardianSharedA420.node.h","R420_SHARED_UNMAP_END"),
++        ("durable refs","referenceJournalA418.node.h","sharedObjects[R420_SHARED_OBJECTS]")]])
+ table("runtime-matrix.csv", [
+     dict(area=area, location=loc(f,n), state=state, remaining=remaining)
+     for area,f,n,state,remaining in [
+@@ -319,15 +348,15 @@ table("runtime-matrix.csv", [
+          "PT_INTERP/transitive DSO/all actors/mapped-image closure."),
+         ("Kernel","actorExecA416.node.h","CLONE_VM|CLONE_INTO_CGROUP|CLONE_PIDFD","UNQUALIFIED",
+          "No launch/kernel qualification authorized."),
+-        ("Mapping","guardianClientA415.node.h","r415_shm_settle(","INCOMPLETE",
+-         "Exact backing/device proof and COW/resource admission remain required.")]])
++        ("Mapping","proxySharedA420.node.h","r420_shared_mapping_inner(","CONNECTED_UNQUALIFIED",
++         "Actual map_files backing FD identity required; denial/mismatch refuses. Full actor COW/resource/runtime proof remains required.")]])
+ for title, file, needle, remains in [
+     ("Inspector","inspectionActualA27.node.ts","A24_FIXTURE_POLICY",
+      "Trusted non-fixture actor, source pin, bounded physical observation and one-use admission."),
+     ("Backup","storeOwnership.node.ts","await backup(stageDb,",
+      "Independent same-engine source RO / Scratch RW handles and actual VFS readback/native backup."),
+     ("Owner","privateConnectionA29.node.ts","throwBeforeOpening29();",
+-     "Trusted predecessors, admission consume, limits before actual Guardian-VFS open.")]:
++     "Actual trusted predecessors and admission consume remain missing. Owner constructor now requests limits.attach=0 and reads back; native authorizer rejects ATTACH/DETACH in every phase.")]:
+     table(title.lower()+"-matrix.csv", [dict(path=title, location=loc(file,needle),
+           sourceComplete=False, remainingLocalEngineering=remains, runtimeExecuted=False)])
+ table("guard-catalog-matrix.csv", [
+@@ -357,9 +386,9 @@ table("new-issues.csv", [
+         ("Duplicate launch pidfd reap custody","guardianServiceA415.node.h","unsigned matchingLaunch=0;",
+          "Reconcile launcher's separate pidfd after authenticated session exact waitid.",
+          "Whole terminal graph and runtime qualification remain incomplete."),
+-        ("Temp alias and multi-DB provenance","guardianServiceA415.node.h","p.kind==SQLITE_OPEN_SUPER_JOURNAL",
+-         "Do not grant SUPER_JOURNAL without transaction linkage.",
+-         "Named suffix aliases and multi-DB super-journal path remain local source work."),
++        ("Temp alias and single-DB boundary","guardianServiceA415.node.h","p.kind==SQLITE_OPEN_SUPER_JOURNAL",
++         "Single-database Owner refuses ATTACH/DETACH and unsupported SUPER_JOURNAL.",
++         "Named suffix aliases remain local source work; multi-DB semantics were not invented."),
+         ("Reuse after local unlink","guardianServiceA415.node.h","pool->fd=-1;pool->state=R405_POOL_QUARANTINED",
+          "Invalidate borrowed descriptor; retain slot and R39 aggregate charge.",
+          "Finite pre-created reusable pools and real provider release remain necessary."),
+@@ -388,7 +417,49 @@ Every tracked path outside the declared persistence/build/delivery scope retains
+ its entry hash. No protected Health V9/V2, Task8, U3/U4, Main, API, mobile,
+ schema/migration, config, package or lockfile source was changed.
+ 
+-## Connected source changes
++## Current continuation production increments
++
++The current entry is the preserved live descendant, not an archive restoration.
++The previous A40.20 delivery is retained untouched.
++
++1. Temp acquisition validates root and worst-case returned path BEFORE native
++   reserve/create/reference issue. Native-name violations after issue quarantine
++   the exact reference and object instead of stranding an issued capability.
++2. Actual inner proxy advertises io_methods v2 and implements all four callbacks.
++   The outer VFS reaches them directly through the required native shared host
++   callback, not the old unadmitted sidecar wrapper. Client/Guardian use wire v4,
++   typed successful-MAP-only SCM_RIGHTS, durable offers, confirmations, cancels,
++   lock transitions and two-phase unmap. Host callback pointers must be same-image.
++3. Guardian validates the canonical internal SHM source, full native plan and R39
++   policy before effects. It reserves one fixed 4MiB object, journals intent,
++   creates/preallocates a memfd and applies permanent size seals before transfer.
++   The canonical SHM site now names this producer; generic sidecar SHM issuance
++   is no longer authority. No provider receipt or physical execution is claimed.
++4. Native client validates exact descriptor identity, maps only offered pages
++   MAP_SHARED and verifies the actual kernel map_files backing FD before making
++   the pointer visible. Printed maps paths/device strings are not identity proof.
++   If map_files access is denied or backing proof fails, the mapping is refused
++   and retained for quarantine. No UFFD retry was performed.
++5. Eight WAL lock slots are maintained per session/reference, with actual shared/
++   exclusive conflict checks and prohibited upgrades. A real seq_cst CPU fence,
++   native munmap/close-once, durable terminal acknowledgement and last Guardian
++   FD close are implemented. Provider/R39 holds are not fabricated as released.
++   Dead/poisoned actors quarantine their shared obligations.
++6. Reference sideband v4 persists shared objects, offered/confirmed page bitmaps,
++   leases, lock masks, pending transitions and cleanup obligations. Its bounded
++   reader validates parent/reference/object cross-bindings. A separate exact old
++   v1-v3 decoder retains old hashes/bytes; recovery imports inventory only.
++   Frozen A403 v2/object/legacy layout is unchanged. Sideband sizes:
++   {json.dumps(BUILD.get('referenceSidebandSizeEvolution'))}.
++7. The guarded Owner constructor now requests attach=0 before app SQL and reads
++   it back. Native authorizer denies ATTACH/DETACH in every phase, including
++   prepared schedules. The existing trusted-before-open gate remains; this is
++   not a claim that the real Owner is admitted/opened.
++8. New SHM effects have a narrow explicit semantic dossier, with unknown kernel/
++   metadata costs left UNKNOWN, not zero. It does not complete the remaining
++   canonical/descendant registry or make any allocation admitted.
++
++## Preserved preceding A40.20 baseline (not new work in this continuation)
+ 1. Shared frozen-engine file-kind policy separates kind from storage category,
+    validates exactly one kind and READONLY/RW/CREATE/EXCLUSIVE/DELETEONCLOSE.
+ 2. NULL-name TEMP_DB, TEMP_JOURNAL, TRANSIENT_DB and SUBJOURNAL opens request
+@@ -426,7 +497,9 @@ schema/migration, config, package or lockfile source was changed.
+ Source binding SHA256: `{inventory['sourceSHA256']}`.
+ Current discovered allocation candidates: {len(inventory['sites'])}.
+ Candidates/reconciliation records are NOT semantic allocation review.
+-Changed Reader, Combined and Guardian were compiled with -Wall -Wextra -Werror.
++Changed native Host, Reader, Combined and Guardian were compiled with
++-Wall -Wextra -Werror. Changed Owner TypeScript was stripped and syntax-parsed,
++not linked/evaluated.
+ Outputs were NOT executed. Static launcher disassembly has no C/PLT calls.
+ Frozen executable/support file hashes and ELF headers were inspected; those
+ checks are not actual loaded-image/runtime identities.
+@@ -435,15 +508,18 @@ Raw commands, stdout/stderr, exact inputs/outputs and superseded/current binding
+ classification are included. Python syntax is compiled in memory only.
+ 
+ ## Still incomplete local engineering
+-True inner-proxy SHM v2; typed SHM rights; fixed shared backing, page/lease/map/
+-eight-lock lifecycle and recovery; legal SQLite suffix aliases, named temp
+-namespace binding and exact multi-database super-journal provenance; complete
++SHM source admission, source-bound semantic costs, real metadata authority,
++runtime/crash/concurrency qualification and safe terminal reuse/re-adoption;
++legal SQLite suffix aliases and named temp namespace binding; complete
+ ten-category role-specific actual producers; finite pinned physical metadata
+ authority; every semantic allocation site's exact cost/actor/phase/destructor/
+ overlap/admission; actual trusted Inspector, dual-role native Backup, actual
+ Owner opener; actual secondary role launches, whole-graph terminal reuse; full
+ PT_INTERP/transitive DSO/runtime/mapping/COW binding; backend-derived sector
+ policy; exact physical Catalog/operational Guard candidate packet.
++The selected single-database Owner rejects ATTACH and super-journal remains
++prohibited; no unsupported multi-database implementation is represented as work
++to bypass that contract.
+ These are not falsely described as external blockers. The Owner before-open
+ guard remains because its connected production predecessors are incomplete.
+ 
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianSharedA420.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianSharedA420.node.h
+new file mode 100644
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianSharedA420.node.h
+@@ -0,0 +1,221 @@
++/* Guardian SHM page/lock service. Same authenticated session dispatcher,
++ * R39 issuer and durable reference journal as ordinary file operations.
++ * A memfd is NOT an external/provider reservation. Unknown native plans
++ * refuse before reserve/memfd/ftruncate/fallocate/SCM effects. */
++#ifndef RAHAL_GUARDIAN_SHARED420
++#define RAHAL_GUARDIAN_SHARED420
++#include <linux/memfd.h>
++#include <sys/mman.h>
++_Static_assert(SQLITE_SHM_NLOCK==8,"frozen SQLite WAL lock cardinality");
++static R420NativeShared *r420_shared_for(R40LocalObject *main){
++ for(unsigned i=0;i<R420_SHARED_OBJECTS;i++){
++  R420SharedObjectRecord *o=&r420_shared_objects[i].record;
++  if(o->live&&o->mainReservation==main->reservation&&o->mainGeneration==main->generation)
++   return &r420_shared_objects[i];
++ }
++ return NULL;
++}
++static int r420_shared_identity(R420NativeShared *b){
++ struct stat s;struct statx x={0};R420SharedObjectRecord *o=&b->record;
++ const R39Obligation *hold=r39_find(&engine39,o->reservation);
++ return o->live&&!o->quarantined&&!o->descriptorClosed&&b->fd>=0&&
++  hold&&hold->state==R39_HELD&&hold->object==o->generation&&
++  hold->actorEpoch==o->epoch&&hold->bytes[R39_STORAGE][R39_SHM]>=o->capacity&&
++  hold->bytes[R39_MEMORY][R39_SHM]>=o->capacity&&
++  !fstat(b->fd,&s)&&S_ISREG(s.st_mode)&&s.st_uid==geteuid()&&!s.st_nlink&&
++  (s.st_mode&0777)==0600&&(uint64_t)s.st_dev==o->dev&&(uint64_t)s.st_ino==o->ino&&
++  s.st_size==(off_t)o->capacity&&
++  fcntl(b->fd,F_GET_SEALS)==(F_SEAL_GROW|F_SEAL_SHRINK|F_SEAL_SEAL)&&
++  !syscall(SYS_statx,b->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)&&
++  (x.stx_mask&STATX_MNT_ID)&&x.stx_mnt_id==o->mount;
++}
++static int r420_shared_poison(R415Reference *r,R420NativeShared *b,uint64_t sequence){
++ if(b){
++  b->record.quarantined=1;b->record.cleanup=sequence;
++  if(b->record.reservation)(void)r39_quarantine(&engine39,b->record.reservation);
++ }
++ if(r){
++  if(r->shared.identity.lease){
++   r->shared.state=R420_MAP_QUARANTINED;r->shared.cleanup=sequence;
++  }
++  (void)r415_quarantine(r,sequence);
++ }
++ (void)r418_reference_commit(&bootstrap403);
++ return SQLITE_IOERR;
++}
++static int r420_shared_create(R415Reference *r,uint64_t sequence,R420NativeShared **out){
++ R40FilePlan *p=&local40.plans[R39_SHM];
++ const char *source=r403_site_hash(&r403_sites[R39_SHM]);
++ if(!r408_dynamic_site(R39_SHM,r403_sites[R39_SHM].token,
++    R403_SCOPE_SCRATCH,R403_CREATE)||
++   !r39_complete_policy(&engine39)||!local40.metadataReserved||
++   !r403_metadata_valid(&bootstrap403)||!r403_provider_valid(&bootstrap403)||
++   p->evidence!=R40_ALL||p->dimensionEvidence!=R40_ALL||
++   !r40_hash(source)||!p->sourceHash||strcmp(p->sourceHash,source)||
++   p->sourceToken!=r403_sites[R39_SHM].token||p->maximumBytes<R420_SHM_CAPACITY||
++   !p->maximumObjects||!p->metadataBytes||!p->inodes||!p->directoryEntries||
++   !p->providerCow||!p->providerSnapshots||!p->providerReplication||
++   local40.sequence==UINT64_MAX)return SQLITE_FULL;
++ unsigned slot=R420_SHARED_OBJECTS,count=0;
++ for(unsigned i=0;i<R420_SHARED_OBJECTS;i++){
++  if(r420_shared_objects[i].record.live)count++;
++  else if(slot==R420_SHARED_OBJECTS)slot=i;
++ }
++ if(slot==R420_SHARED_OBJECTS||count>=p->maximumObjects)return SQLITE_FULL;
++ uint64_t request[R39_DOMAINS][R39_CATEGORIES]={{0}},id=0;
++ if(!r40_add(R420_SHM_CAPACITY,p->metadataBytes,&request[R39_MEMORY][R39_SHM]))
++  return SQLITE_FULL;
++ request[R39_STORAGE][R39_SHM]=request[R39_MEMORY][R39_SHM];
++ uint64_t generation=++local40.sequence;
++ if(r39_reserve(&engine39,generation,state.ownerStart,request,&id)!=R39_OK)
++  return SQLITE_FULL;
++ R420NativeShared *b=&r420_shared_objects[slot];b->fd=-1;
++ b->record=(R420SharedObjectRecord){.live=1,.reservation=id,.generation=generation,
++  .mainReservation=r->object->reservation,.mainGeneration=r->object->generation,
++  .capacity=R420_SHM_CAPACITY,.epoch=state.ownerStart,.namespaceId=local40.namespaceId,
++  .namespaceGeneration=local40.namespaceGeneration};
++ /* Reserve + record intent BEFORE allocating any shared backing. */
++ if(!r415_journal(r->object,R402_SYNC_COMMITTED))
++  return r420_shared_poison(r,b,sequence);
++ b->fd=(int)syscall(SYS_memfd_create,"rahal-guardian-shm",MFD_CLOEXEC|MFD_ALLOW_SEALING);
++ struct stat s;struct statx x={0};
++ if(b->fd<0||fchmod(b->fd,0600)||ftruncate(b->fd,R420_SHM_CAPACITY)||
++   fallocate(b->fd,0,0,R420_SHM_CAPACITY)||
++   fcntl(b->fd,F_ADD_SEALS,F_SEAL_GROW|F_SEAL_SHRINK|F_SEAL_SEAL)||
++   fstat(b->fd,&s)||s.st_blocks<0||(uint64_t)s.st_blocks<R420_SHM_CAPACITY/512||
++   syscall(SYS_statx,b->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)||
++   !(x.stx_mask&STATX_MNT_ID))return r420_shared_poison(r,b,sequence);
++ b->record.dev=s.st_dev;b->record.ino=s.st_ino;b->record.mount=x.stx_mnt_id;
++ if(!r420_shared_identity(b)||!r415_journal(r->object,R402_SYNC_COMMITTED))
++  return r420_shared_poison(r,b,sequence);
++ *out=b;return SQLITE_OK;
++}
++static int r420_shared_locks(R415Reference *r,const R415Frame *q){
++ R420SharedReferenceRecord *m=&r->shared;
++ if(q->offset<0||q->length<=0||q->length>SQLITE_SHM_NLOCK||
++   q->offset>SQLITE_SHM_NLOCK-q->length||
++   (q->flags!=(SQLITE_SHM_LOCK|SQLITE_SHM_SHARED)&&
++    q->flags!=(SQLITE_SHM_LOCK|SQLITE_SHM_EXCLUSIVE)&&
++    q->flags!=(SQLITE_SHM_UNLOCK|SQLITE_SHM_SHARED)&&
++    q->flags!=(SQLITE_SHM_UNLOCK|SQLITE_SHM_EXCLUSIVE)))return SQLITE_IOERR_SHMLOCK;
++ unsigned mask=((1U<<(unsigned)q->length)-1U)<<(unsigned)q->offset;
++ int lock=!!(q->flags&SQLITE_SHM_LOCK),exclusive=!!(q->flags&SQLITE_SHM_EXCLUSIVE);
++ if((exclusive?m->sharedLocks:m->exclusiveLocks)&mask)return SQLITE_IOERR_SHMLOCK;
++ if(lock){
++  for(unsigned s=0;s<R417_SESSIONS;s++)for(unsigned n=0;n<R415_REFS;n++){
++   R420SharedReferenceRecord *other=&r417_services[s].refs[n].shared;
++   if(other==m||!other->state||other->state==R420_MAP_TERMINAL||
++     other->identity.reservation!=m->identity.reservation)continue;
++   if(other->state==R420_MAP_QUARANTINED)return SQLITE_IOERR_SHMLOCK;
++   if((other->exclusiveLocks&mask)||(exclusive&&(other->sharedLocks&mask)))
++    return SQLITE_BUSY; /* real conflict only, never transport uncertainty */
++  }
++  if(exclusive)m->exclusiveLocks|=mask;else m->sharedLocks|=mask;
++ }else{
++  if(exclusive)m->exclusiveLocks&=~mask;else m->sharedLocks&=~mask;
++ }
++ return SQLITE_OK;
++}
++static int r420_shared_service(const R415Frame *q,R415Frame *reply,int *right){
++ R415Reference *r=r415_reference(q);
++ if(!r||!r->object||r->object->category!=R39_MAIN||r->fd<0||r->closed||
++   r->ticket||r->object->rpcTicket||q->ticket||q->dataBytes!=4096||
++   q->action<R420_SHARED_MAP||q->action>R420_SHARED_QUARANTINE||
++   !r415_fd_valid(r))return SQLITE_AUTH;
++ R420NativeShared *b=r420_shared_for(r->object);
++ R420SharedReferenceRecord *m=&r->shared;
++ if(q->action==R420_SHARED_QUARANTINE)return r420_shared_poison(r,b,q->sequence);
++ if(m->state==R420_MAP_QUARANTINED)return SQLITE_IOERR;
++ if(q->action==R420_SHARED_MAP){
++  if(q->sequence>INT64_MAX||q->offset<0||q->offset>=R420_SHM_PAGES||
++    q->length!=R420_SHM_PAGE_BYTES||
++    q->flags>1||q->observed||m->pendingSequence||m->state==R420_MAP_UNMAPPING)
++   return SQLITE_IOERR_SHMMAP;
++  unsigned page=(unsigned)q->offset;
++  if(!q->flags&&(!b||page>=b->record.presentPages))return SQLITE_OK; /* OK/NULL */
++  if(!b){
++   int rc=r420_shared_create(r,q->sequence,&b);
++   if(rc!=SQLITE_OK)return rc;
++  }
++  if(!r420_shared_identity(b))return r420_shared_poison(r,b,q->sequence);
++  if(!m->state||m->state==R420_MAP_TERMINAL){
++   *m=(R420SharedReferenceRecord){.state=R420_MAP_OFFERED,.identity={
++    .lease=q->sequence,.reservation=b->record.reservation,.generation=b->record.generation,
++    .dev=b->record.dev,.ino=b->record.ino,.mount=b->record.mount,.capacity=b->record.capacity,
++    .pageBytes=R420_SHM_PAGE_BYTES,.mainReservation=r->object->reservation,
++    .mainGeneration=r->object->generation,.namespaceId=local40.namespaceId,
++    .namespaceGeneration=local40.namespaceGeneration,.epoch=state.ownerStart,
++    .session=r415_active->identity.id}};
++  }
++  if(m->identity.reservation!=b->record.reservation)
++   return r420_shared_poison(r,b,q->sequence);
++  /* Full capacity was physically allocated before first exposure. Logical
++   * page visibility never performs an unreserved ftruncate/growth. */
++  if(page>=b->record.presentPages)b->record.presentPages=page+1;
++  m->pendingSequence=q->sequence;m->pendingPage=page;
++  if(!r415_journal(r->object,R402_SYNC_COMMITTED))
++   return r420_shared_poison(r,b,q->sequence);
++  memcpy(reply->data,&m->identity,sizeof(m->identity));reply->dataBytes=sizeof(m->identity);
++  reply->fdCount=1;reply->fdPurpose=R420_SHARED_OBJECT_FD;reply->observed=1;
++  *right=b->fd;return SQLITE_OK; /* ownership offer, not a mapping receipt */
++ }
++ if(!b||!r420_shared_identity(b)||!m->state||m->state==R420_MAP_TERMINAL||
++   q->observed<=0||(uint64_t)q->observed!=m->identity.lease)
++  return SQLITE_IOERR;
++ if(q->action==R420_SHARED_CONFIRM||q->action==R420_SHARED_CANCEL){
++  if(!m->pendingSequence||q->offset!=m->pendingPage||
++    q->length!=R420_SHM_PAGE_BYTES||q->flags)return SQLITE_IOERR_SHMMAP;
++  if(q->action==R420_SHARED_CONFIRM)r420_shared_set(m->mapped,m->pendingPage);
++  m->pendingSequence=0;m->state=R420_MAP_CONFIRMED;
++ }else if(q->action==R420_SHARED_LOCK){
++  if(m->pendingSequence||m->state!=R420_MAP_CONFIRMED||
++    !(m->mapped[0]|m->mapped[1]))return SQLITE_IOERR_SHMLOCK;
++  /* Record a pending transition before changing the process-wide lock graph. */
++  m->pendingSequence=q->sequence;
++  if(!r415_journal(r->object,R402_SYNC_COMMITTED))
++   return r420_shared_poison(r,b,q->sequence);
++  int rc=r420_shared_locks(r,q);m->pendingSequence=0;
++  if(!r415_journal(r->object,R402_SYNC_COMMITTED))
++   return r420_shared_poison(r,b,q->sequence);
++  return rc;
++ }else if(q->action==R420_SHARED_UNMAP_BEGIN){
++  if(q->offset||q->length||q->flags>1||m->pendingSequence||
++    m->state!=R420_MAP_CONFIRMED)return SQLITE_IOERR_SHMMAP;
++  m->state=R420_MAP_UNMAPPING;m->pendingSequence=q->sequence;
++  m->deleteRequested=q->flags;
++ }else if(q->action==R420_SHARED_UNMAP_END){
++  if(q->offset||q->length||q->flags||m->state!=R420_MAP_UNMAPPING||
++    !m->pendingSequence)return SQLITE_IOERR_SHMMAP;
++  m->mapped[0]=m->mapped[1]=0;m->sharedLocks=m->exclusiveLocks=0;
++  m->pendingSequence=0;m->state=R420_MAP_TERMINAL;
++  if(m->deleteRequested)b->record.deleteRequested=1;
++ }else return SQLITE_AUTH;
++ if(!r415_journal(r->object,R402_SYNC_COMMITTED))
++  return r420_shared_poison(r,b,q->sequence);
++ if(q->action==R420_SHARED_UNMAP_END&&b->record.deleteRequested){
++  unsigned live=0;
++  for(unsigned s=0;s<R417_SESSIONS;s++)for(unsigned n=0;n<R415_REFS;n++){
++   R415Reference *other=&r417_services[s].refs[n];
++   R420SharedReferenceRecord *held=&other->shared;
++   if(held->identity.reservation!=b->record.reservation)continue;
++   if(held->state!=R420_MAP_TERMINAL||held->pendingSequence||
++     held->sharedLocks||held->exclusiveLocks||held->mapped[0]||held->mapped[1]||
++     other->ticket)live++;
++  }
++  if(!live){
++   /* All exact native map/FD holders have acknowledged terminal unmap.
++    * Record a cleanup obligation BEFORE consuming Guardian's last FD.
++    * External/provider release is deliberately not inferred here. */
++   b->record.cleanup=q->sequence;
++   if(!r415_journal(r->object,R402_SYNC_COMMITTED))
++    return r420_shared_poison(r,b,q->sequence);
++   int fd=b->fd;b->fd=-1;
++   if(close(fd))return r420_shared_poison(r,b,q->sequence);
++   b->record.descriptorClosed=1;
++   if(!r415_journal(r->object,R402_SYNC_COMMITTED))
++    return r420_shared_poison(r,b,q->sequence);
++  }
++ }
++ return SQLITE_OK;
++}
++#endif
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/proxySharedA420.node.h b/artifacts/rahal/lib/rawEvidence/persistence/proxySharedA420.node.h
+new file mode 100644
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/proxySharedA420.node.h
+@@ -0,0 +1,167 @@
++/* Real inner SQLite SHM methods. All page/FD offers and transitions are
++ * Guardian-issued and durably acknowledged. No parent/default VFS, raw
++ * MAIN/WAL FD, private copy or MAP_PRIVATE fallback exists. */
++#ifndef RAHAL_PROXY_SHARED420
++#define RAHAL_PROXY_SHARED420
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <sys/syscall.h>
++#include <sys/sysmacros.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <errno.h>
++static char r420_mapping_inventory[65536];
++static atomic_flag r420_mapping_busy=ATOMIC_FLAG_INIT;
++static int r420_shared_fd(int fd,const R420SharedDescriptor *d){
++ struct stat s;struct statx x={0};
++ return fd>=0&&d->lease&&d->reservation&&d->generation&&d->session&&
++  d->capacity==R420_SHM_CAPACITY&&d->pageBytes==R420_SHM_PAGE_BYTES&&
++  !fstat(fd,&s)&&S_ISREG(s.st_mode)&&s.st_uid==geteuid()&&!s.st_nlink&&
++  (s.st_mode&0777)==0600&&(uint64_t)s.st_dev==d->dev&&(uint64_t)s.st_ino==d->ino&&
++  s.st_size==(off_t)d->capacity&&
++  fcntl(fd,F_GET_SEALS)==(F_SEAL_GROW|F_SEAL_SHRINK|F_SEAL_SEAL)&&
++  !syscall(SYS_statx,fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)&&
++  (x.stx_mask&STATX_MNT_ID)&&x.stx_mnt_id==d->mount;
++}
++/* /proc maps display paths/devices are not backing-object proof. Select the
++ * kernel VMA by range/offset, then open its actual map_files backing and
++ * compare that FD's dev/inode/mount/seals/size to the received held object.
++ * If permissions or races prevent that exact proof, REFUSE the mapping.
++ * Never waive the historical mapping-device discrepancy by string/hash. */
++static int r420_shared_mapping_inner(void *address,unsigned page,const R420SharedDescriptor *d){
++ int fd=open("/proc/self/maps",O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
++ if(fd<0)return 0;
++ size_t used=0;int sound=1;
++ while(used<sizeof(r420_mapping_inventory)-1){
++  ssize_t n=read(fd,r420_mapping_inventory+used,sizeof(r420_mapping_inventory)-1-used);
++  if(n<0){if(errno==EINTR)continue;sound=0;break;}
++  if(!n)break;
++  used+=(size_t)n;
++ }
++ char extra=0;
++ if(used==sizeof(r420_mapping_inventory)-1&&read(fd,&extra,1)!=0)sound=0;
++ if(close(fd))sound=0;
++ if(!sound)return 0;
++ r420_mapping_inventory[used]=0;
++ uintptr_t target=(uintptr_t)address;
++ for(char *line=r420_mapping_inventory;line&&*line;){
++  char *next=strchr(line,'\n');if(next)*next++=0;
++  unsigned long start=0,end=0;unsigned long long offset=0,ino=0;
++  unsigned maj=0,min=0;char permissions[5]={0};
++  if(sscanf(line,"%lx-%lx %4s %llx %x:%x %llu",&start,&end,permissions,
++      &offset,&maj,&min,&ino)==7&&target>=start&&target<end){
++   if(target>UINTPTR_MAX-R420_SHM_PAGE_BYTES||target+R420_SHM_PAGE_BYTES>end||
++     strcmp(permissions,"rw-s")||ino!=d->ino||
++     offset>UINT64_MAX-(target-start)||
++     offset+(target-start)!=(uint64_t)page*R420_SHM_PAGE_BYTES)return 0;
++   char path[128];
++   int n=snprintf(path,sizeof(path),"/proc/self/map_files/%lx-%lx",start,end);
++   if(n<=0||n>=(int)sizeof(path))return 0;
++   int backing=open(path,O_RDONLY|O_CLOEXEC);
++   if(backing<0)return 0;
++   int same=r420_shared_fd(backing,d);
++   if(close(backing))same=0;
++   return same;
++  }
++  line=next;
++ }
++ return 0;
++}
++static int r420_shared_mapping(void *address,unsigned page,const R420SharedDescriptor *d){
++ if(atomic_flag_test_and_set_explicit(&r420_mapping_busy,memory_order_acquire))return 0;
++ int same=r420_shared_mapping_inner(address,page,d);
++ atomic_flag_clear_explicit(&r420_mapping_busy,memory_order_release);
++ return same;
++}
++static R405VfsRequest r420_proxy_shared_request(R405VfsFile *f,
++ sqlite3_int64 offset,sqlite3_int64 length,int flags){
++ R405VfsRequest q=r405_vfs_request405(f,R405_VFS_SHM,offset,length);
++ q.flags=flags;q.observed=(sqlite3_int64)f->shared.identity.lease;return q;
++}
++static int r420_proxy_shared_poison(R405VfsFile *f){
++ f->failed=1;f->unsettled=1;f->shared.uncertain=1;
++ R405VfsRequest q=r420_proxy_shared_request(f,0,0,0);
++ R420SharedTransfer ignored={.fd=-1};
++ (void)r405_vfs_host.shared(&q,R420_SHARED_QUARANTINE,&ignored);
++ return SQLITE_IOERR_SHMMAP;
++}
++static int r420_proxy_shm_map(sqlite3_file *p,int page,int bytes,int extend,
++ void volatile **out){
++ R405VfsFile *f=r415_proxy_owner(p);
++ if(out)*out=NULL;
++ if(!out||!f||f->failed||f->category!=0||page<0||page>=R420_SHM_PAGES||
++   bytes!=R420_SHM_PAGE_BYTES||f->shared.uncertain||f->shared.unmapping)
++  return SQLITE_IOERR_SHMMAP;
++ R420ProxyShared *m=&f->shared;
++ if(m->pages[page]){*out=m->pages[page];return SQLITE_OK;}
++ R405VfsRequest q=r420_proxy_shared_request(f,page,bytes,extend!=0);
++ q.observed=0;R420SharedTransfer offered={.fd=-1},ack={.fd=-1};
++ int rc=r405_vfs_host.shared(&q,R420_SHARED_MAP,&offered);
++ if(rc!=SQLITE_OK)return rc;
++ if(offered.fd<0)return SQLITE_OK; /* Guardian verified absent/no-extend */
++ R420SharedDescriptor *d=&offered.identity;
++ int valid=d->mainReservation==f->reservation.value&&d->mainGeneration==f->generation&&
++  d->epoch==r405_vfs_host.epoch&&d->namespaceId==r405_vfs_host.namespaceId&&
++  d->namespaceGeneration==r405_vfs_host.namespaceGeneration&&
++  r420_shared_fd(offered.fd,d)&&
++  (!m->attached||!memcmp(&m->identity,d,sizeof(*d)));
++ if(!valid){
++  int consumed=offered.fd;offered.fd=-1;(void)close(consumed);
++  return r420_proxy_shared_poison(f);
++ }
++ if(!m->attached){m->fd=offered.fd;offered.fd=-1;m->identity=*d;m->attached=1;}
++ else{
++  int consumed=offered.fd;offered.fd=-1;
++  if(close(consumed))return r420_proxy_shared_poison(f);
++ }
++ void *address=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,m->fd,
++  (off_t)page*bytes);
++ q=r420_proxy_shared_request(f,page,bytes,0);
++ if(address==MAP_FAILED){
++  rc=r405_vfs_host.shared(&q,R420_SHARED_CANCEL,&ack);
++  return rc==SQLITE_OK?SQLITE_IOERR_SHMMAP:r420_proxy_shared_poison(f);
++ }
++ /* Record exact local effect BEFORE identity or acknowledgement can fail.
++  * An uncertain mapping stays retained and never reaches SQLite's pager. */
++ m->pages[page]=address;
++ if(!r420_shared_mapping(address,(unsigned)page,&m->identity))
++  return r420_proxy_shared_poison(f);
++ if(r405_vfs_host.shared(&q,R420_SHARED_CONFIRM,&ack)!=SQLITE_OK)
++  return r420_proxy_shared_poison(f);
++ *out=address;return SQLITE_OK;
++}
++static int r420_proxy_shm_lock(sqlite3_file *p,int offset,int n,int flags){
++ R405VfsFile *f=r415_proxy_owner(p);
++ if(!f||f->failed||!f->shared.attached||f->shared.uncertain||
++   f->shared.unmapping)return SQLITE_IOERR_SHMLOCK;
++ R405VfsRequest q=r420_proxy_shared_request(f,offset,n,flags);
++ R420SharedTransfer ignored={.fd=-1};
++ return r405_vfs_host.shared(&q,R420_SHARED_LOCK,&ignored);
++}
++static void r420_proxy_shm_barrier(sqlite3_file *p){
++ (void)p;
++ atomic_thread_fence(memory_order_seq_cst); /* real CPU/process-shared fence */
++}
++static int r420_proxy_shm_unmap(sqlite3_file *p,int remove){
++ R405VfsFile *f=r415_proxy_owner(p);
++ if(!f)return SQLITE_IOERR_SHMMAP;
++ R420ProxyShared *m=&f->shared;
++ if(!m->attached)return m->uncertain?SQLITE_IOERR_SHMMAP:SQLITE_OK;
++ if(m->uncertain||m->unmapping)return SQLITE_IOERR_SHMMAP;
++ R405VfsRequest q=r420_proxy_shared_request(f,0,0,remove!=0);
++ R420SharedTransfer ignored={.fd=-1};
++ if(r405_vfs_host.shared(&q,R420_SHARED_UNMAP_BEGIN,&ignored)!=SQLITE_OK)
++  return r420_proxy_shared_poison(f);
++ m->unmapping=1;
++ for(unsigned i=0;i<R420_SHM_PAGES;i++)if(m->pages[i]){
++  if(munmap(m->pages[i],R420_SHM_PAGE_BYTES))return r420_proxy_shared_poison(f);
++  m->pages[i]=NULL;
++ }
++ int fd=m->fd;m->fd=-1;
++ if(close(fd))return r420_proxy_shared_poison(f); /* consumed once */
++ q=r420_proxy_shared_request(f,0,0,0);
++ if(r405_vfs_host.shared(&q,R420_SHARED_UNMAP_END,&ignored)!=SQLITE_OK)
++  return r420_proxy_shared_poison(f);
++ memset(m,0,sizeof(*m));m->fd=-1;return SQLITE_OK;
++}
++#endif
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/sharedMemoryA420.node.h b/artifacts/rahal/lib/rawEvidence/persistence/sharedMemoryA420.node.h
+new file mode 100644
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/sharedMemoryA420.node.h
+@@ -0,0 +1,36 @@
++/* One same-host SHM ABI. No MAIN/WAL descriptor is transferable by this
++ * protocol. A numeric lease is not allocator/provider authority. */
++#ifndef RAHAL_SHARED_MEMORY420
++#define RAHAL_SHARED_MEMORY420
++#include <stdint.h>
++#define R420_SHM_PAGE_BYTES 32768
++#define R420_SHM_PAGES 128
++#define R420_SHARED_OBJECTS 64
++#define R420_SHM_CAPACITY (UINT64_C(32768)*R420_SHM_PAGES)
++enum {R420_SHARED_MAP=1,R420_SHARED_CONFIRM,R420_SHARED_CANCEL,
++ R420_SHARED_LOCK,R420_SHARED_UNMAP_BEGIN,R420_SHARED_UNMAP_END,
++ R420_SHARED_QUARANTINE};
++enum {R420_MAP_EMPTY,R420_MAP_OFFERED,R420_MAP_CONFIRMED,
++ R420_MAP_UNMAPPING,R420_MAP_TERMINAL,R420_MAP_QUARANTINED};
++typedef struct {
++ uint64_t lease,reservation,generation,dev,ino,mount,capacity,pageBytes,
++  mainReservation,mainGeneration,namespaceId,namespaceGeneration,epoch,session;
++} R420SharedDescriptor;
++typedef struct {
++ uint64_t reservation,generation,mainReservation,mainGeneration,dev,ino,mount,
++  capacity,presentPages,epoch,namespaceId,namespaceGeneration,cleanup;
++ uint32_t live,deleteRequested,descriptorClosed,quarantined;
++} R420SharedObjectRecord;
++typedef struct {
++ R420SharedDescriptor identity;
++ uint64_t mapped[2],pendingSequence,cleanup;
++ uint32_t state,pendingPage,sharedLocks,exclusiveLocks,deleteRequested;
++ uint32_t reserved;
++} R420SharedReferenceRecord;
++static inline int r420_shared_bit(const uint64_t bits[2],unsigned page){
++ return page<R420_SHM_PAGES&&!!(bits[page/64]&(UINT64_C(1)<<(page%64)));
++}
++static inline void r420_shared_set(uint64_t bits[2],unsigned page){
++ bits[page/64]|=UINT64_C(1)<<(page%64);
++}
++#endif

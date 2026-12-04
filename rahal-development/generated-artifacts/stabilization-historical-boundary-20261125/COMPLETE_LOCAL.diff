@@ -1,0 +1,591 @@
+diff --git a/artifacts/api-server/package.json b/artifacts/api-server/package.json
+index 24994cc..66dfdf8 100644
+--- a/artifacts/api-server/package.json
++++ b/artifacts/api-server/package.json
+@@ -8,6 +8,10 @@
+     "build": "node ./build.mjs",
+     "start": "node --enable-source-maps ./dist/index.mjs",
+     "typecheck": "node scripts/typecheck.mjs",
++    "typecheck:application": "node scripts/typecheck.mjs --scope application",
++    "typecheck:tests": "node scripts/typecheck.mjs --scope tests",
++    "typecheck:historical-health": "node scripts/typecheck.mjs --scope historical",
++    "typecheck:all": "node scripts/typecheck.mjs --scope all",
+     "import:vpic": "pnpm run build && NODE_ENV=development node dist/lib/vpicCatalogImporter.mjs",
+     "catalog:quality": "pnpm run build && NODE_ENV=development node dist/lib/catalogQuality.mjs",
+     "catalog:register-simulator-bike": "tsx src/scripts/registerSimulatorMotorcycle.ts",
+diff --git a/artifacts/api-server/scripts/typecheck.mjs b/artifacts/api-server/scripts/typecheck.mjs
+index cf01140..bdfd7f9 100644
+--- a/artifacts/api-server/scripts/typecheck.mjs
++++ b/artifacts/api-server/scripts/typecheck.mjs
+@@ -17,6 +17,31 @@ export function compilationInputs(fileNames) {
+   };
+ }
+ 
++export function validationInputs(fileNames) {
++  const { current, historical } = compilationInputs(fileNames);
++  const isTest = file => {
++    const relative = path.relative(apiRoot, file).replaceAll(path.sep, "/");
++    return relative.startsWith("src/test/") || /(?:^|\/)[^/]+\.(?:test|spec)\.[cm]?[jt]sx?$/.test(relative);
++  };
++  return {
++    application: current.filter(file => !isTest(file)),
++    tests: current.filter(isTest),
++    historical,
++  };
++}
++
++export function selectedBoundaries(scope = "current") {
++  const selections = {
++    current: ["application", "tests"],
++    application: ["application"],
++    tests: ["tests"],
++    historical: ["historical"],
++    all: ["application", "tests", "historical"],
++  };
++  if (!Object.hasOwn(selections, scope)) throw new Error(`Unknown typecheck scope: ${scope}`);
++  return selections[scope];
++}
++
+ export function compileBoundary(name, fileNames, options, historical = false) {
+   const host = ts.createCompilerHost(options);
+   // Ambient type lookup must use the API package context even when a caller
+@@ -36,16 +61,48 @@ export function compileBoundary(name, fileNames, options, historical = false) {
+   }
+   const program = ts.createProgram(fileNames, options, host);
+   const diagnostics = ts.getPreEmitDiagnostics(program);
++  const accidentalHistory = historical ? [] : program.getSourceFiles().filter(file =>
++    path.relative(workspaceRoot, file.fileName).replaceAll(path.sep, "/").startsWith("docs/"));
+   console.log(`[${name}] ${fileNames.length} root files; ${diagnostics.length} diagnostics`);
++  for (const file of accidentalHistory) {
++    console.error(`Historical source reached from current compilation: ${file.fileName}`);
++  }
+   if (diagnostics.length) console.log(ts.formatDiagnosticsWithColorAndContext(diagnostics, {
+     getCurrentDirectory: () => apiRoot,
+     getCanonicalFileName: file => file,
+     getNewLine: () => "\n",
+   }));
+-  return diagnostics.length;
++  return diagnostics.length + accidentalHistory.length;
++}
++
++export function runBoundaries(scope, inputs, options, compile = compileBoundary) {
++  let failures = 0;
++  for (const boundary of selectedBoundaries(scope)) {
++    const historical = boundary === "historical";
++    failures += compile(boundary, inputs[boundary], historical ? {
++      ...options,
++      typeRoots: [
++        path.join(apiRoot, "node_modules/@types"),
++        path.join(workspaceRoot, "lib/db/node_modules/@types"),
++        path.join(workspaceRoot, "node_modules/@types"),
++      ],
++      paths: {
++        ...options.paths,
++        "@workspace/db": [path.join(apiRoot, "scripts/qualificationDb.d.ts")],
++        "@workspace/db/schema": [path.join(workspaceRoot,
++          "docs/health-v9-final-temporal-implementation/b/lib/db/src/schema/rahal.ts")],
++      },
++    } : options, historical);
++  }
++  return failures;
+ }
+ 
+-export function main() {
++export function main(args = process.argv.slice(2)) {
++  if (args.length !== 0 && (args.length !== 2 || args[0] !== "--scope")) {
++    throw new Error("Usage: typecheck.mjs [--scope current|application|tests|historical|all]");
++  }
++  const scope = args[1] ?? "current";
++  selectedBoundaries(scope);
+   const configPath = path.join(apiRoot, "tsconfig.json");
+   const config = ts.readConfigFile(configPath, ts.sys.readFile);
+   if (config.error) throw new Error(ts.flattenDiagnosticMessageText(config.error.messageText, "\n"));
+@@ -55,31 +112,17 @@ export function main() {
+     getCanonicalFileName: file => file,
+     getNewLine: () => "\n",
+   }));
+-  const inputs = compilationInputs(parsed.fileNames);
++  const inputs = validationInputs(parsed.fileNames);
+   if (inputs.historical.length !== historicalDrivers.length ||
+-      inputs.current.length + inputs.historical.length !== parsed.fileNames.length) {
++      inputs.application.length + inputs.tests.length + inputs.historical.length !== parsed.fileNames.length ||
++      new Set([...inputs.application, ...inputs.tests, ...inputs.historical]).size !== parsed.fileNames.length) {
+     throw new Error("Typecheck boundary omitted an existing source input");
+   }
+   // This is a no-emit check; cross-package test imports must retain their real
+   // source identity rather than pretending to be under the API output root.
+   const options = { ...parsed.options, rootDir: workspaceRoot, noEmit: true,
+     incremental: false, tsBuildInfoFile: undefined, allowImportingTsExtensions: true };
+-  const current = compileBoundary("application and current tests", inputs.current, options);
+-  const historical = compileBoundary("historical Health qualification", inputs.historical, {
+-    ...options,
+-    typeRoots: [
+-      path.join(apiRoot, "node_modules/@types"),
+-      path.join(workspaceRoot, "lib/db/node_modules/@types"),
+-      path.join(workspaceRoot, "node_modules/@types"),
+-    ],
+-    paths: {
+-      ...options.paths,
+-      "@workspace/db": [path.join(apiRoot, "scripts/qualificationDb.d.ts")],
+-      "@workspace/db/schema": [path.join(workspaceRoot,
+-        "docs/health-v9-final-temporal-implementation/b/lib/db/src/schema/rahal.ts")],
+-    },
+-  }, true);
+-  process.exitCode = current || historical ? 1 : 0;
++  process.exitCode = runBoundaries(scope, inputs, options) ? 1 : 0;
+ }
+ 
+ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+diff --git a/artifacts/api-server/scripts/typecheck.test.mjs b/artifacts/api-server/scripts/typecheck.test.mjs
+index c953913..91b3cfa 100644
+--- a/artifacts/api-server/scripts/typecheck.test.mjs
++++ b/artifacts/api-server/scripts/typecheck.test.mjs
+@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import path from "node:path";
+ import ts from "typescript";
+-import { compilationInputs, compileBoundary } from "./typecheck.mjs";
++import { compilationInputs, compileBoundary, validationInputs, selectedBoundaries, runBoundaries } from "./typecheck.mjs";
+ 
+ const apiRoot = path.resolve(import.meta.dirname, "..");
+ 
+@@ -31,6 +31,44 @@ test("the live API config loses no compilation roots", () => {
+   assert.equal(new Set([...split.current, ...split.historical]).size, parsed.fileNames.length);
+ });
+ 
++test("application, tests and historical roots form a complete disjoint partition", () => {
++  const files = ["src/app.ts", "src/test/phase9.integration.test.ts", "src/lib/mapProviders.test.ts",
++    "src/test/qualificationDependencies.d.ts",
++    "src/test/healthV9Oracle/currentOperationDriver.test.ts",
++    "src/test/healthV9Oracle/currentOperationDriver.config.ts"].map(file => path.join(apiRoot, file));
++  const split = validationInputs(files);
++  assert.deepEqual(split.application, files.slice(0, 1));
++  assert.deepEqual(split.tests, files.slice(1, 4));
++  assert.deepEqual(split.historical, files.slice(4));
++  assert.deepEqual(Object.values(split).flat().sort(), [...files].sort());
++});
++
++test("routine checks select both current boundaries, never historical qualification", () => {
++  assert.deepEqual(selectedBoundaries(), ["application", "tests"]);
++  assert.deepEqual(selectedBoundaries("historical"), ["historical"]);
++  assert.deepEqual(selectedBoundaries("all"), ["application", "tests", "historical"]);
++  assert.throws(() => selectedBoundaries("ignore-errors"), /Unknown typecheck scope/);
++});
++
++test("combined checking retains a historical failure and continues after current errors", () => {
++  const visited = [];
++  const result = runBoundaries("all", { application: [], tests: [], historical: [] }, {}, (name, files, options, historical) => {
++    visited.push([name, historical, Boolean(options.paths?.["@workspace/db"])]);
++    return name === "tests" ? 3 : name === "historical" ? 1 : 0;
++  });
++  assert.equal(result, 4);
++  assert.deepEqual(visited, [["application", false, false], ["tests", false, false], ["historical", true, true]]);
++});
++
++test("routine checking cannot silently succeed when current tests fail", () => {
++  const visited = [];
++  assert.equal(runBoundaries("current", { application: [], tests: [], historical: [] }, {}, name => {
++    visited.push(name);
++    return name === "tests" ? 1 : 0;
++  }), 1);
++  assert.deepEqual(visited, ["application", "tests"]);
++});
++
+ function check(source, historical = false, options = {}) {
+   const dir = mkdtempSync(path.join(tmpdir(), "rahal-typecheck-"));
+   const file = path.join(dir, "input.ts");
+@@ -77,6 +115,12 @@ test("missing relative historical source imports are never substituted", () => {
+   assert.ok(check('import { missing } from "./not-a-source-file"; export { missing };', true) > 0);
+ });
+ 
++test("current checking refuses an accidental transitive historical source dependency", () => {
++  const source = path.resolve(apiRoot, "../../docs/health-v9-native-qualification/native.vitest.config.ts");
++  assert.ok(check(`export { default } from ${JSON.stringify(source)};`, false,
++    { types: ["node"], allowImportingTsExtensions: true }) > 0);
++});
++
+ test("compilation does not execute a qualification fixture", () => {
+   assert.equal(check('throw new Error("MUST_NOT_EXECUTE"); export {};', true), 0);
+ });
+diff --git a/docs/engineering/HISTORICAL_HEALTH_COMPILATION.md b/docs/engineering/HISTORICAL_HEALTH_COMPILATION.md
+index 5e837b3..0ee02ce 100644
+--- a/docs/engineering/HISTORICAL_HEALTH_COMPILATION.md
++++ b/docs/engineering/HISTORICAL_HEALTH_COMPILATION.md
+@@ -8,17 +8,33 @@ and preservation of archived Health source and frozen oracles. It does not
+ authorize changing Health calculations, locking, expected responses or
+ historical evidence to obtain a passing check.
+ 
+-`pnpm --filter @workspace/api-server run typecheck` runs
+-`artifacts/api-server/scripts/typecheck.mjs`. The original API `tsconfig.json`
+-and workspace strictness settings remain unchanged.
++The current Owner stabilization directive explicitly separates ordinary current
++validation from historical qualification. The original API `tsconfig.json`
++and workspace strictness settings remain unchanged:
++
++| API package command | Compilation scope |
++|---|---|
++| `typecheck` | Current application, then current tests |
++| `typecheck:application` | Current application roots only |
++| `typecheck:tests` | Current test roots only |
++| `typecheck:historical-health` | Explicit historical qualification drivers and their dependencies |
++| `typecheck:all` | All three boundaries; any failed boundary fails the command |
++
++These commands use `scripts/typecheck.mjs`. No historical diagnostic is reported
++as PASS merely because ordinary current-source validation passes. Compilation
++is not execution or acceptance of historical/native qualification.
+ 
+ ## Compilation contract
+ 
+ - Read the original API config and retain every root source input exactly once.
+-  Only the two `healthV9Oracle/currentOperationDriver` entry points move to the
+-  historical program. Their transitive source dependencies are still checked.
+-- Check current application and test source with the configured workspace
+-  dependencies. Do not apply historical DB aliases to the application.
++  Only the two `healthV9Oracle/currentOperationDriver` entry points belong to the
++  explicit historical program. Their transitive dependencies are still checked
++  when historical or combined validation is selected.
++- Check current application and test source separately with the configured
++  workspace dependencies. Test roots are `src/test/` and `.test`/`.spec` source
++  files; the remaining current roots form the application boundary. No root is
++  dropped, and current boundaries fail if a transitive source import reaches
++  `docs/`. Do not apply historical DB aliases to either current boundary.
+ - Check historical qualification separately, with its archived schema and
+   the installed API/DB dependency context used by the existing native Vitest
+   driver. Resolve relative imports at their original paths, never at a copied
+@@ -30,8 +46,10 @@ and workspace strictness settings remain unchanged.
+ - Preserve inherited compiler checks. For no-emit checks only, use the common
+   workspace source root and permit `.ts` import extensions used by the
+   existing qualification checker. Neither setting suppresses type diagnostics.
+-- Do not emit JavaScript, build-info files or execute imports. Run both programs
+-  even if the first fails; any diagnostic makes the overall command fail.
++- Do not emit JavaScript, build-info files or execute imports. Run every selected
++  program even if an earlier one fails; any diagnostic in a selected boundary
++  makes that command fail. The default command selects both current boundaries,
++  not historical evidence. Unknown scope arguments are rejected.
+ - Never filter an archived diagnostic or turn an unused suppression into PASS.
+ 
+ ## Remaining archived-source blocker
+@@ -46,8 +64,26 @@ The supported engineering correction is to remove only that obsolete directive
+ in a separately Owner-approved maintained qualification descendant, preserving
+ the frozen archive and recording its provenance. The current directive does
+ not establish such a descendant or authorize editing the archived fixture.
+-Until that boundary is explicitly approved, historical compilation and the
+-combined API command remain FAILED, even when current-source compilation passes.
++Historical compilation and `typecheck:all` remain FAILED on that diagnostic.
++Routine application/test validation no longer imports the historical driver as
++live application source. This corrects the validation boundary without editing
++the frozen fixture, filtering TS2578, or claiming historical qualification PASS.
++
++## Historical retirement inventory
++
++The accompanying source-bound inventory covers every tracked `docs/`,
++`test-results/` and evidence/archive/historical path in the inspected baseline.
++It records relative import/export/require edges, literal path references,
++directory references, exact-current-source duplicates and unresolved computed
++or context-dependent references. A separate active-consumer table uses the
++Owner's current-runtime/current-test/historical-qualification categories.
++
++No historical file was deleted or consolidated by this wave. Exact duplicate
++bytes are consolidation candidates, not proof of accepted behavioral,
++dependency, qualification and evidence replacement. Source retirement requires
++that proof plus an immutable-evidence disposition; zero textual references
++alone is insufficient. The inventory documents what remains unresolved rather
++than marking unproved material obsolete.
+ 
+ ## Protected integration finding
+ 
+diff --git a/replit.md b/replit.md
+index 6442899..d96b21f 100644
+--- a/replit.md
++++ b/replit.md
+@@ -54,3 +54,4 @@
+ 
+ ## Engineering kit
+ See `docs/engineering/README.md` for installed skills, templates and safe manifest commands. These tools record evidence; they do not grant implementation or closure authority.
++- Preserve the eight canonical RAHAL skills and their exact GitHub mirrors. Do not install ECC or additional third-party skill packs, or create duplicate or conflicting instruction systems.
+--- /dev/null
++++ b/docs/engineering/GIT_WRITE_SUPPORT_CASE.md
+@@ -0,0 +1,85 @@
++# Supported Agent Git write access — support case
++
++## Submission status
++
++**NOT SUBMITTED.** This Agent session has self-service troubleshooting capability,
++not a support-ticket submission capability. No ticket ID or response is claimed.
++The Owner can submit the following exact case through Replit's official
++**? / Get Help** support entry or https://replit.com/support .
++
++## Exact case text
++
++**Subject:** Authorized ordinary Agent Git staging rejected with exit 254;
++no index lock exists
++
++Please investigate the supported automatic Agent Git write path for this
++existing Replit workspace:
++
++- Runtime REPL_ID: `e0469e2b-4c13-4b94-ac4c-3e1f92019150`
++- Workspace and repository root: `/home/runner/workspace`
++- Repository: `newjob215216-cmd/rahal`
++- Sanitized origin: `https://github.com/newjob215216-cmd/rahal.git`
++- Authorized development branch: `chore/dev-workspace-auth-hardening`
++- GitHub `main` is protected from Agent publication.
++
++The Owner has authorized ordinary development commits and fast-forward pushes.
++An ordinary scoped staging operation was refused by the execution tool:
++
++```text
++git add -- artifacts/api-server/package.json artifacts/api-server/scripts/qualificationDb.d.ts artifacts/api-server/scripts/typecheck.mjs artifacts/api-server/scripts/typecheck.test.mjs artifacts/api-server/src/test/health-local-lab/boundary/r2-population.test.ts artifacts/api-server/src/test/healthProtectedOutput.test.ts artifacts/api-server/src/test/qualificationDependencies.d.ts artifacts/api-server/src/test/qualificationModules.d.ts docs/engineering/HISTORICAL_HEALTH_COMPILATION.md replit.md
++```
++
++**Exit code: 254.** The response identified a guarded write to
++`/home/runner/workspace/.git/index.lock`:
++
++```text
++Modifying the workspace `.git` directory requires increased scrutiny.
++Some commands can seriously interact with Replit's Git setup and degrade
++the user's experience.
++```
++
++The complete original refusal, including its suggested override, is preserved
++in the attached evidence as `prior/git-write-refusal.txt`. The override was
++**not used** and is not the requested resolution.
++
++Read-only inspection found **no actual `.git/index.lock` file**. Staged entries
++remained unchanged and the staged diff was empty. No lock deletion, alternate
++index, Git-internal edit, update-ref, reset, restore or dangerous override was
++used. Native Git Pane controls are not exposed to this Agent's callable tools.
++
++Since the refusal, a later read-only inspection found that the exact ten-file
++candidate exists in commit
++`e51498a0003fb4eb7605cd7b02c810fbd0a82d8e`, parent
++`b4ede99290c0a30f80857e175eedcc9a9f6fa871`.
++Its bytes match the reviewed source archive. This does **not** prove that the
++Agent's ordinary Git write capability has been restored; the actor/mechanism
++creating the commit was not observed.
++
++Please identify the applicable permission/integration control and restore or
++document a **supported automated Agent stage → review → commit → ordinary
++development push** operation. The Owner should not need to stage each repair
++file manually. Do not require bypassing the write safeguard.
++
++No application restart, deployment, database operation, secret disclosure or
++GitHub Main modification is requested.
++
++## Investigation already performed
++
++- Read the original refusal and verified the subsequent local source identity.
++- Confirmed absence of a stale lock; no destructive lock-removal advice applied.
++- Checked ordinary repository root/worktree/branch and sanitized remote identity.
++- Verified the previously published eight-file repair and exact ten-file commit.
++- Consulted official Git Pane/troubleshooting documentation.
++- Checked https://status.replit.com: no active incident was reported at inspection.
++  This is not proof that this account/workspace-specific operation is healthy.
++- Did not repeat the unchanged denied staging command or attempt another write.
++
++## Remaining unknowns
++
++The Agent cannot inspect Replit's account-level permission controls, Git Pane
++UI context, platform policy logs, or the cause of this command-specific guard.
++It cannot claim the integration is broken globally or that restoration occurred.
++
++References:
++- https://docs.replit.com/features/workspace-tools/git-interface
++- https://docs.replit.com/help/troubleshooting/overview
+--- /dev/null
++++ b/docs/engineering/HEALTH_CONCURRENCY_OWNER_DECISION_MEMO.md
+@@ -0,0 +1,95 @@
++# Health concurrency — specific Owner decision requested
++
++**Status: PROPOSAL, NOT AN ACCEPTED OWNER DECISION. No protected code/test edit.**
++
++## 1. Authority and existing behavior
++
++The active Owner stabilization directive, section 5, preserves Health V9,
++calculations, authoritative history, locking and frozen tests pending a specific
++decision. It identifies the existing NOWAIT/no-automatic-retry behavior.
++
++`artifacts/api-server/src/lib/healthPublicationOwner.ts:15–29` documents and
++executes existing-owner-only `FOR UPDATE NOWAIT`, with no insertion,
++reconciliation or retry. The caller owns rollback/disposition. Source comments
++are evidence of implementation intent, not independent Owner approval.
++
++## 2. Existing API contract and documentation gap
++
++`artifacts/api-server/src/routes/healthIntelligence.ts:331` maps otherwise
++unhandled calculation failures to HTTP 503 / `HEALTH_UNAVAILABLE`.
++`docs/health-v9-h5-admission-lookup-concurrency-report.md:81` describes the same
++existing generic 503 disposition.
++
++The OpenAPI operation at `lib/api-spec/openapi.yaml:2009` lists 200, 400, 401,
++404 and 429, but does not document this existing 503 response. A listed 200
++response does not itself promise every concurrent request succeeds.
++
++## 3. Conflicting expectations
++
++`artifacts/api-server/src/test/phase9.integration.test.ts:354` expects all five
++concurrent recalculations to return 200. The assertion at `:555` similarly
++expects all six view-varied concurrent recalculations to return 200.
++These unconditional success expectations conflict with allowed fail-fast
++contention rejection. Neither assertion has been changed.
++
++## 4. Exact evidence
++
++Verified hosted run `45628924359`, attempt 1, source
++`b4ede99290c0a30f80857e175eedcc9a9f6fa871`, has 359 passing and two failing
++integration tests. The original `integration/integration-01.log` records both
++failed assertions, 503 responses and the existing-owner NOWAIT query.
++The unified review was independently reconstructed without evidence issues.
++
++The same failure fingerprint appeared in the preceding hosted run. This proves
++a repeated symptom, not a confirmed race or a specific SQLSTATE. The existing
++logs do not prove that every 503 was caused solely by lock contention.
++
++## 5. User impact
++
++A contending explicit recalculation may fail while another operation succeeds.
++This can look like an outage, especially because 503 is not documented for this
++operation. The evidence does not show corruption, transfer of ownership or a
++duplicate immutable snapshot. Nor does an HTTP failure alone prove rollback
++or all database postconditions; those need explicit checks.
++
++## 6. Alternatives and safety implications
++
++| Alternative | Scope | Concurrency/safety implications |
++|---|---|---|
++| A: Preserve fail-fast behavior; document existing 503; correct deterministic contention expectations | API documentation plus narrowly approved test changes | No added wait, retry, cross-request admission or calculator change. Tests must distinguish witnessed lock conflict from unrelated generic failures. |
++| B: Introduce a dedicated busy response, such as 409 with a specific code | New API contract plus protected error-disposition implementation and tests | More precise client handling, but requires correct error classification, privacy review and ownership/transaction safety verification. Not a documentation-only repair. |
++| C: Guarantee all concurrent requests succeed through serialization, coalescing or retries | Protected Health implementation and contract redesign | Must prove distributed/process boundaries, bounded waits, access/epoch revalidation, rollback, request-view isolation and immutable publication. Contradicts the current no-automatic-retry constraint without an explicit replacement decision. |
++
++## 7. Recommendation: alternative A, with strict proof
++
++Approve only:
++
++1. Document the **existing** 503 / `HEALTH_UNAVAILABLE` response for the
++   recalculation operation. Do not introduce a new production response code.
++2. Replace the two unconditional all-200 expectations only within separately
++   approved contention scenarios that witness the lock conflict.
++3. Preserve exact immutable-snapshot/category/history and access/epoch
++   postconditions. Do not simply accept any 503 as success.
++4. Add a controlled two-session witness: hold the existing owner row, observe
++   the contender's exact conflict outcome and unchanged publication state,
++   release the holder, then verify a fresh authorized request succeeds.
++   Capture the actual SQLSTATE before relying on it; none is claimed here.
++5. Retain all original failing receipts and include old/new test provenance.
++
++This recommendation does not authorize its own implementation. The original
++tests may be frozen qualification evidence; an approved maintained test
++descendant or an explicit narrow frozen-test disposition must be named before
++any edit. No implicit permission to rewrite historical evidence is requested.
++
++## 8. Separate decision categories
++
++- **API contract correction:** document actual 503 behavior; no runtime change.
++- **Test correction:** controlled contention assertions plus preserved strong
++  database postconditions, only after explicit approval.
++- **Protected implementation change:** alternatives B/C require a separate
++  accepted decision and are not included in the recommendation.
++
++**Decision needed:** accept or reject alternative A and identify the permitted
++maintained test locations. Until then, the two findings remain BLOCKED / FAIL.
++No retry, lock, timeout, serialization, source calculation, frozen assertion,
++OpenAPI response or authoritative history change has been made by this memo.
+--- /dev/null
++++ b/docs/engineering/HISTORICAL_SOURCE_RETIREMENT_REVIEW.md
+@@ -0,0 +1,97 @@
++# Historical source retirement investigation
++
++## Scope and binding
++
++Inspected baseline: commit `e51498a0003fb4eb7605cd7b02c810fbd0a82d8e`.
++The machine-readable inventory covers **1,875 tracked paths**: all tracked
++`docs/`, `test-results/` and evidence/archive/historical path components.
++It includes 993 documentation-tree paths, of which 914 are under `docs/health*`;
++459 Health documentation-tree paths have source-code extensions.
++The previously quoted 787 is not assumed to be the size of this corpus.
++
++Uploaded attachments, dependencies, ignored generated artifacts, private memory
++and secrets are not source-retirement candidates and are outside this inventory.
++New investigation documents are current working source, not frozen baseline
++artifacts. The baseline path list is complete for the stated tracked corpus;
++dynamic dependency resolution is not claimed complete.
++
++The delivered inventory JSON/CSV contains every path, byte length, SHA-256,
++retention classification, exact references, relative-module reachability and
++byte-identical current-source candidates. The reference graph records 4,826
++resolved static edges and 45,871 literal path references repository-wide.
++Its 1,118 unresolved/computed/context-dependent reference records are explicit,
++not silently treated as absent dependencies.
++
++## Owner taxonomy and confidence
++
++| Category | Finding |
++|---|---|
++| A — Current runtime source | Referencing current application/development-tool source is listed separately from historical copies; this is not proof every referencing tool is an application runtime dependency. |
++| B — Current test source | Current test consumers are listed separately; ordinary checks retain all current test roots. |
++| C — Historical qualification source | 102 retained source paths are classified by historical-driver reachability or the existing qualification harness role. |
++| D — Historical evidence | 1,773 retained documentary/snapshot/receipt paths form the conservative provenance inventory. This includes current documentary reference context; the static classification does not certify immutability or legal retention for every document. |
++| E — Completely superseded duplicate | No file met the complete accepted coverage, dependency and evidence-replacement proof. 279 exact-byte duplicate source candidates are recorded, not falsely certified as superseded. |
++| F — Truly obsolete | No file was certified obsolete merely because static imports were absent. |
++
++The 32 nonhistorical referencing files include source, configuration and
++documentary consumers. A literal mention is not an execution proof. These
++retention classifications are an investigation, not a blanket declaration that
++every historical copy must remain permanently in the active tree.
++
++## Concrete dependencies preventing blind retirement
++
++1. `artifacts/api-server/src/test/healthV9Oracle/currentOperationDriver.test.ts:4`
++   imports `docs/health-v9-native-qualification/extended-fixture.ts`.
++2. That fixture imports the frozen `b/.../src/test/phase1Harness.ts` at line 5,
++   the archived Health executor/runtime/admission modules at lines 31–33,
++   and the archived application at line 38.
++3. It reads archived migration paths through a computed URL at line 26.
++   Static absence of a literal migration filename is not absence of dependency.
++4. The qualification Vitest config binds the archived schema and qualification
++   DB adapter. The typed compiler boundary preserves that schema, rather than
++   substituting the current DB implementation.
++5. The static driver trace reaches 79 files inside the final-temporal archived
++   snapshot. Replacing the snapshot wholesale with current source would change
++   the qualification subject, not just clean up an unused copy.
++
++All **279 exact-byte duplicate candidates** have path/module references.
++**42** are also reached by the current historical-driver trace. An identical
++individual file can still belong to a different accepted implementation
++snapshot and dependency context. Accepted current test coverage and evidence
++replacement were not established for the remaining candidates.
++
++## Retirement/consolidation dispositions
++
++| Original | Current candidate | Coverage/dependency finding | Disposition |
++|---|---|---|---|
++| `docs/health-v9-final-temporal-implementation/b/artifacts/api-server/src/lib/aiCapabilities.test.ts` | `artifacts/api-server/src/lib/aiCapabilities.test.ts` | Exact bytes; retained provenance references; accepted qualification/evidence replacement not established | Retain; candidate recorded |
++| `docs/health-v9-final-temporal-implementation/b/artifacts/api-server/src/lib/aiCapabilities.ts` | `artifacts/api-server/src/lib/aiCapabilities.ts` | Exact bytes; context/consumers must remain bound to their respective implementation | Retain; candidate recorded |
++| `docs/health-v9-final-temporal-implementation/b/artifacts/api-server/src/test/phase1Harness.ts` | Current fixture differs | Direct historical qualification import; removing it to silence TS2578 breaks the qualification dependency | Retain frozen file |
++| Remaining exact-byte candidates | Full list in delivered JSON | Each includes current candidate paths, source hashes and references; no accepted complete retirement proof | Retain pending specific disposition |
++| Historical receipts, hashes and review copies | No accepted replacement | Reproducibility/provenance dependencies remain | Retain evidence |
++
++**Applied deletions: none. Applied source consolidations: none.**
++The exact applied retirement diff is empty, not an omitted proposed deletion.
++No archive was rewritten or silently replaced. No unproved “obsolete” list is
++presented as authorized removal.
++
++## Completed separation from ordinary compilation
++
++Unnecessary historical compilation has been removed from the ordinary
++application/test command, not from qualification verification:
++
++- Application: 132 roots, zero diagnostics.
++- Current tests: 294 roots, zero diagnostics.
++- Historical qualification: separate explicit command, two driver roots plus
++  their dependencies; TS2578 remains visible in the frozen fixture.
++- Combined checking remains available and fails if any selected boundary fails.
++- All 428 configured roots are assigned exactly once. No strictness reduction,
++  broad `any`, output filter, blanket exclusion or new `skipLibCheck` setting
++  was introduced. The inherited pre-existing compiler options remain unchanged.
++- Current programs refuse transitive `docs/` imports, so a future accidental
++  historical dependency cannot silently re-enter ordinary checks.
++
++No accepted qualification dependency was broken: every frozen Health and
++qualification path retains its before-image bytes, and the explicit historical compiler still
++reaches and reports the same frozen error. Historical/native execution and
++combined U2 acceptance are **NOT RUN**, not PASS.

@@ -1,0 +1,195 @@
+Continue the existing RAHAL P2.12 U2 row-reader cleanup task.
+
+This is a narrowly bounded follow-up review and correction. Preserve the current implementation and all existing evidence.
+
+The Project Owner authorizes correction of the two specific issues identified below.
+
+## 1. Required Skills
+
+Read and follow all eight canonical skills:
+
+- owner-authority
+- baseline-and-git-integrity
+- gate-slicer
+- independent-verification
+- ci-test-orchestration
+- test-failure-triage
+- p212-u2-sqlite-native
+- rahal-dev-loop
+
+Verify that all corresponding `.github/skills/` mirrors remain byte-identical.
+
+Do not modify skills or CI infrastructure.
+
+## 2. Current Source State
+
+The existing row-reader cleanup package has SHA-256:
+
+`79612963d68d134708e596156fc94fdad7e90b864f13fde384d2e5f911230076`
+
+The expected four paths are:
+
+- `artifacts/rahal/lib/rawEvidence/persistence/catalogAcquireA28.node.ts`
+- `artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c`
+- `artifacts/rahal/lib/rawEvidence/persistence/rowReaderCleanup.node.test.ts`
+- `artifacts/rahal/lib/rawEvidence/persistence/rowReaderCleanup.node.test.c`
+
+Reported starting HEAD:
+
+`ccf139bfaf2b49bb590a047a9e5c42e5422da3d8`
+
+Before editing, verify the live branch, HEAD, index, staged content, exact four-path working diff, and source hashes.
+
+The four existing changes are intentional unstaged work. Preserve them.
+
+If the current state differs, stop and report the discrepancy.
+
+Do not reset, restore, clean, stage, commit, fetch, push, or rewrite refs.
+
+## 3. Issue A — SQLite Finalization Return Semantics
+
+Review the official SQLite contract for `sqlite3_finalize()`.
+
+A prepared statement is destroyed by `sqlite3_finalize()`. However, when its most recent evaluation failed, the function can return that evaluation's error code.
+
+Therefore:
+
+A non-SQLITE_OK return from sqlite3_finalize() does not by itself prove that statement destruction failed.
+
+The existing `finalize_statement28()` records every non-SQLITE_OK return as `finalizeError`.
+
+The existing C test fixture also allows `api_finalize()` to return SQLITE_OK independently after `api_step()` returned SQLITE_ERROR.
+
+This does not model the documented SQLite behavior.
+
+### Required correction
+
+Separate:
+
+- The most recent statement evaluation result.
+- The result returned by sqlite3_finalize().
+- Whether the statement pointer has been consumed and its ownership relinquished.
+- Any independent cleanup failure that can genuinely be established.
+
+Do not discard or rewrite the original statement operation error.
+
+Do not turn the same failed evaluation into a second, fabricated cleanup failure.
+
+The statement pointer must remain detached before any finalization callback can re-enter the Reader.
+
+A failed operation must remain failed even when statement destruction succeeds.
+
+An abort cleanup may confirm that the retained statement was consumed without claiming that the original operation succeeded.
+
+A successful normal completion must still reject any unexpected non-OK finalization result after an otherwise successful evaluation.
+
+Do not invent a new SQLite contract.
+
+Do not claim that a non-OK finalization result means the statement remains allocated.
+
+### Required C tests
+
+Extend the controlled API fixture to model the documented behavior.
+
+Cover at least:
+
+1. sqlite3_step returns SQLITE_ERROR and sqlite3_finalize returns the matching error.
+2. The statement pointer is consumed exactly once.
+3. Abort cleanup does not report the same evaluation error as a second cleanup failure.
+4. The original operation error remains available.
+5. A successful SQLITE_DONE path followed by unexpected finalization failure cannot publish completion.
+6. A JS-side abort after SQLITE_ROW still finalizes exactly once.
+7. Repeated abort and destroy do not finalize again.
+
+The test fixture must not assume that finalize always returns SQLITE_OK after a failed step.
+
+## 4. Issue B — Reentrant Normal Cleanup
+
+Review `cleanup28()` and `finalize_statement28()`.
+
+The current normal cleanup path validates state before finalization. A reentrant cleanup during finalization can mark the Reader failed, while the outer call may still return success.
+
+Add a controlled C test that:
+
+1. Establishes a valid completed Reader state.
+2. Starts normal cleanup mode 0.
+3. Triggers the existing reentrant cleanup callback while `sqlite3_finalize()` is active.
+4. Confirms that the nested operation cannot resume or release the Reader.
+5. Confirms that the outer normal cleanup cannot return success after the Reader became failed.
+6. Confirms exactly-once statement finalization.
+7. Confirms no result or completion receipt is published on the rejected path.
+
+If the current source permits this result, correct it with the smallest safe change.
+
+The normal cleanup path must validate its post-finalization state before reporting success.
+
+Do not assume pre-finalization validation is sufficient.
+
+## 5. Scope
+
+Keep the correction inside the existing row-reader cleanup implementation and its maintained tests.
+
+Reuse the existing Reader state, cleanup composition, and private UDF.
+
+Do not introduce:
+
+- A new cleanup authority.
+- A new public API.
+- A persisted field or layout.
+- A new resource reservation.
+- A provider release operation.
+- A transaction or connection release operation.
+- A new runtime pin.
+- A broader refactor.
+
+Preserve A403/A402/A418, R39, RESERVED checks, G1–G10, Owner/Guardian authority and U2 refusal boundaries.
+
+Do not change the Worker transforms.
+
+Do not change unrelated catalog or inspection modules.
+
+## 6. Verification
+
+Run the directly affected tests:
+
+- New JavaScript lifecycle tests.
+- New C lifecycle tests using the maintained C callbacks.
+- Directly affected existing regressions.
+- Reader native compilation with `-Wall -Wextra -Werror`.
+- Combined extension compilation with `-Wall -Wextra -Werror`.
+- Scoped TypeScript diagnostics.
+- `git diff --check`.
+- Scoped canonical source manifest verification.
+
+Preserve any first failure and use the existing triage skill before retrying.
+
+Do not weaken assertions, test budgets, manifest rules, or tool safeguards.
+
+Do not run the retained Node 26 executable.
+
+Do not claim that controlled callbacks qualify SQLite runtime behavior.
+
+Do not run full U2 or U4 qualification.
+
+## 7. Preservation and Evidence
+
+Return:
+
+1. Exact entry and ending source identity.
+2. Exact changed paths.
+3. Before-and-after SHA-256 values.
+4. Full diff.
+5. Explanation of the corrected SQLite finalization semantics.
+6. Explanation of the reentrant normal cleanup state transition.
+7. New test cases and exact results.
+8. Relevant compile and TypeScript results.
+9. Evidence that all unrelated baseline files remain unchanged.
+10. Remaining NOT VERIFIED items.
+
+Keep all changes unstaged.
+
+Do not commit, push, dispatch Actions, or publish.
+
+U2 remains OPEN. U3 and U4 remain inactive.
+
+The objective is to make the existing bounded cleanup implementation consistent with SQLite's actual API contract and safe against the tested reentrant state transition.

@@ -1,0 +1,180 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/mappingEvidenceA33.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/mappingEvidenceA33.node.ts
+index 851e9d2..92ea69b 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/mappingEvidenceA33.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/mappingEvidenceA33.node.ts
+@@ -236,8 +236,11 @@ export class DescriptorEvidence35{
+   private put(table:number,fd:number,origin:string,cloexec:boolean|null){
+     insist(uint(fd),'A35_DESCRIPTOR_RESULT');
+     const key=`${table}:${fd}`,generation=(this.generations.get(key)??0)+1;
++    // This is a logical receipt-history cap, NOT a kernel/allocator budget.
++    // Refuse a new key before creating its table, binding or generation entry.
++    insist(this.generations.has(key)||this.generations.size<100000,'A35_DESCRIPTOR_LEDGER_BOUND');
++    insist(Number.isSafeInteger(generation),'A35_DESCRIPTOR_GENERATION_BOUND');
+     this.generations.set(key,generation);this.table(table).set(fd,{generation,origin,cloexec});
+-    insist(this.generations.size<=100000,'A35_DESCRIPTOR_LEDGER_BOUND');
+   }
+   observe(e:Event33){
+     if(e.event==='initial-resource-lineage'){
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts
+index 8995836..066ba74 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceProofA34.node.ts
+@@ -4,6 +4,7 @@ import {CATALOG_BOUNDS28} from './inspectionLimitsA33.node.ts';
+ import {resourceProof33,maximumLive33} from './resourceProofA33.node.ts';
+ import {catalogReaderPayloadProof34,currentComparatorBinding34,type CatalogPayloadSources34} from './resourceCatalogProofA34.node.ts';
+ import {catalogAllocationProof,type CatalogAllocationSources} from './catalogAllocationProof.node.ts';
++import {runtimeAllocationProof,type RuntimeAllocationSources} from './runtimeAllocationProof.node.ts';
+ export {CATALOG_PAYLOAD_SOURCES34,type CatalogPayloadSources34} from './resourceCatalogProofA34.node.ts';
+ export const READER_LIFETIMES34=freezeData([
+   {term:'native Reader row arena',source:'catalogReaderA28.node.c#Reader.row',maximumInstances:null,perInvocationMaximumInstances:1,
+@@ -52,7 +53,8 @@ export const DISK_LIFETIMES34=freezeData([
+     bound:'LOGMAX=268435456 trace payload only; helper artifacts/counts and filesystem metadata still unknown',
+     start:'tracer/helper bootstrap',end:'all retainers, descendants and physical artifacts reconciled',payload:null,overhead:null},
+ ]);
+-export function resourceProof34(catalogSources?:CatalogPayloadSources34,allocationSources?:CatalogAllocationSources){
++export function resourceProof34(catalogSources?:CatalogPayloadSources34,allocationSources?:CatalogAllocationSources,
++  runtimeSources?:RuntimeAllocationSources){
+   const base=resourceProof33();
+   const memoryTerms=base.memory.terms.map(t=>t.id==='NodeV8'?{...t,
+     capacityOrigin:'Canonical Node executable/support identities and SQLite/N-API compatibility accepted; preventive V8/process heap maximum still unproved'}:t);
+@@ -60,6 +62,10 @@ export function resourceProof34(catalogSources?:CatalogPayloadSources34,allocati
+     ['DescriptorLedger35','mappingEvidenceA33.node.ts#DescriptorEvidence35',null,'100000 generation-key bound; global instance count, JS Map/object and copy overhead unproved'],
+     ['VmaIntervals35','mappingEvidenceA33.node.ts#MappingEvidence33',null,'100000 trusted interval bound; split/coalescing transient arrays and global actor count unproved'],
+     ['TraceWireArenas35','runtimeClosureA28.node.ts#collectCurrentRuntime28',131071,'65536-byte read arena + 65535-byte raw event arena per observer; decoder/string/global multiplicity unproved'],
++    ['PostTraceReceiptGraph','runtimeReceiptA29.node.ts#module',null,'Actual post-trace collector and owner receipt parse/serialization coexist; outside observed trace; no whole-engine bound'],
++    ['ObserverFinishSnapshots','runtimeClosureA28.node.ts#collectCurrentRuntime28',null,'Parsed events, observer ledgers and finish/result arrays coexist until all JS retainers release; deletion/close is not reclamation'],
++    ['SupervisorChildAndPipes','inspectionSupervisor.node.ts#probeV2HeapFixture',null,'Dedicated fixture supervisor/child, stream/execFile/pipe/output buffers; fixture limit is not admitted Worker/global bound'],
++    ['TraceDescriptorKernelState','runtimeClosureA28.node.ts#collectCurrentRuntime28',null,'One trace FD per collector; kernel/OFD/libc backing, concurrent collectors and actual close destruction unproved'],
+   ] as const)memoryTerms.push({...base.memory.terms[0],id,actor:'trace receipt observer',
+     source:'artifacts/rahal/lib/rawEvidence/persistence/'+file,payloadBytes,
+     maximumInstances:null,capacityOrigin});
+@@ -67,6 +73,7 @@ export function resourceProof34(catalogSources?:CatalogPayloadSources34,allocati
+     reader:READER_LIFETIMES34,diskLifetimes:DISK_LIFETIMES34,
+     catalogReaderPayload:catalogSources===undefined?null:catalogReaderPayloadProof34(catalogSources),
+      catalogSemanticAllocation:allocationSources===undefined?null:catalogAllocationProof(allocationSources),
++     runtimeSemanticAllocation:runtimeSources===undefined?null:runtimeAllocationProof(runtimeSources),
+      catalogComparatorBinding:catalogSources===undefined?null:currentComparatorBinding34(catalogSources),
+     derivations:{maximumFrames:CATALOG_BOUNDS28.rows+CATALOG_BOUNDS28.projections,
+       maximumCells:CATALOG_BOUNDS28.rows*8,
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts
+index bae8bf3..403ff37 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA28.node.ts
+@@ -12,7 +12,7 @@ export const APPROVED_RUNTIME28=Object.freeze({
+ type Event=Record<string,unknown>;
+ /** Current execution ONLY. Never folds historical mmap rows into this run. */
+ export function collectCurrentRuntime28(path:string){
+-  const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW),buffer=Buffer.allocUnsafeSlow(65536),hash=createHash('sha256');
++  const buffer=Buffer.allocUnsafeSlow(65536),hash=createHash('sha256');
+   const pins=new Map<number,Event>(),mapped=new Set<number>(),loads:Event[]=[],unresolved:string[]=[];
+   const mappingEvidence=new MappingEvidence33();
+   const descriptorEvidence=new DescriptorEvidence35();
+@@ -41,6 +41,9 @@ export function collectCurrentRuntime28(path:string){
+   };
+   const eventArena=Buffer.allocUnsafeSlow(65535),decoder=new TextDecoder('utf-8',{fatal:true});
+   let pendingBytes=0,total=0,count=0,ended=false;
++  // Finish fallible JS/native setup before acquiring custody of the trace FD.
++  // Once open succeeds, every read/parse/observer failure crosses this finally.
++  const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW);
+   try{
+     for(;;){
+       const n=readSync(fd,buffer,0,buffer.length,null);if(!n)break;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA30.node.test.ts b/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA30.node.test.ts
+index 89995b3..706681e 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA30.node.test.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeClosureA30.node.test.ts
+@@ -9,7 +9,9 @@ import {collectCurrentRuntime28} from './runtimeClosureA28.node.ts';
+ // proof of runtime closure, or permission to admit application materialization.
+ const lineage=[
+   {event:'initial-resource-lineage',tid:100,mmspace:1,fdtable:2},
+-  {event:'mmspace-lineage',child:101,mmspace:1,fdtable:3},
++  // Match the maintained native tracer's explicit parent/flags contract.
++  // Shared VM, independently copied descriptor table (CLONE_VM only).
++  {event:'mmspace-lineage',parent:100,child:101,parentMM:1,mmspace:1,parentTable:2,fdtable:3,flags:0x100},
+ ];
+ function freeze(scope:number){
+   return [
+@@ -41,6 +43,11 @@ test('A30 collector accepts a pin in an active exact scope without opening R4',(
+   assert.equal(result.R4,'REFUSED');
+   assert.ok(result.unresolved.some(reason=>reason.startsWith('IMMUTABLE_BACKING_AND_PRIVATE_COW:')));
+ });
++test('collector refuses missing or contradictory native lineage rather than filling in authority',()=>{
++  for(const patch of [{parentMM:undefined},{flags:undefined},{flags:0},{flags:0x500}]){
++    assert.throws(()=>collect([lineage[0],{...lineage[1],...patch},...freeze(7),pin(7)]),/A35_/);
++  }
++});
+ for(const tid of [100,101]){
+   test(`A30 collector rejects a stale scope after task ${tid} resumes`,()=>{
+     assert.throws(()=>collect([...lineage,...freeze(7),
+@@ -74,7 +81,7 @@ const topologyChanges=[
+   {name:'exec resource change',events:[{event:'exec-resource-lineage',tid:101,oldMM:1,mmspace:4,oldTable:3,fdtable:5}]},
+   {name:'nonleader exec transition',events:[{event:'exec-tid-transition',formerTid:101,tid:100,epoch:2}]},
+   {name:'creation then exit',events:[
+-    {event:'mmspace-lineage',parent:100,child:102,mmspace:1,fdtable:2},
++    {event:'mmspace-lineage',parent:100,child:102,parentMM:1,mmspace:1,parentTable:2,fdtable:2,flags:0x500},
+     {event:'task-exit',tid:102,epoch:3,waitStatus:0}]},
+ ];
+ for(const change of topologyChanges){
+@@ -84,7 +91,7 @@ for(const change of topologyChanges){
+ }
+ test('A30 collector rejects a newly created sharer absent from the freeze snapshot',()=>{
+   assert.throws(()=>collect([...lineage,...freeze(7),
+-    {event:'mmspace-lineage',parent:100,child:102,mmspace:1,fdtable:2},pin(7)]),/A30_/);
++    {event:'mmspace-lineage',parent:100,child:102,parentMM:1,mmspace:1,parentTable:2,fdtable:2,flags:0x500},pin(7)]),/A30_/);
+ });
+ test('A30 collector accepts a fresh scope after a peer exits',()=>{
+   const rows=freeze(8),fresh=[rows[0],{...rows[1],members:[rows[1].members[0]]}];
+@@ -122,7 +129,7 @@ test('A30 collector retires the scope on an ordinary thread-group leader exit',(
+   assert.throws(()=>collect([...lineage,...freeze(7),{event:'task-exit',tid:100,epoch:1,waitStatus:0},pin(7)]),/A30_PIN_SCOPE_UNKNOWN/);
+ });
+ test('A30 collector requires evidence for independently running tasks too',()=>{
+-  const independent={event:'mmspace-lineage',parent:100,child:102,mmspace:4,fdtable:5};
++  const independent={event:'mmspace-lineage',parent:100,child:102,parentMM:1,mmspace:4,parentTable:2,fdtable:5,flags:0};
+   assert.throws(()=>collect([...lineage,independent,...freeze(7),pin(7)]),/A30_UNRELATED_MEMBERSHIP_MISSING/);
+   const result=collect([...lineage,independent,...freeze(7),
+     {event:'freeze-scope',stage:'unrelated-members',scope:7,members:[
+@@ -132,7 +139,7 @@ test('A30 collector requires evidence for independently running tasks too',()=>{
+ test('A30 collector requires shared-FD peers even without shared mmspace',()=>{
+   const rows=freeze(7);
+   const peer={...rows[1].members[1],mmspace:4,fdtable:2,reason:'same-descriptor-table'};
+-  const result=collect([lineage[0],{event:'mmspace-lineage',child:101,mmspace:4,fdtable:2},
++  const result=collect([lineage[0],{event:'mmspace-lineage',parent:100,child:101,parentMM:1,mmspace:4,parentTable:2,fdtable:2,flags:0x400},
+     rows[0],{...rows[1],members:[rows[1].members[0],peer]},pin(7)]);
+   assert.equal(result.scopedPinCount,1);
+ });
+@@ -146,7 +153,7 @@ test('A30 collector refuses non-stopped and untyped stop evidence',()=>{
+ test('A30 collector rejects concurrent shared-FD task creation and exit evidence reuse',()=>{
+   const events:unknown[]=[];
+   for(let tid=102;tid<110;tid++)events.push(
+-    {event:'mmspace-lineage',parent:100,child:tid,mmspace:tid,fdtable:2},
++    {event:'mmspace-lineage',parent:100,child:tid,parentMM:1,mmspace:tid,parentTable:2,fdtable:2,flags:0x400},
+     {event:'task-exit',tid,epoch:tid,waitStatus:0});
+   assert.throws(()=>collect([...lineage,...freeze(7),...events,pin(7)]),/A30_PIN_SCOPE_UNKNOWN/);
+ });
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeReceiptA29.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/runtimeReceiptA29.node.ts
+index a6f5138..c0cbd97 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeReceiptA29.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeReceiptA29.node.ts
+@@ -3,8 +3,8 @@ import {readFileSync,writeFileSync} from 'node:fs';
+ import {collectCurrentRuntime28} from './runtimeClosureA28.node.ts';
+ const [trace,owner,output,kind='INSPECTION']=process.argv.slice(2);
+ if(!trace||!owner||!output)throw new Error('A29_RUNTIME_RECEIPT_ARGUMENTS');
+-const runtime=collectCurrentRuntime28(trace),inspection=JSON.parse(readFileSync(owner,'utf8'));
+ if(!['INSPECTION','OWNER_DEATH_RECOVERY'].includes(kind))throw new Error('A30_RUNTIME_RECEIPT_KIND');
++const runtime=collectCurrentRuntime28(trace),inspection=JSON.parse(readFileSync(owner,'utf8'));
+ if(kind==='OWNER_DEATH_RECOVERY'&&
+   (inspection.kind!=='OBSERVED_OWNER_DEATH'||inspection.ownerWaitStatus!==9||inspection.inspectionAccepted!==false))
+   throw new Error('A30_OWNER_DEATH_IS_NOT_INSPECTION');
+diff --git a/scripts/p212/source-check-a34.ts b/scripts/p212/source-check-a34.ts
+index 34f6f15..657e88a 100644
+--- a/scripts/p212/source-check-a34.ts
++++ b/scripts/p212/source-check-a34.ts
+@@ -178,7 +178,7 @@ if(process.argv.includes('--a35-only')){
+     assert.equal(o.finish().tables.find(t=>t.id===4)!.bindings.length,0);checks++;
+   }
+   {
+-    const matrix=phaseResourceMatrix35();assert.equal(matrix.length,23*8);
++    const matrix=phaseResourceMatrix35();assert.equal(matrix.length,27*8);
+     assert.equal(diskObligationMatrix35().length,10);
+     check(matrix.every(r=>r.sourceLocation.includes('#')&&r.maximumTotalBytes===null));
+     assert.throws(()=>requireDiskReservation35(),/A35_DISK_RESERVATION_UNPROVED/);checks++;

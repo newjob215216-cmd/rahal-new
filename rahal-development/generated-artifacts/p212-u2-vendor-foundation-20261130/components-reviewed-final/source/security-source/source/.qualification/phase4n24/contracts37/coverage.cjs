@@ -1,0 +1,66 @@
+// Explicit unresolved branches remain data, never silently admitted manifests.
+const inventory=Object.freeze({
+  'sync-mutate':Object.freeze({
+    'schedule-insert-update-delete-null':'UNQUALIFIED',
+    'maintenance-insert-update-delete-evidence':'UNQUALIFIED',
+    'fuel-insert-update-delete':'UNQUALIFIED',
+    'expense-insert-update-delete':'PROJECTED',
+    'part-insert-update-delete-attachment':'UNQUALIFIED',
+    'document-insert-update-delete-attachment':'UNQUALIFIED',
+    'attachment-consumption-race':'UNQUALIFIED',
+    'ride-insert-update-delete-mileage':'UNQUALIFIED',
+    'ride-state-api-exclusion':'UNQUALIFIED',
+    'ride-semantic-duplicate':'UNQUALIFIED',
+    'catalog-create-initial-unknown-mileage':'UNQUALIFIED',
+    'profile-audit':'PROJECTED',
+    'motorcycle-delete-privacy-no-cascade':'PROJECTED',
+    'classification-capacity-entitlement':'PROJECTED',
+    'history-rejection':'PROJECTED',
+    'hash-replay-rollback':'UNQUALIFIED',
+  }),
+  'sync-clear':Object.freeze({
+    'sql-null-subscription-selection':'PROJECTED',
+    'bike-entity-overlap-publications':'PROJECTED',
+    'privacy-unlink-epoch-receipt':'PROJECTED',
+    'replay-rollback':'UNQUALIFIED',
+  }),
+  'raw-ride':Object.freeze({
+    'no-row-tombstone':'UNQUALIFIED',
+    'no-row-stopping-audit':'UNQUALIFIED',
+    'no-row-existing-tombstone-duplicate':'UNQUALIFIED',
+    'saved-delete-event-Y-receipt':'PROJECTED',
+    'saved-delete-duplicate':'PROJECTED',
+    'saved-restore-event-Y-receipt':'UNQUALIFIED',
+    'start-pause-resume-stop':'UNQUALIFIED',
+    'discard-finalize-undo-restore':'UNQUALIFIED',
+    'save-official-ride-mileage-no-Y':'UNQUALIFIED',
+    'automatic-finalization-composition':'UNQUALIFIED',
+    'microsecond-metadata-codecs':'UNQUALIFIED',
+    'hash-replay-rollback':'UNQUALIFIED',
+  }),
+  'motorcycle-create':Object.freeze({
+    'catalog-defaults-generated-private-id':'PROJECTED',
+    'reservation-collision-exhaustion':'UNQUALIFIED',
+    'ownership-conflict':'UNQUALIFIED',
+    'initial-mileage-contextual-hash':'UNQUALIFIED',
+    'initial-service-present-absent-duplicate':'PROJECTED',
+    'knowledge-profile-conflict-existing':'UNQUALIFIED',
+    'classification-capacity-entitlement':'PROJECTED',
+    'Y-response-optional-receipt':'UNQUALIFIED',
+    'replay-rollback':'UNQUALIFIED',
+  }),
+  'legacy-ride-create':Object.freeze({
+    'prepared-payload-validation':'PROJECTED',
+    'numeric-date-duplicate-codecs':'UNQUALIFIED',
+    'prepared-identity-reuse':'UNQUALIFIED',
+    'insert-duplicate-mileage-Y-receipt':'PROJECTED',
+    'receipt-free-create':'UNQUALIFIED',
+    'classification-Y-prior-defaults':'UNQUALIFIED',
+    'hash-replay-rollback':'UNQUALIFIED',
+  }),
+});
+function assessCoverage(){
+  return {status:'BLOCKED — FIXTURE CORRECTION INCOMPLETE',nativeProofVerified:false,
+    remaining:Object.entries(inventory).flatMap(([callback,branches])=>Object.entries(branches).map(([branch,status])=>({callback,branch,status})))};
+}
+module.exports={inventory,assessCoverage};

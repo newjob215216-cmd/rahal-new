@@ -1,0 +1,54 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c b/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
+index ac1c2af8a39481baa01c11bf7cb99cbd05d4b8e6..1e1d8b6ca079cd097a29faa5d73408187738e382 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
+@@ -98,7 +98,8 @@ static int finalize_statement28(Reader *s){
+      * is NOT evidence that the detached statement is still allocated. */
+     int evaluationFailed=evaluation!=SQLITE_OK&&evaluation!=SQLITE_ROW&&evaluation!=SQLITE_DONE;
+     if(evaluationFailed)s->failed=1;
+-    if(rc!=SQLITE_OK&&(!evaluationFailed||(rc&255)!=(evaluation&255))&&
++    int sameEvaluationError=rc==evaluation||rc==(evaluation&255)||evaluation==(rc&255);
++    if(rc!=SQLITE_OK&&(!evaluationFailed||!sameEvaluationError)&&
+       !s->finalizeError)s->finalizeError=rc;
+   }
+   if(s->finalizeError)s->failed=1;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/rowReaderCleanup.node.test.c b/artifacts/rahal/lib/rawEvidence/persistence/rowReaderCleanup.node.test.c
+index 19d452a72bd009e367c007a508c76731c099e105..cf2fc3dca04061465794a42b14b662778bee8a85 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/rowReaderCleanup.node.test.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/rowReaderCleanup.node.test.c
+@@ -147,6 +147,35 @@ int main(void){
+   next(&c,0,NULL);assert(c.kind==-1&&finalized==1);
+   cleanup(&c,1);assert(c.kind==1&&active_reader->failed);cases++;
+ 
++  /* Controlled mismatch classification, NOT evidence that SQLite naturally
++   * produces these different extended errors for one statement. */
++  c=setup(1);step_rc=SQLITE_IOERR_READ;finalize_rc=SQLITE_IOERR_WRITE;
++  assert(step_rc!=finalize_rc&&(step_rc&255)==(finalize_rc&255));
++  next(&c,0,NULL);assert(c.kind==-1&&!live&&finalized==1);
++  const char *io_mismatch_error=c.error;
++  assert(!strcmp(io_mismatch_error,"A28_EXTRA_OR_INVALID_ROW"));
++  assert(active_reader->stepResult==SQLITE_IOERR_READ&&active_reader->finalizeResult==SQLITE_IOERR_WRITE);
++  assert(active_reader->failed&&active_reader->finalizeError==SQLITE_IOERR_WRITE);
++  cleanup(&c,1);assert(c.kind==-1&&!strcmp(c.error,"A28_STATEMENT_FINALIZE")&&finalized==1);
++  cleanup(&c,1);assert(c.kind==-1&&finalized==1);
++  finish(&c,0,NULL);assert(c.kind==-1&&texts==0&&blobs==0&&nulls==0);
++  assert(!strcmp(io_mismatch_error,"A28_EXTRA_OR_INVALID_ROW"));
++  destroy(active_reader);destroy(active_reader);assert(finalized==1);cases++;
++
++  /* Same controlled mismatch under a second SDK-defined primary family. */
++  c=setup(1);step_rc=SQLITE_CONSTRAINT_CHECK;finalize_rc=SQLITE_CONSTRAINT_UNIQUE;
++  assert(step_rc!=finalize_rc&&(step_rc&255)==(finalize_rc&255));
++  next(&c,0,NULL);assert(c.kind==-1&&!live&&finalized==1);
++  const char *constraint_mismatch_error=c.error;
++  assert(!strcmp(constraint_mismatch_error,"A28_EXTRA_OR_INVALID_ROW"));
++  assert(active_reader->stepResult==SQLITE_CONSTRAINT_CHECK&&active_reader->finalizeResult==SQLITE_CONSTRAINT_UNIQUE);
++  assert(active_reader->failed&&active_reader->finalizeError==SQLITE_CONSTRAINT_UNIQUE);
++  cleanup(&c,1);assert(c.kind==-1&&!strcmp(c.error,"A28_STATEMENT_FINALIZE")&&finalized==1);
++  cleanup(&c,1);assert(c.kind==-1&&finalized==1);
++  finish(&c,0,NULL);assert(c.kind==-1&&texts==0&&blobs==0&&nulls==0);
++  assert(!strcmp(constraint_mismatch_error,"A28_EXTRA_OR_INVALID_ROW"));
++  destroy(active_reader);destroy(active_reader);assert(finalized==1);cases++;
++
+   c=setup(1);step_rc=SQLITE_DONE;active_reader->count=1;active_reader->p=85;
+   next(&c,0,NULL);assert(nulls==1&&finalized==1&&!live);
+   active_reader->bytes=active_reader->preflightBytes=0;

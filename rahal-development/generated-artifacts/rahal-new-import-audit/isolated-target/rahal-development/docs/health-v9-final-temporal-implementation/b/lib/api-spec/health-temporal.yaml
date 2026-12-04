@@ -1,0 +1,154 @@
+openapi: 3.1.0
+info:
+  title: HealthTemporal
+  version: 9.0.0
+  description: Exact-time current evaluations and immutable persisted Health history.
+servers:
+  - url: /api
+paths:
+  /motorcycles/{motorcycleId}/health:
+    parameters: &contextParameters
+      - {name: motorcycleId, in: path, required: true, schema: {type: string}}
+      - {name: variant, in: query, schema: {type: string}}
+      - {name: market, in: query, schema: {type: string}}
+      - {name: language, in: query, schema: {type: string}}
+      - name: severeUseConditions
+        in: query
+        style: form
+        explode: true
+        schema: {type: array, items: {type: string}}
+    get:
+      operationId: getMotorcycleHealth
+      description: Each successful response represents its own server-pinned instant; LIVE_ONLY does not append history.
+      responses:
+        '200':
+          description: Authorized, acknowledged exact-time evaluation.
+          content: {application/json: {schema: {$ref: '#/components/schemas/HealthSnapshot'}}}
+        default: &failure
+          description: Existing domain or bounded Health failure; never a successful evaluation.
+          content:
+            application/json:
+              schema: {type: object, required: [error, code], properties: {error: {type: string}, code: {type: string}, retryAfter: {type: integer}}}
+  /motorcycles/{motorcycleId}/health/recalculate:
+    parameters: *contextParameters
+    post:
+      operationId: recalculateMotorcycleHealth
+      description: Normal explicit-recalculation quota applies. Does not force a new history row or change identity.
+      responses:
+        '200':
+          description: STORED or independently calculated LIVE_ONLY.
+          content: {application/json: {schema: {$ref: '#/components/schemas/HealthSnapshot'}}}
+        default: *failure
+  /motorcycles/{motorcycleId}/health/categories:
+    parameters: *contextParameters
+    get:
+      operationId: getMotorcycleHealthCategories
+      responses:
+        '200':
+          description: Categories at the stated exact evaluation instant.
+          content: {application/json: {schema: {$ref: '#/components/schemas/HealthCategoriesResponse'}}}
+        default: *failure
+  /motorcycles/{motorcycleId}/health/explanation:
+    parameters: *contextParameters
+    get:
+      operationId: getMotorcycleHealthExplanation
+      responses:
+        '200':
+          description: Explanation at the stated exact evaluation instant.
+          content: {application/json: {schema: {$ref: '#/components/schemas/HealthExplanation'}}}
+        default: *failure
+  /motorcycles/{motorcycleId}/health/history:
+    parameters: *contextParameters
+    get:
+      operationId: getMotorcycleHealthHistory
+      description: Current access, persisted-only history; timestamps and values are original, not recomputed.
+      responses:
+        '200':
+          description: At most 100 stored historical evaluations.
+          content: {application/json: {schema: {$ref: '#/components/schemas/HealthHistoryResponse'}}}
+        default: *failure
+components:
+  schemas:
+    HealthCode:
+      type: string
+      enum: [NO_MEANINGFUL_EVIDENCE, MAINTENANCE_SCHEDULE_UPCOMING, MAINTENANCE_SCHEDULE_APPROACHING, MAINTENANCE_SCHEDULE_DUE, MAINTENANCE_SCHEDULE_OVERDUE, MAINTENANCE_SCHEDULE_COMPLETED, COMPONENT_SERVICE_RECORDED, SERVICE_HISTORY_RECORDED, EVIDENCE_COVERAGE_PRESENT, CONFLICTING_EVIDENCE, DAMAGE_REPORTED, INCIDENT_REPORTED]
+    HealthResultKind:
+      type: string
+      enum: [STORED, LIVE_ONLY]
+      description: LIVE_ONLY passed protected authorization/completion but was not persisted at this instant.
+    HealthStatus:
+      type: string
+      enum: [EXCELLENT, GOOD, FAIR, ATTENTION_REQUIRED, CRITICAL, INSUFFICIENT_EVIDENCE]
+    HealthCategoryId:
+      type: string
+      enum: [maintenance, engine_drivetrain, brakes, tires, chain_final_drive, fluids, electrical_battery, suspension, service_history, evidence_coverage]
+    HealthCategory:
+      type: object
+      required: [id, score, status, confidence, evidenceCoverage, positiveFactors, negativeFactors, warnings, missingEvidence, evidenceCount]
+      properties:
+        id: {$ref: '#/components/schemas/HealthCategoryId'}
+        score: {type: [integer, 'null'], minimum: 0, maximum: 100}
+        status: {$ref: '#/components/schemas/HealthStatus'}
+        confidence: {type: integer, minimum: 0, maximum: 100}
+        evidenceCoverage: {type: integer, minimum: 0, maximum: 100}
+        positiveFactors: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/HealthCode'}}
+        negativeFactors: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/HealthCode'}}
+        warnings: {type: array, maxItems: 20, items: {$ref: '#/components/schemas/HealthCode'}}
+        missingEvidence: {type: array, maxItems: 20, items: {$ref: '#/components/schemas/HealthCode'}}
+        evidenceCount: {type: integer, minimum: 0}
+    HealthEvaluationMetadata:
+      type: object
+      required: [motorcycleId, resultKind, calculatedAt, calculationVersion]
+      properties:
+        motorcycleId: {type: string}
+        resultKind: {$ref: '#/components/schemas/HealthResultKind'}
+        calculatedAt: {type: string, format: date-time, description: Exact instant of the returned evaluation; never relabelled.}
+        calculationVersion: {type: string, enum: ['9.0.0']}
+        variant: {type: string}
+        market: {type: string}
+        language: {type: string}
+        severeUseConditions: {type: array, items: {type: string}}
+    HealthExplanation:
+      allOf:
+        - {$ref: '#/components/schemas/HealthEvaluationMetadata'}
+        - type: object
+          required: [overallScore, overallStatus, confidence, evidenceCoverage, positiveFactors, negativeFactors, missingEvidence, warnings]
+          properties:
+            overallScore: {type: [integer, 'null'], minimum: 0, maximum: 100}
+            overallStatus: {$ref: '#/components/schemas/HealthStatus'}
+            confidence: {type: integer, minimum: 0, maximum: 100}
+            evidenceCoverage: {type: integer, minimum: 0, maximum: 100}
+            positiveFactors: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/HealthCode'}}
+            negativeFactors: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/HealthCode'}}
+            missingEvidence: {type: array, maxItems: 20, items: {$ref: '#/components/schemas/HealthCode'}}
+            warnings: {type: array, maxItems: 20, items: {$ref: '#/components/schemas/HealthCode'}}
+            categoriesNeedingAttention: {type: array, maxItems: 10, items: {type: string}}
+    HealthSnapshot:
+      description: Current evaluation DTO; resultKind distinguishes stored evaluations from live-only results. Database IDs and fingerprints stay private.
+      allOf:
+        - {$ref: '#/components/schemas/HealthExplanation'}
+        - type: object
+          required: [categories]
+          properties:
+            categories: {type: array, minItems: 10, maxItems: 10, items: {$ref: '#/components/schemas/HealthCategory'}}
+    StoredHealthSnapshot:
+      allOf:
+        - {$ref: '#/components/schemas/HealthSnapshot'}
+        - type: object
+          required: [resultKind]
+          properties:
+            resultKind: {type: string, enum: [STORED]}
+    HealthCategoriesResponse:
+      allOf:
+        - {$ref: '#/components/schemas/HealthEvaluationMetadata'}
+        - type: object
+          required: [categories]
+          properties:
+            categories: {type: array, minItems: 10, maxItems: 10, items: {$ref: '#/components/schemas/HealthCategory'}}
+    HealthHistoryResponse:
+      type: object
+      required: [motorcycleId, snapshots]
+      description: Persisted-only; no live-only entries or inferred historical configuration.
+      properties:
+        motorcycleId: {type: string}
+        snapshots: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/StoredHealthSnapshot'}}

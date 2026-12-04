@@ -1,0 +1,350 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c b/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c
+index 2084ecb81c3eea28fd1f178e431d962344033a6e..89b3dd6a8f961821baf64b961d252efb6edcc3c8 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/connectionHostA29.node.c
+@@ -16,7 +16,7 @@ typedef struct Host29 {
+   Action29 expected[256],observed[256];unsigned count,seen,referenceUncertain;
+   Module29 *module;
+ } Host29;
+-struct Module29 {Host29 *hosts;uint64_t serial;unsigned refs,count;};
++struct Module29 {Host29 *hosts;uint64_t serial;unsigned refs,count,closing;napi_env env;};
+ /* RESOURCE-U2-R3: the existing sixteen-context ceiling now precedes native
+  * payload allocation. One Owner environment per loaded image, with retained
+  * invalidated handles charged until their N-API External is finalized.
+@@ -34,20 +34,25 @@ static void module_release29(Module29 *m){
+ static napi_value refusal(napi_env env,const char *why){napi_throw_error(env,"A29_NATIVE_HOST_REFUSED",why);return NULL;}
+ static napi_value nothing(napi_env env){napi_value v;napi_get_undefined(env,&v);return v;}
+ static napi_value boolean(napi_env env,int yes){napi_value v;napi_get_boolean(env,yes!=0,&v);return v;}
+-static void expire(Host29 *h,enum Phase29 p){
+-  h->phase=p;h->transaction=0;h->count=h->seen=0;memset(&h->plan,0,sizeof(h->plan));
+-  if(h->statement){
+-    if(napi_delete_reference(h->env,h->statement)!=napi_ok)h->referenceUncertain=1;
+-    else h->statement=NULL;
++/* A failed N-API deletion is not proof that the reference was released.
++ * Keep the exact handle, quarantine the context permanently and retain its
++ * arena/module charge. Do not retry an uncertain deletion during teardown. */
++static int delete_reference29(Host29 *h,napi_ref *reference){
++  if(h->referenceUncertain){h->phase=UNKNOWN29;return 0;}
++  if(!*reference)return 1;
++  if(napi_delete_reference(h->env,*reference)!=napi_ok){
++    h->referenceUncertain=1;h->phase=UNKNOWN29;return 0;
+   }
++  *reference=NULL;return 1;
++}
++static int expire(Host29 *h,enum Phase29 p){
++  h->phase=p;h->transaction=0;h->count=h->seen=0;memset(&h->plan,0,sizeof(h->plan));
++  return delete_reference29(h,&h->statement);
+ }
+ static void finalize(napi_env env,void *data,void *hint){
+   (void)hint;Host29 *h=data;Module29 *m=h->module;
+-  expire(h,CLOSED29);
+-  if(h->database){
+-    if(napi_delete_reference(env,h->database)!=napi_ok)h->referenceUncertain=1;
+-    else h->database=NULL;
+-  }
++  if(env!=h->env){h->referenceUncertain=1;h->phase=UNKNOWN29;return;}
++  if(!expire(h,CLOSED29)||!delete_reference29(h,&h->database))return;
+   /* An uncertain native reference is not a recycled slot. Retain its module
+    * claim/payload until process exit rather than report successful release. */
+   if(h->referenceUncertain)return;
+@@ -57,11 +62,13 @@ static void finalize(napi_env env,void *data,void *hint){
+ static Host29 *context_any(napi_env env,napi_value value){
+   void *ptr=NULL;Module29 *m=NULL;
+   if(napi_get_value_external(env,value,&ptr)!=napi_ok||napi_get_instance_data(env,(void**)&m)!=napi_ok||!m)return NULL;
+-  for(Host29 *h=m->hosts;h;h=h->next)if(h==ptr&&h->magic==MAGIC29)return h;
++  if(m!=&module_arena29||m->env!=env||m->closing)return NULL;
++  for(Host29 *h=m->hosts;h;h=h->next)if(h==ptr&&h->magic==MAGIC29&&h->env==env)return h;
+   return NULL;
+ }
+ static Host29 *context(napi_env env,napi_value value){
+-  Host29 *h=context_any(env,value);return h&&h->phase!=CLOSED29&&h->phase!=UNKNOWN29?h:NULL;
++  Host29 *h=context_any(env,value);
++  return h&&!h->referenceUncertain&&h->phase!=CLOSED29&&h->phase!=UNKNOWN29?h:NULL;
+ }
+ static int text(napi_env env,napi_value v,char *out,size_t size){
+   size_t n=0;napi_valuetype type;
+@@ -74,10 +81,11 @@ static int same(napi_env env,napi_ref ref,napi_value object){
+     napi_strict_equals(env,original,object,&equal)==napi_ok&&equal;
+ }
+ static napi_value create(napi_env env,napi_callback_info info){
+-  size_t n=1;napi_value a[1];napi_get_cb_info(env,info,&n,a,NULL,NULL);napi_valuetype type;
++  size_t n=1;napi_value a[1];napi_valuetype type;
++  if(napi_get_cb_info(env,info,&n,a,NULL,NULL)!=napi_ok)return refusal(env,"CALLBACK_ARGUMENTS");
+   if(n!=1||napi_typeof(env,a[0],&type)!=napi_ok||type!=napi_object)return refusal(env,"DATABASE_OBJECT_REQUIRED");
+   Module29 *m=NULL;
+-  if(napi_get_instance_data(env,(void**)&m)!=napi_ok||m!=&module_arena29)
++  if(napi_get_instance_data(env,(void**)&m)!=napi_ok||m!=&module_arena29||m->env!=env||m->closing)
+     return refusal(env,"PRIVATE_MODULE_IDENTITY");
+   if(m->count>=HOST_CONTEXTS29)return refusal(env,"PRIVATE_CONTEXT_COUNT_BOUND");
+   Host29 *h=NULL;
+@@ -85,26 +93,41 @@ static napi_value create(napi_env env,napi_callback_info info){
+   if(!h)return refusal(env,"PRIVATE_CONTEXT_COUNT_BOUND");
+   memset(h,0,sizeof(*h));
+   h->magic=MAGIC29;h->env=env;h->phase=IDLE29;
++  /* Charge before requesting any reference. A failed acquisition does not
++   * authorize clearing an ambiguous output or recycling the native slot. */
++  h->next=m->hosts;m->hosts=h;h->module=m;m->refs++;m->count++;
+   if(napi_create_reference(env,a[0],1,&h->database)!=napi_ok){
+-    memset(h,0,sizeof(*h));return refusal(env,"DATABASE_REFERENCE");
++    h->referenceUncertain=1;h->phase=UNKNOWN29;
++    return refusal(env,"DATABASE_REFERENCE_UNCERTAIN_RETAINED");
+   }
+-  h->next=m->hosts;m->hosts=h;h->module=m;m->refs++;m->count++;
+   napi_value value;
+   if(napi_create_external(env,h,finalize,NULL,&value)!=napi_ok){
+-    finalize(env,h,NULL);return refusal(env,"DATABASE_EXTERNAL");
++    /* Do not manually finalize a possibly published External on an
++     * unsuccessful N-API call. Retain both the reference and slot. */
++    h->referenceUncertain=1;h->phase=UNKNOWN29;
++    return refusal(env,"DATABASE_EXTERNAL_UNCERTAIN_RETAINED");
+   }
+   return value;
+ }
+ static napi_value begin(napi_env env,napi_callback_info info){
+-  size_t n=2;napi_value a[2];napi_get_cb_info(env,info,&n,a,NULL,NULL);Host29 *h=n?context(env,a[0]):NULL;
++  size_t n=2;napi_value a[2];
++  if(napi_get_cb_info(env,info,&n,a,NULL,NULL)!=napi_ok)return refusal(env,"CALLBACK_ARGUMENTS");
++  Host29 *h=n?context(env,a[0]):NULL;
+   if(n!=2||!h||h->phase!=IDLE29||!same(env,h->database,a[1]))return refusal(env,"EXACT_CONNECTION_OR_TRANSACTION_STATE");
+-  Module29 *m=NULL;napi_get_instance_data(env,(void**)&m);
+-  if(++m->serial>9007199254740991ULL)return refusal(env,"TRANSACTION_ID_OVERFLOW");
++  Module29 *m=h->module;
++  if(m->serial>=9007199254740991ULL)return refusal(env,"TRANSACTION_ID_OVERFLOW");
++  m->serial++;
+   h->transaction=h->serial=m->serial;h->phase=READ29;
+-  napi_value v;napi_create_double(env,(double)h->transaction,&v);return v;
++  napi_value v;
++  if(napi_create_double(env,(double)h->transaction,&v)!=napi_ok){
++    (void)expire(h,UNKNOWN29);return refusal(env,"TRANSACTION_RESULT_UNCERTAIN");
++  }
++  return v;
+ }
+ static napi_value control(napi_env env,napi_callback_info info){
+-  size_t n=3;napi_value a[3];napi_get_cb_info(env,info,&n,a,NULL,NULL);Host29 *h=n?context(env,a[0]):NULL;
++  size_t n=3;napi_value a[3];
++  if(napi_get_cb_info(env,info,&n,a,NULL,NULL)!=napi_ok)return refusal(env,"CALLBACK_ARGUMENTS");
++  Host29 *h=n?context(env,a[0]):NULL;
+   double tx=0;char command[16];
+   if(n!=3||!h||napi_get_value_double(env,a[1],&tx)!=napi_ok||tx!=(double)h->transaction||
+     !text(env,a[2],command,sizeof(command))||h->phase!=READ29||
+@@ -112,10 +135,16 @@ static napi_value control(napi_env env,napi_callback_info info){
+   strcpy(h->control,command);h->phase=CONTROL29;return nothing(env);
+ }
+ static napi_value control_done(napi_env env,napi_callback_info info){
+-  size_t n=2;napi_value a[2];napi_get_cb_info(env,info,&n,a,NULL,NULL);Host29 *h=n?context(env,a[0]):NULL;bool success=false;
++  size_t n=2;napi_value a[2];bool success=false;
++  if(napi_get_cb_info(env,info,&n,a,NULL,NULL)!=napi_ok)return refusal(env,"CALLBACK_ARGUMENTS");
++  Host29 *h=n?context(env,a[0]):NULL;
+   if(n!=2||!h||h->phase!=CONTROL29||napi_get_value_bool(env,a[1],&success)!=napi_ok)return refusal(env,"CONTROL_RESULT");
+-  if(!success){expire(h,UNKNOWN29);return nothing(env);}
+-  if(!strcmp(h->control,"BEGIN"))h->phase=READ29;else expire(h,IDLE29);
++  if(!success){
++    if(!expire(h,UNKNOWN29))return refusal(env,"CONTROL_REFERENCE_RELEASE_UNCERTAIN");
++    return nothing(env);
++  }
++  if(!strcmp(h->control,"BEGIN"))h->phase=READ29;
++  else if(!expire(h,IDLE29))return refusal(env,"CONTROL_REFERENCE_RELEASE_UNCERTAIN");
+   return nothing(env);
+ }
+ static int nullable_text(napi_env env,napi_value value,char out[256],int *isnull){
+@@ -123,7 +152,9 @@ static int nullable_text(napi_env env,napi_value value,char out[256],int *isnull
+   *isnull=t==napi_null;if(*isnull){out[0]=0;return 1;}return text(env,value,out,256);
+ }
+ static napi_value authorize(napi_env env,napi_callback_info info){
+-  size_t n=6;napi_value a[6];napi_get_cb_info(env,info,&n,a,NULL,NULL);Host29 *h=n?context(env,a[0]):NULL;
++  size_t n=6;napi_value a[6];
++  if(napi_get_cb_info(env,info,&n,a,NULL,NULL)!=napi_ok)return refusal(env,"CALLBACK_ARGUMENTS");
++  Host29 *h=n?context(env,a[0]):NULL;
+   int32_t code=0;char f[4][256];unsigned nulls=0;int ok=n==6&&h&&napi_get_value_int32(env,a[1],&code)==napi_ok;
+   for(unsigned i=0;i<4&&ok;i++){int isnull=0;ok=nullable_text(env,a[i+2],f[i],&isnull);if(isnull)nulls|=1u<<i;}
+   int yes=0;
+@@ -147,7 +178,9 @@ static napi_value authorize(napi_env env,napi_callback_info info){
+   napi_value result;napi_create_int32(env,yes?0:1,&result);return result; /* no SQLITE_IGNORE */
+ }
+ static napi_value prepare(napi_env env,napi_callback_info info){
+-  size_t n=8;napi_value a[8];napi_get_cb_info(env,info,&n,a,NULL,NULL);Host29 *h=n?context(env,a[0]):NULL;
++  size_t n=8;napi_value a[8];
++  if(napi_get_cb_info(env,info,&n,a,NULL,NULL)!=napi_ok)return refusal(env,"CALLBACK_ARGUMENTS");
++  Host29 *h=n?context(env,a[0]):NULL;
+   if(!h||h->phase!=READ29)return refusal(env,"NO_PRIVATE_TRANSACTION");
+   /* No production Native Access/Writer/Recovery issuer exists in the retained
+    * fixture Authority. There is intentionally no public issueGrant export.
+@@ -156,55 +189,88 @@ static napi_value prepare(napi_env env,napi_callback_info info){
+   return refusal(env,"TRUSTED_CORE_CAPABILITY_ISSUER_DISABLED");
+ }
+ static napi_value seal(napi_env env,napi_callback_info info){
+-  size_t n=1;napi_value a[1];napi_get_cb_info(env,info,&n,a,NULL,NULL);Host29 *h=n?context(env,a[0]):NULL;
++  size_t n=1;napi_value a[1];
++  if(napi_get_cb_info(env,info,&n,a,NULL,NULL)!=napi_ok)return refusal(env,"CALLBACK_ARGUMENTS");
++  Host29 *h=n?context(env,a[0]):NULL;
+   if(!h||h->phase!=PREPARE29||!h->seen)return refusal(env,"PREPARATION_NOT_AUTHORIZED");
+   h->phase=SEALED29;return nothing(env);
+ }
+ static napi_value bind_statement(napi_env env,napi_callback_info info){
+-  size_t n=4;napi_value a[4];napi_get_cb_info(env,info,&n,a,NULL,NULL);Host29 *h=n?context(env,a[0]):NULL;char sql[65],bindings[65];
++  size_t n=4;napi_value a[4];char sql[65],bindings[65];
++  if(napi_get_cb_info(env,info,&n,a,NULL,NULL)!=napi_ok)return refusal(env,"CALLBACK_ARGUMENTS");
++  Host29 *h=n?context(env,a[0]):NULL;
+   if(n!=4||!h||h->phase!=SEALED29||h->statement||!text(env,a[2],sql,65)||!text(env,a[3],bindings,65)||
+-    strcmp(sql,h->sql)||strcmp(bindings,h->bindings)||napi_create_reference(env,a[1],1,&h->statement)!=napi_ok)return refusal(env,"STATEMENT_OR_DIGEST_SUBSTITUTION");
++    strcmp(sql,h->sql)||strcmp(bindings,h->bindings))return refusal(env,"STATEMENT_OR_DIGEST_SUBSTITUTION");
++  if(napi_create_reference(env,a[1],1,&h->statement)!=napi_ok){
++    h->referenceUncertain=1;h->phase=UNKNOWN29;
++    return refusal(env,"STATEMENT_REFERENCE_UNCERTAIN_RETAINED");
++  }
+   h->phase=BOUND29;return nothing(env);
+ }
+ static napi_value consume(napi_env env,napi_callback_info info){
+-  size_t n=2;napi_value a[2];napi_get_cb_info(env,info,&n,a,NULL,NULL);Host29 *h=n?context(env,a[0]):NULL;
++  size_t n=2;napi_value a[2];
++  if(napi_get_cb_info(env,info,&n,a,NULL,NULL)!=napi_ok)return refusal(env,"CALLBACK_ARGUMENTS");
++  Host29 *h=n?context(env,a[0]):NULL;
+   if(n!=2||!h||h->phase!=BOUND29||!same(env,h->statement,a[1]))return refusal(env,"STATEMENT_REUSE_OR_SUBSTITUTION");
+-  napi_delete_reference(env,h->statement);h->statement=NULL;h->phase=EXECUTED29;return nothing(env);
++  if(!delete_reference29(h,&h->statement))
++    return refusal(env,"STATEMENT_REFERENCE_RELEASE_UNCERTAIN");
++  h->phase=EXECUTED29;return nothing(env);
+ }
+ static napi_value post_read(napi_env env,napi_callback_info info){
+-  size_t n=2;napi_value a[2];napi_get_cb_info(env,info,&n,a,NULL,NULL);Host29 *h=n?context(env,a[0]):NULL;double tx=0;
++  size_t n=2;napi_value a[2];double tx=0;
++  if(napi_get_cb_info(env,info,&n,a,NULL,NULL)!=napi_ok)return refusal(env,"CALLBACK_ARGUMENTS");
++  Host29 *h=n?context(env,a[0]):NULL;
+   if(n!=2||!h||h->phase!=EXECUTED29||h->statement||napi_get_value_double(env,a[1],&tx)!=napi_ok||
+     tx!=(double)h->transaction)return refusal(env,"POST_STATE_CONTEXT");
+   h->phase=READ29;return nothing(env);
+ }
+ static napi_value invalidate(napi_env env,napi_callback_info info){
+-  size_t n=1;napi_value a[1];napi_get_cb_info(env,info,&n,a,NULL,NULL);Host29 *h=n?context_any(env,a[0]):NULL;
++  size_t n=1;napi_value a[1];
++  if(napi_get_cb_info(env,info,&n,a,NULL,NULL)!=napi_ok)return refusal(env,"CALLBACK_ARGUMENTS");
++  Host29 *h=n==1?context_any(env,a[0]):NULL;
+   if(h){
+-    expire(h,CLOSED29);
+-    if(h->database){
+-      if(napi_delete_reference(env,h->database)!=napi_ok)h->referenceUncertain=1;
+-      else h->database=NULL;
+-    }
++    if(!expire(h,CLOSED29)||!delete_reference29(h,&h->database))return boolean(env,0);
+   }
+   return boolean(env,h&&!h->referenceUncertain);
+ }
++/* Revocation only. An uncertain SQLite close must retain the native database
++ * reference, External slot and module charge even if reference deletion
++ * itself has not failed. This cannot grant a transaction or storage access. */
++static napi_value quarantine(napi_env env,napi_callback_info info){
++  size_t n=1;napi_value a[1];
++  if(napi_get_cb_info(env,info,&n,a,NULL,NULL)!=napi_ok)return refusal(env,"CALLBACK_ARGUMENTS");
++  Host29 *h=n==1?context_any(env,a[0]):NULL;
++  if(!h)return refusal(env,"QUARANTINE_CONTEXT");
++  h->referenceUncertain=1;
++  (void)expire(h,UNKNOWN29);
++  return nothing(env);
++}
+ static void module_done(napi_env env,void *data,void *hint){
+-  (void)env;(void)hint;module_release29(data);
++  (void)hint;Module29 *m=data;
++  if(m!=&module_arena29||m->env!=env||m->closing)return;
++  m->closing=1;
++  /* Stop all use before dropping the environment's own charge. Live or
++   * uncertain Externals still retain their native slots and module claim. */
++  for(Host29 *h=m->hosts;h;h=h->next)h->phase=UNKNOWN29;
++  module_release29(m);
+ }
+ static napi_value init(napi_env env,napi_value exports){
+   if(atomic_flag_test_and_set_explicit(&module_claim29,memory_order_acquire))
+     return refusal(env,"PRIVATE_OWNER_ENVIRONMENT_ALREADY_BOUND");
+   Module29 *m=&module_arena29;memset(m,0,sizeof(*m));
+-  m->refs=1;
++  m->refs=1;m->env=env;
+   if(napi_set_instance_data(env,m,module_done,NULL)!=napi_ok){
+-    module_release29(m);return refusal(env,"PRIVATE_MODULE_REGISTRATION");
++    /* No established environment-finalizer ownership on this failure.
++     * Keep the image claim rather than allowing an ambiguous second init. */
++    m->closing=1;return refusal(env,"PRIVATE_MODULE_REGISTRATION_UNCERTAIN_RETAINED");
+   }
+   napi_property_descriptor properties[]={
+     {"create",0,create,0,0,0,napi_default,0},{"begin",0,begin,0,0,0,napi_default,0},
+     {"control",0,control,0,0,0,napi_default,0},{"controlDone",0,control_done,0,0,0,napi_default,0},
+     {"authorize",0,authorize,0,0,0,napi_default,0},{"prepare",0,prepare,0,0,0,napi_default,0},
+     {"seal",0,seal,0,0,0,napi_default,0},{"bindStatement",0,bind_statement,0,0,0,napi_default,0},
+-    {"consume",0,consume,0,0,0,napi_default,0},{"invalidate",0,invalidate,0,0,0,napi_default,0}};
++    {"consume",0,consume,0,0,0,napi_default,0},{"invalidate",0,invalidate,0,0,0,napi_default,0},
++    {"quarantine",0,quarantine,0,0,0,napi_default,0}};
+   napi_property_descriptor post={"postRead",0,post_read,0,0,0,napi_default,0};
+   if(napi_define_properties(env,exports,1,&post)!=napi_ok||
+     napi_define_properties(env,exports,sizeof(properties)/sizeof(properties[0]),properties)!=napi_ok)
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
+index dc0a59efaa65c52d1e3667bb203eca8e95f15a91..34c0751149cde1a559a8f50b469b584de95a3314 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
+@@ -18,6 +18,7 @@ export interface NativeObjectHost29 {
+   seal(h:object):void;bindStatement(h:object,s:object,sql:string,bindings:string):void;consume(h:object,s:object):void;
+   postRead(h:object,tx:number):void;
+   invalidate(h:object):boolean;
++  quarantine(h:object):void;
+ }
+ export interface PrivateConnection29 {
+   begin(sql:'BEGIN'|'BEGIN IMMEDIATE'):number;commit():void;rollback():void;
+@@ -34,6 +35,7 @@ export function loadNativeHost29(path:string,digest:string):NativeObjectHost29{
+     return installedNative29.host;
+   }
+   const host=createRequire(path)(path) as NativeObjectHost29;
++  insist(typeof host.quarantine==='function','A412_NATIVE_QUARANTINE_REQUIRED');
+   installedNative29=Object.freeze({path,digest,host});return host;
+ }
+ /** Internal only. Store invokes this only after its unchanged before-open gate.
+@@ -45,12 +47,32 @@ export function openStoreConnection29(path:string):PrivateConnection29{
+   const native=installedNative29.host;
+   const api=sqlite as unknown as {Database:new(path:string,opts:object)=>Database};
+   const db=new api.Database(path,{defensive:true,allowExtension:false}),handle=native.create(db);
+-  let transaction=0,closed=false,active=false;
++  let transaction=0,closed=false,active=false,releaseUncertain=false;
+   const check=()=>insist(!closed&&active&&transaction>0,'A29_TRANSACTION_EXPIRED');
+   // FIRST connection operation after construction; no app statement precedes it.
+   db.setAuthorizer((...action)=>native.authorize(handle,...action));
+-  const unknown=():never=>{closed=true;active=false;native.invalidate(handle);try{db.close();}catch{/* obligations remain */}
+-    throw new AmbiguousCommitError();};
++  // Closing the JS wrapper is not proof that its native references or SQLite
++  // connection were released. Attempt both cleanups even if either fails.
++  // An uncertain result is sticky: repeated close() cannot report success
++  // merely because the wrapper was already marked unusable.
++  const retire=():boolean=>{
++    if(closed)return !releaseUncertain;
++    closed=true;active=false;
++    let nativeReleased=false,databaseReleased=false;
++    try{db.close();databaseReleased=true;}catch{/* retained connection obligation */}
++    if(databaseReleased){
++      try{nativeReleased=native.invalidate(handle);}catch{/* retained native obligation */}
++    }
++    if(!databaseReleased||!nativeReleased){
++      // Keep the database reference, native slot and module charge pinned
++      // when SQLite's close outcome is uncertain. Do not first delete the
++      // reference and then depend on the JS caller keeping this wrapper alive.
++      try{native.quarantine(handle);}catch{/* no release can be claimed */}
++    }
++    releaseUncertain=!(nativeReleased&&databaseReleased);
++    return !releaseUncertain;
++  };
++  const unknown=():never=>{retire();throw new AmbiguousCommitError();};
+   const control=(sql:'BEGIN'|'BEGIN IMMEDIATE'|'COMMIT'|'ROLLBACK')=>{
+     const begin=sql.startsWith('BEGIN');
+     if(begin){insist(!active&&!closed,'A29_NESTED_TRANSACTION');transaction=native.begin(handle,db);active=true;}else check();
+@@ -75,7 +97,7 @@ export function openStoreConnection29(path:string):PrivateConnection29{
+         const result=statement.run(...step.bindings);
+         insist(BigInt(result.changes)===BigInt(step.expectedChanges),'A29_UNEXPECTED_AFFECTED_ROWS');
+         native.consume(handle,statement);
+-      }catch(error){native.invalidate(handle);closed=true;try{db.close();}catch{/* quarantine */}throw error;}
++      }catch(error){if(!retire())throw new AmbiguousCommitError();throw error;}
+       finally{statement?.close();}
+     }
+     native.postRead(handle,transaction);
+@@ -94,7 +116,7 @@ export function openStoreConnection29(path:string):PrivateConnection29{
+     get:(sql:string,...v:Binding[])=>read(sql,v,false) as Row|undefined,
+     all:(sql:string,...v:Binding[])=>read(sql,v,true) as Row[],
+     run:():never=>{throw new Error('A29_DIRECT_SQL_MUTATION_DENIED');},execute,
+-    close:()=>{if(!closed){native.invalidate(handle);closed=true;active=false;db.close();}},
++    close:()=>{if(!retire())throw new AmbiguousCommitError();},
+   });
+ }
+ function throwBeforeOpening29():void{

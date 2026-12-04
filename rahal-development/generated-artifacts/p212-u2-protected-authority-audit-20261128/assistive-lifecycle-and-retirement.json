@@ -1,0 +1,491 @@
+{
+  "role": "ASSISTIVE_SOURCE_NAVIGATION_NOT_OWNER_AUTHORITY_OR_FINAL_VERDICT",
+  "concerns": [
+    "High complexity introduced in lifecycle management and cleanup protocols.",
+    "Multiple global assignments (observer, lifecycle) need strict single-owner assurance.",
+    "Slot index shifts (R40_LOCAL_SLOTS-2 to -3) must be globally consistent across all files.",
+    "The refusal marker protocol relies on correct interpretation of errno and stat results; error paths (like permission denial) must not be misinterpreted as marker absence.",
+    "The new state transitions (predestroy/uncertain) have critical failure modes that need runtime coverage."
+  ],
+  "reviews": [
+    {
+      "current": "Added static function pointer r403_recovery_observer.",
+      "domains": [
+        "recovery"
+      ],
+      "id": "53980160e1e8:bootstrapJournalA403.node.h:1",
+      "previous": "Defined only R403Bootstrap struct.",
+      "riskOrMissingContext": "Introduces a volatile, Guardian-private observer. Requires proof that r403_recovery_observer is only set once and not reused across unauthorized contexts."
+    },
+    {
+      "current": "Function renamed to r403_recover_base_raw.",
+      "domains": [
+        "recovery"
+      ],
+      "id": "53980160e1e8:bootstrapJournalA403.node.h:2",
+      "previous": "Function named r403_recover_readonly.",
+      "riskOrMissingContext": "Renaming affects diagnostic calls. No functional change to logic."
+    },
+    {
+      "current": "Removed the quarantine call.",
+      "domains": [
+        "recovery"
+      ],
+      "id": "53980160e1e8:bootstrapJournalA403.node.h:3",
+      "previous": "Called r416_inventory_quarantine inside r403_recover_readonly.",
+      "riskOrMissingContext": "Moves normalization responsibility; requires confirmation that subsequent code performs necessary quarantine to prevent leakage."
+    },
+    {
+      "current": "Retains existing journal FDs; only opens if fd < 0.",
+      "domains": [
+        "recovery",
+        "accounting"
+      ],
+      "id": "53980160e1e8:bootstrapJournalA403.node.h:4",
+      "previous": "r418_reference_recover reset s->fd to -1 and unconditionally opened files.",
+      "riskOrMissingContext": "Dangerous if FDs were stale. The assumption is that existing FDs are owned and valid; requires proof of FD integrity."
+    },
+    {
+      "current": "Returns 1 and added r424_reference_quarantine definition.",
+      "domains": [
+        "recovery"
+      ],
+      "id": "53980160e1e8:bootstrapJournalA403.node.h:5",
+      "previous": "r418_reference_recover returned 1.",
+      "riskOrMissingContext": "New helper function assumes R418_SESSIONS scope; requires proof of memory safety."
+    },
+    {
+      "current": "Re-implemented r403_recover_readonly to include r403_recovery_observer handoff and inventory normalization.",
+      "domains": [
+        "recovery",
+        "ordering"
+      ],
+      "id": "53980160e1e8:bootstrapJournalA403.node.h:6",
+      "previous": "Basic r403_recover_readonly.",
+      "riskOrMissingContext": "Complex control flow with observer. Potential early-exit logic may bypass necessary normalization."
+    },
+    {
+      "current": "Removed redundant r418_reference_recover call.",
+      "domains": [
+        "recovery"
+      ],
+      "id": "53980160e1e8:bootstrapJournalA403.node.h:7",
+      "previous": "Called r418_reference_recover inside r403_recovery_open.",
+      "riskOrMissingContext": "Simplified path relies entirely on r403_recover_readonly handling reference recovery internally."
+    },
+    {
+      "current": "Added lifecycleControllerWave4.node.h, preleaseWave4.node.h, recoveryHandoffWave4.node.h.",
+      "domains": [
+        "recovery"
+      ],
+      "id": "53980160e1e8:inspectionGuardianA27.node.c:1",
+      "previous": "No headers for Wave4.",
+      "riskOrMissingContext": "Adds new dependencies; requires auditing for global state side-effects."
+    },
+    {
+      "current": "Included Wave4 structs in memory reservation calculation.",
+      "domains": [
+        "accounting"
+      ],
+      "id": "53980160e1e8:inspectionGuardianA27.node.c:2",
+      "previous": "Engine reservation request size excluded new Wave4 structs.",
+      "riskOrMissingContext": "Requires validation that structure sizes match actual runtime memory footprints."
+    },
+    {
+      "current": "Introduced lifecycle phase checks and r424_begin, r424_local_done, r424_final_allowed.",
+      "domains": [
+        "recovery",
+        "cleanup"
+      ],
+      "id": "53980160e1e8:inspectionGuardianA27.node.c:3",
+      "previous": "Simple release_proved logic.",
+      "riskOrMissingContext": "Introduces stateful transitions; critical that 'uncertain' transition effectively blocks cleanup if recovery fails."
+    },
+    {
+      "current": "Added comment warning against rehashing normalized objects.",
+      "domains": [
+        "recovery"
+      ],
+      "id": "53980160e1e8:inspectionGuardianA27.node.c:4",
+      "previous": "Unconditionally called r422_recover_inventory.",
+      "riskOrMissingContext": "Comment only; requires runtime verification that re-hashing is not actually triggered."
+    },
+    {
+      "current": "Assigns r424_recovery_handoff to r403_recovery_observer.",
+      "domains": [
+        "recovery"
+      ],
+      "id": "53980160e1e8:inspectionGuardianA27.node.c:5",
+      "previous": "No observer assignment.",
+      "riskOrMissingContext": "Global assignment; requires assurance no other components concurrently modify the observer."
+    },
+    {
+      "current": "Removed call to r422_recover_inventory.",
+      "domains": [
+        "recovery"
+      ],
+      "id": "53980160e1e8:inspectionGuardianA27.node.c:6",
+      "previous": "Called r422_recover_inventory for valid journal.",
+      "riskOrMissingContext": "Requires proof that recovery handoff is sufficient for normalization without the subsequent call."
+    },
+    {
+      "current": "Implements r424_prelease_shape, handoff checks, and read-only acquisition.",
+      "domains": [
+        "recovery",
+        "authorization"
+      ],
+      "id": "53980160e1e8:inspectionGuardianA27.node.c:7",
+      "previous": "Standard prelease checks for unreserved markers.",
+      "riskOrMissingContext": "Complex logic involves IPC credential verification. Requires proof of atomicity."
+    },
+    {
+      "current": "Included preleaseWave4.node.h.",
+      "domains": [
+        "recovery"
+      ],
+      "id": "53980160e1e8:inspectionLeaseA27.node.c:1",
+      "previous": "No Wave4 includes.",
+      "riskOrMissingContext": "Dependencies; verify no header conflicts."
+    },
+    {
+      "current": "Removed prelease_verifier403.",
+      "domains": [
+        "recovery"
+      ],
+      "id": "53980160e1e8:inspectionLeaseA27.node.c:2",
+      "previous": "Declared prelease_verifier403.",
+      "riskOrMissingContext": "Removes a specific hook; requires proof that replacement mechanism covers security requirements."
+    },
+    {
+      "current": "Uses r424_prelease_reply.",
+      "domains": [
+        "recovery"
+      ],
+      "id": "53980160e1e8:inspectionLeaseA27.node.c:3",
+      "previous": "Used prelease_verifier403 in exchange.",
+      "riskOrMissingContext": "Replaces logic with new Wave4 helper."
+    },
+    {
+      "current": "Revised comments; explicit about existing locks only.",
+      "domains": [
+        "recovery"
+      ],
+      "id": "53980160e1e8:inspectionLeaseA27.node.c:4",
+      "previous": "Comments on inspection boundary.",
+      "riskOrMissingContext": "Correctness depends on enforcement that read-only locks are never upgraded to write-access."
+    },
+    {
+      "current": "Dynamic ID lookup via args.",
+      "domains": [
+        "recovery"
+      ],
+      "id": "53980160e1e8:inspectionLeaseA27.node.c:5",
+      "previous": "Fixed ID for preparation message.",
+      "riskOrMissingContext": "Trusts input arguments for IDs; requires verification of integer range and lossless conversion."
+    },
+    {
+      "current": "Removed marker creation; uses HELLO exchange.",
+      "domains": [
+        "recovery",
+        "persisted representation"
+      ],
+      "id": "53980160e1e8:inspectionLeaseA27.node.c:6",
+      "previous": "Created durable marker.",
+      "riskOrMissingContext": "Removes local marker write. Requires proof that protocol correctly signals readiness."
+    },
+    {
+      "current": "Defined R424Lifecycle phases and functions.",
+      "domains": [
+        "recovery",
+        "accounting"
+      ],
+      "id": "53980160e1e8:lifecycleControllerWave4.node.h:1",
+      "previous": "New file.",
+      "riskOrMissingContext": "New state machine. Logic in r424_final_allowed requires rigorous proof for phase transitions."
+    },
+    {
+      "current": "Helper functions for prelease handshake.",
+      "domains": [
+        "recovery"
+      ],
+      "id": "53980160e1e8:preleaseWave4.node.h:1",
+      "previous": "New file.",
+      "riskOrMissingContext": "Relies on magic numbers/protocol constants. Ensure synchronization with other nodes."
+    },
+    {
+      "current": "Defined evidence collection and recovery pair verification.",
+      "domains": [
+        "recovery"
+      ],
+      "id": "53980160e1e8:recoveryHandoffWave4.node.h:1",
+      "previous": "New file.",
+      "riskOrMissingContext": "Involves hashing logic (a24sha); requires verification of hash length (65) and buffer safety."
+    },
+    {
+      "current": "Used R40_LOCAL_SLOTS-3 range.",
+      "domains": [
+        "recovery",
+        "ordering"
+      ],
+      "id": "b3113bd8c215:bootstrapJournalA403.node.h:1",
+      "previous": "Used R40_LOCAL_SLOTS-2 range.",
+      "riskOrMissingContext": "Expands slot scope; check for potential out-of-bounds if slots are exhausted."
+    },
+    {
+      "current": "Used R40_LOCAL_SLOTS-3 range.",
+      "domains": [
+        "recovery",
+        "ordering"
+      ],
+      "id": "b3113bd8c215:bootstrapJournalA403.node.h:2",
+      "previous": "Used R40_LOCAL_SLOTS-2 range.",
+      "riskOrMissingContext": "Same as above; ensure slot logic correctly skips or handles newly included slot."
+    },
+    {
+      "current": "Defined R424_REFUSAL constant.",
+      "domains": [
+        "cleanup"
+      ],
+      "id": "b3113bd8c215:inspectionBrokerA27.node.h:1",
+      "previous": "Defined standard A27 types.",
+      "riskOrMissingContext": "Introduction of a refusal marker. Potential for collisions."
+    },
+    {
+      "current": "multiplicity 3.",
+      "domains": [
+        "accounting"
+      ],
+      "id": "b3113bd8c215:inspectionGuardianA27.node.c:1",
+      "previous": "multiplicity 2.",
+      "riskOrMissingContext": "Reflects change in expected objects. Check all accounting callers."
+    },
+    {
+      "current": "Added provider_release424 to reservation calculation.",
+      "domains": [
+        "accounting"
+      ],
+      "id": "b3113bd8c215:inspectionGuardianA27.node.c:2",
+      "previous": "Calculated reservation including Wave4 structs.",
+      "riskOrMissingContext": "Structure size mismatch risk."
+    },
+    {
+      "current": "Added stat refusal check to engine_clear39.",
+      "domains": [
+        "cleanup"
+      ],
+      "id": "b3113bd8c215:inspectionGuardianA27.node.c:3",
+      "previous": "Clearance didn't check for refusal marker.",
+      "riskOrMissingContext": "If stat fails due to permission error, might refuse valid clear. Ensure errno handling is precise."
+    },
+    {
+      "current": "Added MARKER_RETIRING, MARKER_RETIRED.",
+      "domains": [
+        "recovery"
+      ],
+      "id": "b3113bd8c215:inspectionGuardianA27.node.c:4",
+      "previous": "Phases: UNCERTAIN, RETIRING, LOCAL_RETIRED.",
+      "riskOrMissingContext": "Adds complex phase transitions. Audit order of checks."
+    },
+    {
+      "current": "Re-ordered recovery and registration checks.",
+      "domains": [
+        "recovery",
+        "ordering"
+      ],
+      "id": "b3113bd8c215:inspectionGuardianA27.node.c:5",
+      "previous": "Order of lifecycle/registry checks.",
+      "riskOrMissingContext": "Potential for early-exit if checks don't cover all error states correctly."
+    },
+    {
+      "current": "Expanded retirement logic including refusal marker, slot verification, and predestroy checks.",
+      "domains": [
+        "recovery",
+        "cleanup"
+      ],
+      "id": "b3113bd8c215:inspectionGuardianA27.node.c:6",
+      "previous": "Simplified retirement path.",
+      "riskOrMissingContext": "Very high complexity. The 'uncertain' goto jump might lead to inconsistent states if not handled carefully."
+    },
+    {
+      "current": "Falls back to R424_REFUSAL if A27_MARKER is missing.",
+      "domains": [
+        "recovery"
+      ],
+      "id": "b3113bd8c215:inspectionGuardianA27.node.c:7",
+      "previous": "Only checked A27_MARKER.",
+      "riskOrMissingContext": "Correct fall-back logic requires proof that refusal files are strictly distinguished from legitimate markers."
+    },
+    {
+      "current": "Checks both A27_MARKER and R424_REFUSAL.",
+      "domains": [
+        "cleanup"
+      ],
+      "id": "b3113bd8c215:inspectionLeaseA27.node.c:1",
+      "previous": "Marker present checks only A27_MARKER.",
+      "riskOrMissingContext": "Expands definition of 'present'. Ensure caller assumes this correctly implies status."
+    },
+    {
+      "current": "Included MARKER phases.",
+      "domains": [
+        "recovery"
+      ],
+      "id": "b3113bd8c215:lifecycleControllerWave4.node.h:1",
+      "previous": "Standard phases.",
+      "riskOrMissingContext": "Enum update."
+    },
+    {
+      "current": "Added extensive marker/predestroy verification logic.",
+      "domains": [
+        "recovery",
+        "accounting"
+      ],
+      "id": "b3113bd8c215:lifecycleControllerWave4.node.h:2",
+      "previous": "Basic lifecycle functions.",
+      "riskOrMissingContext": "Significant risk in helper r424_destroy_one. Requires proof that it refuses invalid states correctly."
+    },
+    {
+      "current": "Used R40_LOCAL_SLOTS-3.",
+      "domains": [
+        "ordering"
+      ],
+      "id": "b3113bd8c215:markerLifecycleWave3.node.h:1",
+      "previous": "Used R40_LOCAL_SLOTS-2.",
+      "riskOrMissingContext": "Consistency across all slot index definitions."
+    },
+    {
+      "current": "Same slot range change.",
+      "domains": [
+        "ordering"
+      ],
+      "id": "b3113bd8c215:markerLifecycleWave3.node.h:2",
+      "previous": "Same slot range change.",
+      "riskOrMissingContext": "Consistency check."
+    },
+    {
+      "current": "Names slot R424_REFUSAL if index is R40_LOCAL_SLOTS-3.",
+      "domains": [
+        "cleanup"
+      ],
+      "id": "b3113bd8c215:markerLifecycleWave3.node.h:3",
+      "previous": "Reserved specific slot name.",
+      "riskOrMissingContext": "Requires checking that index collision with base-baseline name is avoided."
+    },
+    {
+      "current": "Same slot range change.",
+      "domains": [
+        "ordering"
+      ],
+      "id": "b3113bd8c215:markerLifecycleWave3.node.h:4",
+      "previous": "Same slot range change.",
+      "riskOrMissingContext": "Consistency."
+    },
+    {
+      "current": "Added refusal creation logic.",
+      "domains": [
+        "cleanup"
+      ],
+      "id": "b3113bd8c215:markerLifecycleWave3.node.h:5",
+      "previous": "Retire control basic.",
+      "riskOrMissingContext": "Writes state file. Requires error handling for write/sync failure to ensure not half-written."
+    },
+    {
+      "current": "Added detailed eligibility checks to r422_terminal_eligible.",
+      "domains": [
+        "accounting"
+      ],
+      "id": "b3113bd8c215:metadataLifecycleWave2.node.h:1",
+      "previous": "Terminal hook simplified.",
+      "riskOrMissingContext": "Checks for dimension evidence integrity. Ensures accounting is valid before destroying."
+    },
+    {
+      "current": "Added R424ProviderRelease struct.",
+      "domains": [
+        "recovery"
+      ],
+      "id": "b3113bd8c215:providerReservationA40.node.h:1",
+      "previous": "Standard provider struct.",
+      "riskOrMissingContext": "New data structure requires memory initialization checks."
+    },
+    {
+      "current": "Sets provider_release424 state on release.",
+      "domains": [
+        "recovery"
+      ],
+      "id": "b3113bd8c215:providerReservationA40.node.h:2",
+      "previous": "Standard release logic.",
+      "riskOrMissingContext": "Assigns global state. Ensure this state is thread-safe or accessed only by single-thread owner."
+    },
+    {
+      "current": "Corrected comment to mention three slots.",
+      "domains": [
+        "accounting"
+      ],
+      "id": "ccf139bfaf2b:markerLifecycleWave3.node.h:1",
+      "previous": "Comment mentioned two slots.",
+      "riskOrMissingContext": "Documentation change only."
+    },
+    {
+      "current": "Added check for unsettled refusal.",
+      "domains": [
+        "cleanup"
+      ],
+      "id": "ccf139bfaf2b:markerLifecycleWave3.node.h:2",
+      "previous": "Reserve check basic.",
+      "riskOrMissingContext": "Prevents reservation until previous refusal is settled."
+    },
+    {
+      "current": "Added robust refusal binding verification.",
+      "domains": [
+        "recovery"
+      ],
+      "id": "ccf139bfaf2b:markerLifecycleWave3.node.h:3",
+      "previous": "Creation based on existing logic.",
+      "riskOrMissingContext": "Extremely thorough verification of file metadata and accounting state."
+    },
+    {
+      "current": "Used refactored r424_refusal_bound.",
+      "domains": [
+        "recovery"
+      ],
+      "id": "ccf139bfaf2b:markerLifecycleWave3.node.h:4",
+      "previous": "Used long identity check.",
+      "riskOrMissingContext": "Cleaner abstraction; ensures consistency in verification logic."
+    },
+    {
+      "current": "Added refusal metadata classification and unsettled checks.",
+      "domains": [
+        "cleanup"
+      ],
+      "id": "ccf139bfaf2b:metadataLifecycleWave2.node.h:1",
+      "previous": "No refusal metadata helpers.",
+      "riskOrMissingContext": "Classification logic is critical for blocking cleanup. Ensure all metadata slots are checked correctly."
+    },
+    {
+      "current": "Excludes refusal metadata from terminal eligibility.",
+      "domains": [
+        "cleanup"
+      ],
+      "id": "ccf139bfaf2b:metadataLifecycleWave2.node.h:2",
+      "previous": "Terminal eligible checks.",
+      "riskOrMissingContext": "Prevents accidental destruction of refusal metadata."
+    },
+    {
+      "current": "Blocks checkpointing for refusal metadata in certain phases.",
+      "domains": [
+        "cleanup"
+      ],
+      "id": "ccf139bfaf2b:metadataLifecycleWave2.node.h:3",
+      "previous": "Basic checkpointing.",
+      "riskOrMissingContext": "Protects refusal marker from modification."
+    },
+    {
+      "current": "Blocks retired call for refusal metadata.",
+      "domains": [
+        "cleanup"
+      ],
+      "id": "ccf139bfaf2b:metadataLifecycleWave2.node.h:4",
+      "previous": "Retired logic basic.",
+      "riskOrMissingContext": "Prevents premature retirement of refusal objects."
+    }
+  ]
+}

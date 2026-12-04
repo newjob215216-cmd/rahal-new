@@ -1,0 +1,219 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.ts
+index 9677db0..2751acc 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/catalogAllocationProof.node.ts
+@@ -6,7 +6,7 @@ import {freezeData} from '../serialization.ts';
+ import {CATALOG_BOUNDS28} from './inspectionLimitsA33.node.ts';
+ 
+ export const CATALOG_ALLOCATION_BINDINGS = Object.freeze({
+-  'catalogReaderA28.node.c':'58379881229023c58b3209833d16885743f76e4ae0a74924ef42d9985489795a',
++  'catalogReaderA28.node.c':'1eedeb7cc6ddf5a66839a6ca868e084da0664935743f326b5e1b25fa3419ac8f',
+   'catalogAcquireA28.node.ts':'14b81ea1b648e47f3926a2edbc83ba4e072a335a74f4e629088517fc4be4dcd6',
+   'boundedObservation.node.ts':'867c1e70b476c00883a38a34a3849d3c67242079da8f32bf1f579b20130a1f55',
+   'catalogBinary.node.ts':'db719cb546490e9fa160a7d0f9f215f03c9312d3e8735155670d0496f169fa7f',
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c b/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
+index 72b4ecf..fd442bf 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
+@@ -21,11 +21,12 @@ SQLITE_EXTENSION_INIT1
+ #include "sqliteEngineIdentityA407.node.h"
+ #include "guardianRegistrationA413.node.h"
+ #include "loadedImageA415.node.h"
++#include "productionBackupA426.node.h"
+ #define ROWMAX 65536
+ #define CELLMAX 32768
+ #define TOTALMAX (262144-32)
+ typedef struct {
+-  sqlite3 *db;sqlite3_stmt *stmt;unsigned p,width,expected,count;
++  sqlite3 *db,*original426;sqlite3_stmt *stmt;unsigned p,width,expected,count;
+   uint64_t bytes,rows,cells;int state,failed,refs,mainSchema;
+   int stepResult,finalizeResult,finalizeError,finalizing,destroying; /* private volatile state */
+   uint64_t preflightBytes,preflightRows;
+@@ -116,7 +117,7 @@ static int consistent(Reader *s){
+   return s->db&&s->refs>0&&!s->finalizing&&!s->destroying&&
+     !s->failed&&!sqlite3_get_autocommit(s->db)&&sqlite3_total_changes64(s->db)==s->changes&&
+     catalog_limits38_profile(s->db,0,s->mainSchema?0:1)&&
+-    (!s->mainSchema||sqlite3_db_readonly(s->db,"main")==1);
++    (!s->mainSchema||r426_readonly426(s->original426,s->db));
+ }
+ /* LOCKSTEP-U2-R4: every projection is measured in this same private read
+  * transaction BEFORE the caller allocates the observation arena or requests
+@@ -201,6 +202,7 @@ static int preflight407(Reader *s){
+   }
+   s->preflightBytes=total;s->preflightRows=rows;return 1;
+ }
++static int inspector_authorizer421(void *,int,const char *,const char *,const char *,const char *);
+ static void begin(sqlite3_context *c,int argc,sqlite3_value **argv){
+   (void)argc;(void)argv;Reader *s=sqlite3_user_data(c);
+   if(!s->db||s->refs<=0||s->failed||s->state||sqlite3_get_autocommit(s->db)){fail(c,s,"A28_PRIVATE_READ_TRANSACTION_REQUIRED");return;}
+@@ -219,6 +221,21 @@ static void begin(sqlite3_context *c,int argc,sqlite3_value **argv){
+   }
+   /* Same private transaction, after limit readback. Exact names, definitions,
+    * column ordering, actions and timing remain the comparator's responsibility. */
++  if(s->mainSchema){
++    /* Production direct-MAIN is distinct from qualification ATTACH. The
++     * native source/whole-engine binding refuses BEFORE either allocation
++     * or Scratch creation when original-role authority is unavailable. */
++    int copied=r426_backup426(s->original426);
++    if(copied!=SQLITE_OK){fail(c,s,"A426_ORIGINAL_AUTHORITY_OR_BACKUP_REFUSED");return;}
++    s->db=r426_catalog426(s->original426);
++    if(s->db==s->original426||
++      sqlite3_set_authorizer(s->db,inspector_authorizer421,s)!=SQLITE_OK){
++      r426_quarantine426(&backup426,SQLITE_AUTH);
++      (void)r426_retire426(&backup426);
++      s->db=s->original426;
++      fail(c,s,"A426_SCRATCH_PROFILE_HANDOFF_REFUSED");return;
++    }
++  }
+   sqlite3_stmt *inventory=NULL;
+   const char *inventory_sql=s->mainSchema?
+     "SELECT count(*),sum(type='table'),sum(type='index'),sum(type='trigger'),sum(type='view') FROM main.sqlite_schema":
+@@ -342,12 +359,13 @@ static void destroy(void *value){
+   if(--s->refs)return;
+   s->destroying=1;s->failed=1;
+   (void)finalize_statement28(s);
++  r426_source_destructor426(s->original426);
+   memset(s,0,sizeof(*s));atomic_flag_clear_explicit(&reader_claim405,memory_order_release);
+ }
+ /* This is a profile/readback observation, not an admission credential. */
+ static void profile421(sqlite3_context *c,int argc,sqlite3_value **argv){
+   (void)argc;(void)argv;Reader *s=sqlite3_user_data(c);
+-  if(!s->mainSchema||sqlite3_db_readonly(s->db,"main")!=1||
++  if(!s->mainSchema||!r426_readonly426(s->original426,s->db)||
+     !catalog_limits38_profile(s->db,0,0)){
+     sqlite3_result_error(c,"A421_DIRECT_READONLY_PROFILE_REQUIRED",-1);return;
+   }
+@@ -454,6 +472,7 @@ static int inspector_authorizer421(void *context,int action,const char *a,
+       return SQLITE_DENY;
+     }
+     if(!b)return !strcmp(a,"trusted_schema")||!strcmp(a,"mmap_size")||
++      !strcmp(a,"temp_store")||!strcmp(a,"cache_size")||!strcmp(a,"query_only")||
+       !strcmp(a,"application_id")||!strcmp(a,"user_version")||
+       !strcmp(a,"page_size")||!strcmp(a,"page_count")?SQLITE_OK:SQLITE_DENY;
+     return ((!strcmp(a,"trusted_schema")&&!strcmp(b,"OFF"))||
+@@ -523,7 +542,12 @@ int sqlite3_catalogreader28_init(sqlite3 *db,char **error,const sqlite3_api_rout
+   }
+   if(atomic_flag_test_and_set_explicit(&reader_claim405,memory_order_acquire))
+     return SQLITE_BUSY;
+-  Reader *s=&reader_arena405;memset(s,0,sizeof(*s));s->db=db;s->refs=1;s->mainSchema=mainSchema;
++  if(!r426_idle426(&backup426)){
++    atomic_flag_clear_explicit(&reader_claim405,memory_order_release);
++    return SQLITE_BUSY;
++  }
++  Reader *s=&reader_arena405;memset(s,0,sizeof(*s));s->db=db;s->original426=db;
++  s->refs=1;s->mainSchema=mainSchema;
+   const char *names[]={"a28_catalog_begin","a28_catalog_next","a28_catalog_finish",
+     "a421_catalog_profile","a421_catalog_shared","a28_catalog_cleanup"};
+   void (*functions[])(sqlite3_context*,int,sqlite3_value**)={begin,next,finish,profile421,shared421,cleanup28};
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts
+index 608d119..72bf457 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts
+@@ -5,7 +5,7 @@ import {freezeData} from '../serialization.ts';
+ import {CATALOG_BOUNDS28} from './inspectionLimitsA33.node.ts';
+ 
+ export const CATALOG_PAYLOAD_SOURCES34=Object.freeze({
+-  'catalogReaderA28.node.c':'58379881229023c58b3209833d16885743f76e4ae0a74924ef42d9985489795a',
++  'catalogReaderA28.node.c':'1eedeb7cc6ddf5a66839a6ca868e084da0664935743f326b5e1b25fa3419ac8f',
+   'catalogCombinedA28.node.c':'7165330745c61c1763d1c8daf0bf2e63f5ec7d285c492e7cd06f36cfc587a6e3',
+   'catalogAcquireA28.node.ts':'14b81ea1b648e47f3926a2edbc83ba4e072a335a74f4e629088517fc4be4dcd6',
+   'boundedObservation.node.ts':'867c1e70b476c00883a38a34a3849d3c67242079da8f32bf1f579b20130a1f55',
+@@ -206,7 +206,10 @@ function legacyCatalogPayloadProof34(sources:CatalogPayloadSources34){
+   const combinedDefinitions=[...sources['catalogCombinedA28.node.c'].matchAll(/^#include "catalogReaderA28\.node\.c"/gm)].length;
+   insist(workspaceCount===1&&/unsigned char row\[ROWMAX\];/.test(c),'STATIC_WORKSPACE');
+   insist(combinedDefinitions===1,'COMBINED_WORKSPACE');
+-  insist(/if\(atomic_flag_test_and_set_explicit\(&reader_claim405,memory_order_acquire\)\)\s*return SQLITE_BUSY;\s*Reader \*s=&reader_arena405;/.test(c),'COMPETING_CLAIM');
++  /* The atomic Reader claim also serializes access to volatile Backup state.
++   * A retained source/destination must block reuse before arena memset, while
++   * releasing only the newly acquired (otherwise unowned) Reader claim. */
++  insist(/if\(atomic_flag_test_and_set_explicit\(&reader_claim405,memory_order_acquire\)\)\s*return SQLITE_BUSY;\s*if\(!r426_idle426\(&backup426\)\)\{\s*atomic_flag_clear_explicit\(&reader_claim405,memory_order_release\);\s*return SQLITE_BUSY;\s*\}\s*Reader \*s=&reader_arena405;/.test(c),'COMPETING_CLAIM');
+   insist(/memset\(s,0,sizeof\(\*s\)\);atomic_flag_clear_explicit\(&reader_claim405,memory_order_release\)/.test(c),'CLAIM_RELEASE');
+   insist(/sqlite3_result_blob\(c,s->row,\(int\)length,SQLITE_TRANSIENT\)/.test(c),'TRANSIENT_COPY');
+   const arenaCount=[...acq.matchAll(/Buffer\.allocUnsafeSlow\(/g)].length,
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts
+index 878c7de..7961d42 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/runtimeAllocationProof.node.ts
+@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
+ import {freezeData} from '../serialization.ts';
+ 
+ export const RUNTIME_ALLOCATION_BINDINGS=Object.freeze({
++  'productionBackupA426.node.h':'a1fbe0c6f930ddb5f27fc0c730848e8bdc5280b9d45a72ac901aa5f625b2afae',
+   'runtimeClosureA28.node.ts':'178f6476644bff99d207f45ee732e142262dab58010572c6dfe6716312bb6d23',
+   'mappingEvidenceA33.node.ts':'97fbea8900c5606825dc9b3f440b739d0dd4fc6c9842a55040cb630a11baedf9',
+   'causalTransportA39.node.ts':'918bca9f26bf6d53f3c5146c3071a7d7f6728334eb48c4bdc993356efaf9dc85',
+@@ -37,12 +38,16 @@ const trace='runtimeClosureA28.node.ts',mapping='mappingEvidenceA33.node.ts',
+   budget='runtimeObserverBudget.node.ts',io='runtimeReceiptIO.node.ts',custody='runtimeReceiptCustody.node.ts',
+   host='connectionHostA29.node.c',service='guardianServiceA415.node.h',
+   shared='guardianSharedA420.node.h',local='localStorageA40.node.h',
+-  connection='privateConnectionA29.node.ts',pin='pinnedImageA415.node.ts';
++  connection='privateConnectionA29.node.ts',pin='pinnedImageA415.node.ts',
++  backup='productionBackupA426.node.h';
+ 
+ // Each row is a manually examined producer, not a creator-name auto-approval.
+ // Scanner lexical names for class field initializers are <module>; semantic
+ // symbols below explicitly identify the per-instance initializer instead.
+ const SPECS:readonly Spec[]=[
++  [backup,'r426_scalar426','sqlite3_prepare_v3',1,'sqlite3_prepare_v3(db,sql,-1,0,&s->statement,&tail)','sqlite3_prepare_v3','SQLITE','fixed native profile readback statement; overlapping source/destination/Backup/statement/DSO retained; consume finalization once, uncertain result quarantined; implicit parser/VDBE/global peak unknown'],
++  [backup,'r426_backup426','sqlite3_open_v2',1,'sqlite3_open_v2(path,&s->destination,','sqlite3_open_v2','SQLITE','separate writable Scratch only after native original-role and whole-engine admission; actual Guardian VFS acquire/producer; partial open retained for one close attempt; source stays borrowed and charged; no admitted capacity'],
++  [backup,'r426_backup426','sqlite3_backup_init',1,'sqlite3_backup_init(s->destination,"main",source,"main")','sqlite3_backup_init','SQLITE','same engine two-handle Backup with original read transaction; source/destination/parser/pager/Backup overlap; partial destination, BUSY/FULL/interruption and finish/close uncertainty retained; allocator/global maxima unknown'],
+   ['localPoolA405.node.h','r405_pool_same','syscall',1,
+     'syscall(SYS_statx,s->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)||',
+     'syscall','KERNEL_QUERY','exact canonical site/hash and parent namespace checked before metadata query; borrowed FD is not separately released'],
+@@ -187,11 +192,12 @@ export function runtimeAllocationProof(sources:RuntimeAllocationSources){
+         family==='FILESYSTEM'?['DISK_FILE','FILESYSTEM_METADATA','KERNEL_OBJECT']:
+         family==='FD'?['DESCRIPTOR','KERNEL_OBJECT',...(fixture||file===custody?['DISK_FILE','FILESYSTEM_METADATA']:[])]:
+         family==='STREAM'?['DESCRIPTOR','KERNEL_OBJECT','MEMORY']:family==='SQLITE'?['MEMORY','DISK','DESCRIPTOR','MAPPING']:['MEMORY'],
+-      owningActor:fixture?'QUALIFICATION_SUPERVISOR_OR_FIXTURE_CHILD':
++      owningActor:file===backup?'TRUSTED_INSPECTOR_NATIVE':fixture?'QUALIFICATION_SUPERVISOR_OR_FIXTURE_CHILD':
+         [host,connection,pin].includes(file)?'OWNER_NATIVE_HOST_OR_INHERITED_LEASE_ACTOR':
+         [service,shared,local,'localPoolA405.node.h','metadataLifecycleWave2.node.h'].includes(file)?'GUARDIAN_NATIVE':'POST_TRACE_RECEIPT_OBSERVER',
+       owningImage:'Pinned Node/V8 and dependent native images required; no actual image/actor attestation in source review',
+-      reachability:fixture?'Dedicated qualification path, NOT admitted Store/Worker; scope retained conservatively':
++      reachability:file===backup?'Actual direct-MAIN Reader begin -> private same-engine Backup body; original-role/whole-engine supplier refused before effect; Worker-native source reachability does not prove positive Owner handoff':
++        fixture?'Dedicated qualification path, NOT admitted Store/Worker; scope retained conservatively':
+         [host,connection,pin].includes(file)?'Actual private loader/N-API/inherited lease chain; exact pin/image checks remain required and production capability issuer remains disabled':
+         [service,shared,local,'localPoolA405.node.h','metadataLifecycleWave2.node.h'].includes(file)?'Actual Guardian physical/metadata/SHM dispatch and cleanup chain; provider/admission remain independently refused':
+         'runtimeReceiptA29 requires explicit policy -> collectCurrentRuntime28 -> private-budget observer constructor/observe/finish; CLI without policy REFUSED',
+@@ -240,6 +246,7 @@ export function runtimeAllocationProof(sources:RuntimeAllocationSources){
+       actorMultiplicity:null,maximumPhysicalBytes:null,physicalReleaseProved:false,
+       receiptCLI:'REFUSED_BEFORE_IO_WITHOUT_APPROVED_POLICY'},
+     implicitObligations:[
++      'Production Backup adds fixed native backup426 authority/state retainers, path/authority stack copies, implicit sqlite3_exec profile/BEGIN programs and simultaneous borrowed source, Scratch, Backup, scalar statements, Guardian tickets/metadata and destructor/death uncertainty; their whole-engine maximum remains UNKNOWN',
+       'JSON/UTF8 strings, arrays/object literals, spread/map/filter/finish snapshots, Error/stack and diagnostic graphs are not exhausted by creator inventory',
+       'Map/Set backing growth and deleted capacity, hash/decoder/stream native state and kernel FD allocation remain UNKNOWN',
+       'Collector runs post-trace; its execution is outside the trace it validates and must not silently disappear from actor accounting',
+diff --git a/scripts/p212/runtime-semantic-inventory.test.mjs b/scripts/p212/runtime-semantic-inventory.test.mjs
+index 88b0e00..21f30dc 100644
+--- a/scripts/p212/runtime-semantic-inventory.test.mjs
++++ b/scripts/p212/runtime-semantic-inventory.test.mjs
+@@ -10,9 +10,9 @@ import {CATALOG_ALLOCATION_BINDINGS} from '../../artifacts/rahal/lib/rawEvidence
+ import {runtimeSemanticInventory} from './runtime-semantic-inventory.mjs';
+ const prefix='artifacts/rahal/lib/rawEvidence/persistence/';
+ const sources=()=>Object.fromEntries(Object.keys(RUNTIME_ALLOCATION_BINDINGS).map(n=>[n,fs.readFileSync(prefix+n,'utf8')]));
+-test('all 104 examined runtime/custody/native/loader sites bind to exact current scanner positions and hashes',()=>{
++test('all 107 examined runtime/custody/native/loader sites bind to exact current scanner positions and hashes',()=>{
+   const r=runtimeSemanticInventory();
+-  assert.equal(r.semanticCounts.examined,104);assert.equal(r.semanticCounts.examinedAdmissible,0);
++  assert.equal(r.semanticCounts.examined,107);assert.equal(r.semanticCounts.examinedAdmissible,0);
+   assert.equal(r.semanticCounts.fixedAllowlistMatches,2);
+   assert.equal(r.semantic.sites.length,new Set(r.semantic.sites.map(s=>s.site)).size);
+   assert.equal(r.errors.length,0);assert.equal(r.duplicates.length,0);assert.equal(r.missing.length,0);
+@@ -44,7 +44,7 @@ test('all six mandatory A22 categories remain incomplete and non-admissible',()=
+ });
+ test('whole-engine consumer includes post-trace/Supervisor/teardown resources, not just catalog payload',()=>{
+   const p=resourceProof34(undefined,undefined,sources());
+-  assert.equal(p.runtimeSemanticAllocation.sites.length,104);
++  assert.equal(p.runtimeSemanticAllocation.sites.length,107);
+   for(const id of ['PostTraceReceiptGraph','ObserverFinishSnapshots','SupervisorChildAndPipes','TraceDescriptorKernelState']){
+     const t=p.memory.terms.find(t=>t.id===id);assert.ok(t);assert.equal(t.maximumInstances,null);
+     assert.equal(t.overheadBytes,null);
+@@ -76,7 +76,7 @@ test('real consumer binds every payload, catalog and runtime input group',()=>{
+     ...READINESS_PAYLOAD_SOURCES34,...COMPARATOR_PAYLOAD_SOURCES34}).map(n=>[n,fs.readFileSync(prefix+n,'utf8')]));
+   const proof=resourceProof34(payload,catalog,sources());
+   assert.ok(proof.catalogSemanticAllocation);
+-  assert.equal(proof.runtimeSemanticAllocation.sites.length,104);
++  assert.equal(proof.runtimeSemanticAllocation.sites.length,107);
+   assert.equal(proof.memory.maximumBytes,null);assert.equal(proof.accountingComplete,false);
+   assert.throws(()=>resourceProof34({...payload,'catalogReaderA28.node.c':
+     payload['catalogReaderA28.node.c']+'\n// stale payload binding'},catalog,sources()),

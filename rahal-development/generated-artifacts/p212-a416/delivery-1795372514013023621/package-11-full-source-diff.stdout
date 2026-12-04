@@ -1,0 +1,795 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h b/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h
+index 6eeb6489841b09e2a63c1d04a40ae15ed9992a44..79ab1da8bf912cc37f8ccd6f09478969e5885575 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/bootstrapJournalA403.node.h
+@@ -1,8 +1,8 @@
+ /* Two different pinned capabilities:
+  *   storage: staging dir + reserved journal pair;
+  *   payload: actual child Scratch dir, attached only after native registration.
+- * A415 adds durable RPC fields in version 2. Older layouts are rejected
+- * read-only, never silently decoded, upgraded or treated as free. This is an A403
++ * A415 adds durable RPC fields in version 2. A416 decodes v1 inventory
++ * read-only, never upgrades it or treats it as authority/free capacity. This is an A403
+  * record. No provider implementation/key/receipt is fabricated here.
+  */
+ #ifndef RAHAL_BOOTSTRAP_JOURNAL403
+@@ -44,6 +44,37 @@ typedef struct {
+   unsigned char registry[R403_REGISTRY_BYTES];
+   char sha[65];
+ } R403NamespaceImage;
++typedef struct {
++ uint32_t magic,version,phase,registryBytes,category,reserved;
++ uint64_t sourceToken;
++ uint64_t sequence,epoch,namespaceId,generation,stageDev,stageIno,stageMount;
++ int64_t owner;char scratchLeaf[96];
++ uint64_t scratchDev,scratchIno,scratchMount,sourceDev,sourceIno;
++ uint64_t journalReservations[2],journalGenerations[2],providerCow,providerReplication;
++ uint64_t objectTokens[2],journalInodes[2];
++ char sourceHash[65],siteSourceHash[65],localReceiptHash[65],providerReceiptHash[65];
++ R39Ledger ledger;R416LegacyObject objects[R40_LOCAL_SLOTS];unsigned phases[R40_LOCAL_SLOTS];
++ unsigned char registry[R403_REGISTRY_BYTES];char sha[65];
++} R416LegacyBootstrap;
++_Static_assert(offsetof(R416LegacyBootstrap,objects)==offsetof(R403NamespaceImage,objects),
++ "v1 bootstrap prefix");
++static inline int r416_bootstrap_decode(int fd,R403NamespaceImage *out){
++ static R416LegacyBootstrap legacy;
++ struct stat st;if(!out||fstat(fd,&st))return R416_JOURNAL_INVALID;
++ if(st.st_size==(off_t)sizeof(*out))
++  return r416_journal_read(fd,out,sizeof(*out),offsetof(R403NamespaceImage,sha),
++   0x41343033,2,0)?R416_JOURNAL_V2:R416_JOURNAL_INVALID;
++ if(st.st_size!=(off_t)sizeof(legacy)||
++   !r416_journal_read(fd,&legacy,sizeof(legacy),offsetof(R416LegacyBootstrap,sha),
++    0x41343033,1,1))return R416_JOURNAL_INVALID;
++ memset(out,0,sizeof(*out));
++ memcpy(out,&legacy,offsetof(R416LegacyBootstrap,objects));
++ for(unsigned i=0;i<R40_LOCAL_SLOTS;i++)r416_legacy_object(&legacy.objects[i],&out->objects[i]);
++ memcpy(out->phases,legacy.phases,sizeof(out->phases));
++ memcpy(out->registry,legacy.registry,sizeof(out->registry));memcpy(out->sha,legacy.sha,65);
++ r416_inventory_quarantine(&out->ledger,out->objects,out->phases);
++ return R416_JOURNAL_V1_INVENTORY;
++}
+ typedef struct {
+   R39Ledger *issuer;R40Provider *provider;const R403LocalAuthority *authority;
+   R403Directory storage,payload;R403LocalReceipt metadata;
+@@ -284,18 +315,16 @@ static inline int r403_recover_readonly(R403Bootstrap *b,R403NamespaceImage **ou
+   if(!b||!out||!r403_directory_same(&b->storage)||b->busy)return 0;
+   for(unsigned i=0;i<2;i++){
+     R403NamespaceImage *im=&b->work[i];struct stat st,n;
+-    R403JournalSlot *p=&b->slots[i];char digest[65];A24Sha h;
++    R403JournalSlot *p=&b->slots[i];
+     if(p->fd<0||fstat(p->fd,&st)||!S_ISREG(st.st_mode)||(st.st_mode&0777)!=0600||
+-      st.st_uid!=geteuid()||st.st_nlink!=1||st.st_size!=(off_t)sizeof(*im)||
++      st.st_uid!=geteuid()||st.st_nlink!=1||
+       fstatat(b->storage.fd,p->name,&n,AT_SYMLINK_NOFOLLOW)||n.st_dev!=st.st_dev||n.st_ino!=st.st_ino||
+-      st.st_dev!=b->storage.dev||!r39_io(p->fd,im,sizeof(*im),0))return 0;
+-    a24sha_init(&h);a24sha_update(&h,(const unsigned char *)im,offsetof(R403NamespaceImage,sha));
+-    a24sha_final(&h,digest);
+-    if(im->magic!=0x41343033||im->version!=2||im->reserved||im->category>=10||
++      st.st_dev!=b->storage.dev||!r416_bootstrap_decode(p->fd,im))return 0;
++    if(im->magic!=0x41343033||im->reserved||im->category>=10||
+       im->sourceToken!=r403_sites[im->category].token||!r40_hash(im->siteSourceHash)||
+       !r403_site_hash(&r403_sites[im->category])||
+       memcmp(im->siteSourceHash,r403_site_hash(&r403_sites[im->category]),65)||
+-      memcmp(digest,im->sha,65)||!im->sequence||
++      !im->sequence||
+       im->phase<R403_BOOT_JOURNALS||im->phase>R403_BOOT_BOUND||im->registryBytes>R403_REGISTRY_BYTES||
+       im->epoch!=b->epoch||im->namespaceId!=b->namespaceId||im->generation!=b->generation||
+       im->owner!=b->owner||memcmp(im->scratchLeaf,b->scratchLeaf,sizeof(im->scratchLeaf))||
+@@ -305,8 +334,6 @@ static inline int r403_recover_readonly(R403Bootstrap *b,R403NamespaceImage **ou
+       !r40_hash(im->providerReceiptHash)||im->journalInodes[i]!=(uint64_t)st.st_ino||
+       !im->journalReservations[i]||!im->objectTokens[i]||
+       im->journalGenerations[i]!=im->journalReservations[i])return 0;
+-    for(size_t j=offsetof(R403NamespaceImage,sha)+65;j<sizeof(*im);j++)
+-      if(((const unsigned char *)im)[j])return 0;
+   }
+   R403NamespaceImage *a=&b->work[0],*c=&b->work[1];
+   if(a->sequence==c->sequence||(a->sequence>c->sequence?a->sequence-c->sequence:c->sequence-a->sequence)!=1||
+@@ -314,12 +341,9 @@ static inline int r403_recover_readonly(R403Bootstrap *b,R403NamespaceImage **ou
+     memcmp(a->objectTokens,c->objectTokens,sizeof(a->objectTokens))||
+     memcmp(a->journalInodes,c->journalInodes,sizeof(a->journalInodes)))return 0;
+   R403NamespaceImage *latest=a->sequence>c->sequence?a:c;
+-  latest->ledger.guardian=-1;
+-  for(unsigned i=0;i<R39_SLOTS;i++)if(latest->ledger.obligations[i].state==R39_HELD)
+-    latest->ledger.obligations[i].state=R39_QUARANTINED;
+-  for(unsigned i=0;i<R40_LOCAL_SLOTS;i++)if(latest->objects[i].state){
+-    latest->objects[i].fd=-1;latest->objects[i].state=R39_QUARANTINED;latest->phases[i]=R402_QUARANTINED;
+-  }
++  R403NamespaceImage *older=latest==a?c:a;
++  if(latest->version<older->version)return 0;
++  r416_inventory_quarantine(&latest->ledger,latest->objects,latest->phases);
+   *out=latest;return 1;
+ }
+ /* 0 = no new-format pair exists, 1 = decoded quarantine inventory,
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianAnchorA413.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/guardianAnchorA413.node.ts
+index 28ec282d28381b68b70cc7933c658d797430fb9b..ff17ea4020c35e6fea1fbecf74afc09f526cc949 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianAnchorA413.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianAnchorA413.node.ts
+@@ -1,13 +1,21 @@
+ /** One registration-only anchor per process. It never receives RAHAL data.
+  * Native authentication/registration must succeed inside the initializer.
+  * Selecting a file URI later does not constitute proof of that authority. */
+-import {Database} from 'node:sqlite';
++// The frozen Node 26.13.0 exports DatabaseSync as the retained alias. Use
++// that runtime export rather than making the older installed types lie.
++import {DatabaseSync as Database} from 'node:sqlite';
+ import {pinImage415,verifyPin415} from './pinnedImageA415.node.ts';
+ 
+ type AnchorState='unused'|'loading'|'closed'|'quarantined';
++/** Frozen Node's extension entry-point overload is newer than the retained
++ * Node 25 declarations. This is deliberately local to the registration
++ * anchor, not a global augmentation or a second engine/opening capability. */
++interface RegistrationAnchor413 extends Database{
++  loadExtension(path:string,entryPoint?:string):void;
++}
+ let state:AnchorState='unused';
+ let installed:Readonly<{path:string;digest:string}>|undefined;
+-let retained:Database|undefined;
++let retained:RegistrationAnchor413|undefined;
+ export function registerGuardianAnchor413(path:string,digest:string):void{
+   if(state==='closed'&&installed?.path===path&&installed.digest===digest)return;
+   if(state!=='unused')throw new Error('A413_SINGLE_REGISTRATION_ANCHOR_OR_QUARANTINE');
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianClientA415.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianClientA415.node.h
+index 89caab17404625ecde05a530b774ddfec0e2376e..632cd7f7c38067f45683d5f77c235999292ef04c 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianClientA415.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianClientA415.node.h
+@@ -4,6 +4,7 @@
+ #ifndef RAHAL_GUARDIAN_CLIENT415
+ #define RAHAL_GUARDIAN_CLIENT415
+ #include "guardianWireA415.node.h"
++#include "guardianRangeA416.node.h"
+ typedef struct {
+  int channel,root,poisoned,bound;
+  uint64_t seq,ownerStart,guardianStart,namespaceId,namespaceGeneration;
+@@ -120,7 +121,41 @@ static int r415_shm_settle(const R405VfsRequest *q,R408ShmLeaseId id,
+ }
+ static int r415_io(const R405VfsRequest *q,R408OperationTicket t,
+  const void *in,unsigned inBytes,void *out,unsigned outBytes,sqlite3_int64 *observed){
+- if(inBytes>4096||outBytes>4096||(!in&&inBytes)||(!out&&outBytes))return SQLITE_TOOBIG;
++ if(!q||(!in&&inBytes)||(!out&&outBytes))return SQLITE_MISUSE;
++ if(q->operation==R409_VFS_READ||q->operation==R405_VFS_WRITE){
++  int read=q->operation==R409_VFS_READ;
++  if(!r416_transfer(q->offset,q->length)||
++    (read?(inBytes||outBytes!=(uint64_t)q->length):
++      (outBytes||inBytes!=(uint64_t)q->length)))return SQLITE_TOOBIG;
++  if(read&&outBytes)memset(out,0,outBytes);
++  int64_t until=r415_now();
++  if(until<0||until>INT64_MAX-R415_DEADLINE_MS)return SQLITE_IOERR;
++  until+=R415_DEADLINE_MS;
++  sqlite3_int64 done=0;
++  do{
++   if(r415_now()<0||r415_now()>=until){
++    r415_client.poisoned=1;return SQLITE_IOERR;
++   }
++   unsigned count=(unsigned)(q->length-done);
++   if(count>R416_CHUNK)count=R416_CHUNK;
++   R405VfsRequest chunk=*q;chunk.offset+=done;chunk.length=count;
++   if(r415_exchange(R415_IO,&chunk,t,0,read||!count?NULL:(const unsigned char *)in+done,
++     read?0:count))return SQLITE_IOERR;
++   R415Frame *r=&r415_client.response;
++   if((read&&(r->dataBytes>count||
++       (r->result==SQLITE_OK&&r->dataBytes!=count)||
++       (r->result==SQLITE_IOERR_SHORT_READ&&r->dataBytes>=count)))||
++     (!read&&r->dataBytes)){
++    r415_client.poisoned=1;return SQLITE_IOERR;
++   }
++   if(read&&r->dataBytes)memcpy((unsigned char *)out+done,r->data,r->dataBytes);
++   if(observed)*observed=r->observed;
++   if(r->result!=SQLITE_OK)return (int)r->result;
++   done+=count;
++  }while(done<q->length);
++  return SQLITE_OK;
++ }
++ if(inBytes>R416_CHUNK||outBytes>R416_CHUNK)return SQLITE_TOOBIG;
+  if(r415_exchange(R415_IO,q,t,0,in,inBytes))return SQLITE_IOERR;
+  R415Frame *r=&r415_client.response;
+  if(r->dataBytes>outBytes||(r->dataBytes&&!out)){
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h
+index 0c7870ddc0ba9d599b7f5286c690427a066341cf..16abefc8080e5dcb5624cc4257d4a4a7da7518d7 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianServiceA415.node.h
+@@ -1,7 +1,7 @@
+ /* Actual Guardian-side RPC service. Included by the existing parent broker,
+  * not a second daemon. Physical FDs never leave this process. Source/resource,
+  * metadata, provider and namespace gates are the retained production gates.
+- * Current admitted subset: one fresh OFD reference/object, <=4096-byte I/O.
++ * Finite independent references and full-range tickets with bounded chunks.
+  * SHM, temp classes, original-source admission and destructive cleanup are NOT
+  * falsely advertised by this subset. They still block U2 completion.
+  */
+@@ -10,11 +10,14 @@
+ #include <sqlite3.h>
+ #include "guardianWireA415.node.h"
+ #include "guardianOpsA415.node.h"
++#include "guardianRangeA416.node.h"
++#include "guardianLocksA416.node.h"
+ #define R415_REFS 16
+ typedef struct {
+  R40LocalObject *object;uint64_t connection;
+  int fd,closed,lock,result;int64_t observed;
+  R415Frame admitted;unsigned afterVerified;
++ int64_t progressed,deadline;uint64_t ticket;
+ } R415Reference;
+ typedef struct {
+  uint64_t seq;int bound,poisoned;
+@@ -58,7 +61,7 @@ static R415Reference *r415_reference(const R415Frame *q){
+   if(!o||r->connection!=q->connection)continue;
+   if(o->reservation==q->reservation&&o->generation==q->generation&&
+     o->sourceToken==q->sourceToken&&o->category==q->category&&o->maximum==q->maximum&&
+-    o->epoch==q->ownerStart&&o->rpcConnection==q->connection&&!strcmp(o->name,leaf))
++    o->epoch==q->ownerStart&&o->rpcConnection&&!strcmp(o->name,leaf))
+    return r;
+  }
+  return NULL;
+@@ -86,45 +89,6 @@ static int r415_fd_valid(R415Reference *r){
+   !syscall(SYS_statx,r->fd,"",AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW,STATX_MNT_ID,&x)&&
+   (x.stx_mask&STATX_MNT_ID)&&x.stx_mnt_id==r->object->mount;
+ }
+-static int r415_lock_range(int fd,int type,off_t at,off_t bytes){
+- struct flock lock={.l_type=(short)type,.l_whence=SEEK_SET,.l_start=at,.l_len=bytes};
+- if(!fcntl(fd,F_OFD_SETLK,&lock))return SQLITE_OK;
+- return errno==EAGAIN||errno==EACCES?SQLITE_BUSY:SQLITE_IOERR_LOCK;
+-}
+-static int r415_change_lock(R415Reference *r,int wanted,int unlock){
+- const off_t pending=0x40000000,reserved=pending+1,shared=pending+2;
+- if(unlock){
+-  if(wanted!=SQLITE_LOCK_NONE&&wanted!=SQLITE_LOCK_SHARED)return SQLITE_IOERR_UNLOCK;
+-  if(r415_lock_range(r->fd,wanted==SQLITE_LOCK_SHARED?F_RDLCK:F_UNLCK,shared,510)||
+-    r415_lock_range(r->fd,F_UNLCK,reserved,1)||r415_lock_range(r->fd,F_UNLCK,pending,1))
+-   return SQLITE_IOERR_UNLOCK;
+-  r->lock=wanted;return SQLITE_OK;
+- }
+- if(wanted<SQLITE_LOCK_SHARED||wanted>SQLITE_LOCK_EXCLUSIVE)return SQLITE_IOERR_LOCK;
+- if(wanted<=r->lock)return SQLITE_OK;
+- if(r->lock==SQLITE_LOCK_NONE){
+-  if(wanted!=SQLITE_LOCK_SHARED)return SQLITE_IOERR_LOCK;
+-  int rc=r415_lock_range(r->fd,F_RDLCK,pending,1);if(rc)return rc;
+-  rc=r415_lock_range(r->fd,F_RDLCK,shared,510);
+-  int released=r415_lock_range(r->fd,F_UNLCK,pending,1);
+-  if(released)return SQLITE_IOERR_LOCK;
+-  if(!rc)r->lock=SQLITE_LOCK_SHARED;
+-  return rc;
+- }
+- if(wanted==SQLITE_LOCK_RESERVED){
+-  int rc=r415_lock_range(r->fd,F_WRLCK,reserved,1);
+-  if(!rc)r->lock=wanted;
+-  return rc;
+- }
+- if(wanted!=SQLITE_LOCK_EXCLUSIVE)return SQLITE_IOERR_LOCK;
+- int rc=r415_lock_range(r->fd,F_WRLCK,pending,1);if(rc)return rc;
+- rc=r415_lock_range(r->fd,F_WRLCK,shared,510);
+- if(rc){
+-  if(r415_lock_range(r->fd,F_UNLCK,pending,1))return SQLITE_IOERR_LOCK;
+-  return rc; /* no new lock survived BUSY */
+- }
+- r->lock=SQLITE_LOCK_EXCLUSIVE;return SQLITE_OK;
+-}
+ static int r415_physical(R415Reference *r,const R415Frame *q,R415Frame *reply){
+  R40LocalObject *o=r->object;
+  if(q->length<0||q->offset<0||q->offset>INT64_MAX-q->length)return SQLITE_IOERR;
+@@ -181,7 +145,7 @@ static int r415_physical(R415Reference *r,const R415Frame *q,R415Frame *reply){
+   reply->observed=s.st_size;return SQLITE_OK;
+  }
+  if(q->object==R405_VFS_LOCK||q->object==R405_VFS_UNLOCK)
+-  return r415_change_lock(r,(int)q->flags,q->object==R405_VFS_UNLOCK);
++  return r416_change_lock(r->fd,&r->lock,(int)q->flags,q->object==R405_VFS_UNLOCK);
+  if(q->object==R409_VFS_RESERVED){
+   struct flock l={.l_type=F_WRLCK,.l_whence=SEEK_SET,.l_start=0x40000001,.l_len=1};
+   if(fcntl(r->fd,F_OFD_GETLK,&l))return SQLITE_IOERR_CHECKRESERVEDLOCK;
+@@ -220,6 +184,7 @@ static int r415_acquire_service(const R415Frame *q,R415Frame *reply){
+  for(unsigned i=0;i<R40_LOCAL_SLOTS;i++)
+   if(local40.objects[i].state==R39_HELD&&!strcmp(local40.objects[i].name,leaf))
+    o=&local40.objects[i];
++ if(o&&(q->flags&SQLITE_OPEN_EXCLUSIVE))return SQLITE_CANTOPEN;
+  if(!o&&(q->flags&SQLITE_OPEN_CREATE)){
+   A27Message m={.owner=state.owner,.rootIno=state.ownerStart,.index=q->category,
+    .offset34=site->token,.originalFd=O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC};
+@@ -228,16 +193,23 @@ static int r415_acquire_service(const R415Frame *q,R415Frame *reply){
+    * Never describe that as a clean unissued allocation to the client. */
+   if(engine_native_create402(&m,&o)!=R39_OK)return SQLITE_IOERR;
+  }
+- if(!o||o->rpcConnection||o->category!=q->category||o->sourceToken!=site->token||
++ if(!o||o->rpcConnection>=R415_REFS||o->category!=q->category||o->sourceToken!=site->token||
+    !r40_local_identity(&local40,o))return SQLITE_CANTOPEN;
+  R39Obligation *held=r39_find(&engine39,o->reservation);
+  if(!held||held->state!=R39_HELD||held->actorEpoch!=state.ownerStart||
+    held->object!=o->generation)return SQLITE_AUTH;
+  R415Reference *r=NULL;
+- for(unsigned i=0;i<R415_REFS;i++)if(!r415_service.refs[i].object){r=&r415_service.refs[i];break;}
++ for(unsigned i=0;i<R415_REFS;i++){
++  R415Reference *existing=&r415_service.refs[i];
++  if(existing->object&&existing->connection==q->connection)return SQLITE_AUTH;
++  if(!existing->object&&!r)r=existing;
++ }
+  if(!r)return SQLITE_FULL;
+  *r=(R415Reference){.object=o,.connection=q->connection,.fd=-1};
+- o->rpcConnection=q->connection;
++ /* Durable field now holds the number of independently opened references,
++  * not one chosen connection ID. Runtime reference IDs remain private.
++  * Recovery quarantines all nonzero ownership under either interpretation. */
++ o->rpcConnection++;
+  if(!r415_journal(o,R402_SYNC_COMMITTED)){
+   (void)r415_quarantine(r,q->sequence);return SQLITE_IOERR;
+  }
+@@ -261,9 +233,13 @@ static int r415_operation_service(const R415Frame *q,R415Frame *reply){
+  if(q->op==R415_BEFORE){
+   if(q->ticket||o->rpcTicket||q->dataBytes!=4096||q->offset<0||q->length<0||
+     q->offset>INT64_MAX-q->length)return SQLITE_AUTH;
++  if((q->object==R405_VFS_WRITE||q->object==R409_VFS_READ)&&
++    !r416_transfer(q->offset,q->length))return SQLITE_TOOBIG;
+   if((q->object==R405_VFS_WRITE||q->object==R405_VFS_TRUNCATE||
+       q->object==R405_VFS_HINT)&&(uint64_t)(q->offset+q->length)>o->maximum)return SQLITE_FULL;
+-  r->admitted=*q;r->afterVerified=0;o->rpcTicket=q->sequence;
++  int64_t now=r415_now();if(now<0||now>INT64_MAX-R415_DEADLINE_MS)return SQLITE_IOERR;
++  r->admitted=*q;r->afterVerified=0;r->progressed=0;r->deadline=now+R415_DEADLINE_MS;
++  r->ticket=q->sequence;o->rpcTicket=q->sequence;
+   o->rpcOperation=(uint32_t)q->object;o->rpcState=1;
+   if(q->object==R405_VFS_WRITE||q->object==R405_VFS_TRUNCATE)o->rpcDirty=1;
+   if(!r415_journal(o,R402_SYNC_COMMITTED))return SQLITE_IOERR;
+@@ -272,21 +248,36 @@ static int r415_operation_service(const R415Frame *q,R415Frame *reply){
+  if(q->op==R415_OBJECT_SETTLE){
+   if(o->rpcTicket||r->fd>=0||(q->action!=1&&q->action!=2)||
+     (q->action==2&&!r->closed))return SQLITE_AUTH;
+-  o->rpcConnection=0;
++  if(!o->rpcConnection||r->ticket)return SQLITE_AUTH;
++  o->rpcConnection--;
+   if(!r415_journal(o,R402_SYNC_COMMITTED))return SQLITE_IOERR;
+   memset(r,0,sizeof(*r));return SQLITE_OK;
+  }
+- if(!o->rpcTicket||q->ticket!=o->rpcTicket||!r415_request_same(q,&r->admitted))
++ if(!o->rpcTicket||q->ticket!=o->rpcTicket||q->ticket!=r->ticket)
+   return SQLITE_AUTH;
++ R415Frame compared=*q;
++ int transfer=q->object==R409_VFS_READ||q->object==R405_VFS_WRITE;
++ if(q->op==R415_IO&&transfer){
++  if(!r416_chunk(r->admitted.offset,r->admitted.length,r->progressed,q->offset,q->length))
++   return SQLITE_AUTH;
++  compared.offset=r->admitted.offset;compared.length=r->admitted.length;
++ }
++ if(!r415_request_same(&compared,&r->admitted))return SQLITE_AUTH;
+  if(q->op==R415_IO){
+   if(o->rpcState!=1||(q->object!=R405_VFS_WRITE&&q->dataBytes!=4096))
+    return SQLITE_AUTH; /* no duplicate effect or ignored extra payload */
++  int64_t now=r415_now();
++  if(now<0||now>=r->deadline){
++   (void)r415_quarantine(r,q->sequence);return SQLITE_IOERR;
++  }
+   errno=0;int rc=r415_physical(r,q,reply);
+   if(rc==SQLITE_OK&&q->object==R405_VFS_SYNC)o->rpcDirty=0;
+   if(rc!=SQLITE_OK&&rc!=SQLITE_IOERR_SHORT_READ&&rc!=SQLITE_NOTFOUND)
+    reply->systemError=(unsigned)errno;
+   r->result=rc;r->observed=reply->observed;o->rpcResult=(unsigned)rc;
+-  o->rpcObserved=reply->observed;o->rpcState=2;
++  o->rpcObserved=reply->observed;
++  if(transfer&&rc==SQLITE_OK)r->progressed+=q->length;
++  o->rpcState=transfer&&rc==SQLITE_OK&&r->progressed<r->admitted.length?1:2;
+   if(!r415_journal(o,R402_SYNC_COMMITTED))return SQLITE_IOERR;
+   return rc;
+  }
+@@ -299,9 +290,9 @@ static int r415_operation_service(const R415Frame *q,R415Frame *reply){
+   r->afterVerified=1;return SQLITE_OK;
+  }
+  if(q->op==R415_TICKET_SETTLE){
+-  if(q->dataBytes!=4096||!((q->action==1&&o->rpcState==1)||
++  if(q->dataBytes!=4096||!((q->action==1&&o->rpcState==1&&!r->progressed)||
+     (q->action==2&&o->rpcState==2&&r->afterVerified)))return SQLITE_AUTH;
+-  o->rpcTicket=0;o->rpcOperation=0;o->rpcState=0;
++  o->rpcTicket=0;o->rpcOperation=0;o->rpcState=0;r->ticket=0;
+   return r415_journal(o,R402_SYNC_COMMITTED)?SQLITE_OK:SQLITE_IOERR;
+  }
+  return SQLITE_NOTFOUND;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionActualA27.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionActualA27.node.ts
+index 3b6cf3cdb37e11fd0d523dbc46210ff5591e19e0..2fc1849b0e46b6ca04d438259d624d3b6aa2292e 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionActualA27.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionActualA27.node.ts
+@@ -3,6 +3,7 @@
+ import assert from 'node:assert/strict';
+ import {inspectRetainedScratch28} from './scratchLifecycleA28.node.ts';
+ import {loadNativeHost29} from './privateConnectionA29.node.ts';
++import {pinImage415,verifyPin415} from './pinnedImageA415.node.ts';
+ import {once} from 'node:events';
+ import {createHash} from 'node:crypto';
+ import {createRequire} from 'node:module';
+@@ -40,7 +41,18 @@ async function main(){
+   const run=process.argv[2],name=process.argv[3];
+   const manifest=JSON.parse(readFileSync(join(out,'build/manifest.json'),'utf8'));
+   for(const a of Object.values(manifest.artifacts) as {path:string;sha256:string}[])assert.equal(hash(a.path),a.sha256);
+-  const limiter=createRequire(import.meta.url)(manifest.a27.ownerSupport.path);
++  const images=manifest.a415?.nativeImages;
++  assert(images?.ownerSupport&&images.ownerSupport.path===manifest.a27.ownerSupport.path&&
++    images.ownerSupport.sha256===manifest.a27.ownerSupport.sha256,
++    'A416_OWNER_SUPPORT_IMAGE_CONTRACT_REQUIRED');
++  const support=pinImage415('/proc/self/fd/23',images.ownerSupport.sha256);
++  const supportModule={exports:{}} as NodeJS.Module;
++  process.dlopen(supportModule,support.loaderPath);
++  verifyPin415(support);
++  const limiter=supportModule.exports as {
++    bound(owner:string,root:string):{rootMax:number};exactAS():unknown;
++  };
++  assert.equal(typeof limiter.bound,'function');assert.equal(typeof limiter.exactAS,'function');
+   const ownerLimits=limiter.bound(join(run,'owner'),run),ownerAS=limiter.exactAS();
+    const tracePath=join(run,'trace/memory.max');
+    const traceBytes=existsSync(tracePath)?BigInt(readFileSync(tracePath,'utf8').trim()):0n;
+@@ -48,7 +60,6 @@ async function main(){
+    const rootMax=BigInt(ownerLimits.rootMax)+2n*67108864n+134217728n+traceBytes;
+   writeFileSync(join(run,'memory.max'),String(rootMax));
+   assert.equal(readFileSync(join(run,'memory.max'),'utf8').trim(),String(rootMax));
+-  const images=manifest.a415?.nativeImages;
+   assert(images&&images.host.path===manifest.a29.host.path&&
+     images.host.sha256===manifest.a29.host.sha256,'A415_NATIVE_IMAGE_PAIR_REQUIRED');
+   loadNativeHost29(images.host.path,images.host.sha256,
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+index d56aa05a3918f804d8ddaa4e91818ef8f35e0233..58172bea3fb3df16e1ac9fa435d08f86f785c6cb 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionGuardianA27.node.c
+@@ -6,6 +6,7 @@
+ #include <linux/kcmp.h>
+ #include "restrictedProfileA402.node.h"
+ #include "sealedImageA415.node.h"
++#include "actorExecA416.node.h"
+ extern char **environ;
+ static A27Marker state;
+ static int source[3]={-1,-1,-1},root=-1,stage=-1,lock=-1,owner_socket=-1,observer=-1;
+@@ -566,33 +567,54 @@ int main(int argc,char **argv){
+   }
+   if(argc>1&&!strcmp(argv[1],"--bootstrap")){
+     /* root, stage, Node, entry, helper, case, observer FD */
+-    need(argc==13,"bootstrap-requires-two-pinned-native-image-contracts");
++    need(argc==15,"bootstrap-requires-three-pinned-native-image-contracts");
+     run=argv[2];fault=argv[7];observer=atoi(argv[8]);
+     char group[4096];snprintf(group,sizeof(group),"%s/broker",run);controls(group,1);
+     need(!prctl(PR_SET_CHILD_SUBREAPER,1),"subreaper");
+     int nativeHost415=r415_seal_image(argv[9],argv[10]);
+     int extension415=r415_seal_image(argv[11],argv[12]);
+-    need(nativeHost415>=24&&extension415>=24,"bounded-sealed-native-images");
++    int support416=r415_seal_image(argv[13],argv[14]);
++    need(nativeHost415>=24&&extension415>=24&&support416>=24,"bounded-sealed-native-images");
+     int pair[2];need(!socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,pair),"owner-channel");
+-    uint64_t no_args402[6]={0};
+-    need(r402_route(SYS_fork,no_args402)==R402_ROUTE_OK,
+-      "A402_OWNER_FORK_REFUSED_UNOBSERVABLE_COW_NO_KERNEL_PROBE");
+-    pid_t owner=fork();need(owner>=0,"owner-fork");
+-    if(owner==0){
+-      close(observer); /* before installing 20/21/22; it may occupy one */
+-      close(pair[0]);need(dup2(pair[1],20)==20&&!fcntl(20,F_SETFD,0),"owner-channel-inherit");
+-      if(pair[1]!=20)close(pair[1]);
+-      need(dup3(nativeHost415,21,0)==21&&dup3(extension415,22,0)==22,
+-        "owner-sealed-native-image-inherit");
+-      close(nativeHost415);close(extension415);
+-      char owner_group[4096];snprintf(owner_group,sizeof(owner_group),"%s/owner",run);
+-      need(!a27_put(owner_group,"cgroup.procs","0"),"owner-membership");
+-      setenv("RAHAL_A27_SOCKET","20",1);setenv("RAHAL_A27_ROOT",run,1);setenv("LD_PRELOAD",argv[6],1);
+-      setenv("TMPDIR",argv[3],1);
+-      char *args[]={argv[4],"--experimental-strip-types","--max-old-space-size=64",argv[5],argv[2],argv[7],NULL};
+-      execv(argv[4],args);_exit(92);
++    /* All preparation is in the admitted parent, not a post-fork child.
++     * Generic fork/clone policy is unchanged. The only new native launch is
++     * VM|VFORK|INTO_CGROUP -> syscall-only trampoline -> pinned execveat. */
++    int runtime416=r416_seal_image_limit(argv[4],
++      "0adde40d1b7dfa57c8bc83cbc319758c3ec6ebba21363bb2fa752ea6b267ad1b",256*1024*1024);
++    int channel416=fcntl(pair[1],F_DUPFD_CLOEXEC,24);
++    char owner_group[4096];
++    int owner_path_bytes416=snprintf(owner_group,sizeof(owner_group),"%s/owner",run);
++    need(owner_path_bytes416>0&&owner_path_bytes416<(int)sizeof(owner_group),"owner-cgroup-path");
++    int owner_cgroup416=open(owner_group,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
++    need(runtime416>=24&&channel416>=24&&owner_cgroup416>=0,"owner-exec-pinned-inputs");
++    char root_env416[4160],preload_env416[4160],tmp_env416[4160];
++    need(snprintf(root_env416,sizeof(root_env416),"RAHAL_A27_ROOT=%s",run)<(int)sizeof(root_env416)&&
++      snprintf(preload_env416,sizeof(preload_env416),"LD_PRELOAD=%s",argv[6])<(int)sizeof(preload_env416)&&
++      snprintf(tmp_env416,sizeof(tmp_env416),"TMPDIR=%s",argv[3])<(int)sizeof(tmp_env416),
++      "owner-bounded-exec-environment");
++    char *environment416[128];unsigned environment_count416=0;size_t environment_bytes416=0;
++    for(char **v=environ;*v;v++){
++      size_t bytes416=strnlen(*v,8192);
++      need(bytes416<8192&&environment_bytes416<=65536-bytes416,"owner-environment-byte-bound");
++      environment_bytes416+=bytes416;
++      if(!strncmp(*v,"RAHAL_A27_SOCKET=",17)||!strncmp(*v,"RAHAL_A27_ROOT=",15)||
++        !strncmp(*v,"LD_PRELOAD=",11)||!strncmp(*v,"TMPDIR=",7))continue;
++      need(environment_count416<122,"owner-environment-cardinality");
++      environment416[environment_count416++]=*v;
+     }
+-    close(pair[1]);close(nativeHost415);close(extension415);
++    environment416[environment_count416++]="RAHAL_A27_SOCKET=20";
++    environment416[environment_count416++]=root_env416;
++    environment416[environment_count416++]=preload_env416;
++    environment416[environment_count416++]=tmp_env416;
++    environment416[environment_count416]=NULL;
++    char *owner_args416[]={argv[4],"--experimental-strip-types","--max-old-space-size=64",
++      argv[5],argv[2],argv[7],NULL};
++    int owner_descriptors416[4]={channel416,nativeHost415,extension415,support416};
++    pid_t owner=r416_actor_exec(owner_cgroup416,runtime416,owner_args416,environment416,
++      owner_descriptors416);
++    need(owner>0,"A416_NARROW_CLONE3_EXEC_REQUIRES_KERNEL_CGROUP_AND_TRACE_QUALIFICATION");
++    need(!close(owner_cgroup416)&&!close(runtime416)&&!close(channel416),"owner-launch-input-release");
++    close(pair[1]);close(nativeHost415);close(extension415);close(support416);
+     A27Message m;int fds[3];unsigned n=0;
+     need(!a27_recv(pair[0],&m,fds,&n)&&m.owner==owner,"owner-private-handoff");
+     if(m.type==A403_PRELEASE_SOURCE_CONTROL){
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionOwnerA26.node.c b/artifacts/rahal/lib/rawEvidence/persistence/inspectionOwnerA26.node.c
+index 86796043fbde8c924fb44527d644747c0a20c4d4..a5c627366b646d13e559625f06089625d7f29cd5 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionOwnerA26.node.c
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionOwnerA26.node.c
+@@ -5,6 +5,7 @@
+ #define NAPI_MODULE(name,function)
+ #include "inspectionAddressSpace.node.c"
+ #undef NAPI_MODULE
++#include "loadedImageA415.node.h"
+ static int control(const char *dir,const char *name,uint64_t value){
+   char path[4096],b[64];int n=snprintf(path,sizeof(path),"%s/%s",dir,name);
+   if(n<=0||(size_t)n>=sizeof(path))return -1;
+@@ -54,6 +55,8 @@ static napi_value exact_as(napi_env env,napi_callback_info info){
+   return o;
+ }
+ NAPI_MODULE_INIT(){
++  if(!r415_loaded_image((const void *)NAPI_MODULE_INITIALIZER))
++    return fail(env,"A416_OWNER_SUPPORT_BACKING_NOT_PINNED");
+   init(env,exports);
+   napi_property_descriptor p[]={{"bound",0,bound,0,0,0,napi_default,0},{"exactAS",0,exact_as,0,0,0,napi_default,0}};
+   return napi_define_properties(env,exports,2,p)==napi_ok?exports:0;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionRunA27.node.py b/artifacts/rahal/lib/rawEvidence/persistence/inspectionRunA27.node.py
+index cce2d018a46712b92e0735742df7fc32471677b6..f9ceb8948524ed2cb30b20284255aa98e35833aa 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/inspectionRunA27.node.py
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionRunA27.node.py
+@@ -54,8 +54,9 @@ assert hashlib.sha256(DATA).hexdigest() == M["a27"]["broker"]["sha256"]
+ # before creating case directories/cgroups or launching any actor. Older
+ # manifests are not silently treated as an image/loader authorization.
+ IMAGES = M.get("a415", {}).get("nativeImages")
+-assert isinstance(IMAGES, dict) and set(IMAGES) == {"host", "extension"}, "A415_NATIVE_IMAGE_CONTRACT_REQUIRED"
++assert isinstance(IMAGES, dict) and set(IMAGES) == {"host", "extension", "ownerSupport"}, "A416_NATIVE_IMAGE_CONTRACT_REQUIRED"
+ assert IMAGES["host"] == M["a29"]["host"], "A415_NATIVE_HOST_PAIR_MISMATCH"
++assert IMAGES["ownerSupport"] == M["a27"]["ownerSupport"], "A416_OWNER_SUPPORT_IMAGE_MISMATCH"
+ for image in IMAGES.values():
+     assert isinstance(image, dict) and set(image) == {"path", "sha256"}
+     assert pathlib.Path(image["path"]).is_absolute() and len(image["sha256"]) == 64
+@@ -134,7 +135,8 @@ env = {"LD_LIBRARY_PATH": str(NODE.parent), "PATH": os.environ["PATH"], "RAHAL_A
+ command = ["/proc/self/fd/10", "--bootstrap", str(ROOT), str(STAGE), str(NODE), str(P / "inspectionActualA27.node.ts"),
+            M["artifacts"]["lease"]["path"], NAME, str(child_control.fileno()),
+            IMAGES["host"]["path"], IMAGES["host"]["sha256"],
+-           IMAGES["extension"]["path"], IMAGES["extension"]["sha256"]]
++           IMAGES["extension"]["path"], IMAGES["extension"]["sha256"],
++           IMAGES["ownerSupport"]["path"], IMAGES["ownerSupport"]["sha256"]]
+ if TRACE28:
+     command = [TRACE28, str(CASE / "trace28"), str(ROOT / "broker"), "clean:fd:10",
+                M["a27"]["broker"]["sha256"], str(NODE), *command[1:]]
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/localStorageA40.node.h b/artifacts/rahal/lib/rawEvidence/persistence/localStorageA40.node.h
+index ee3eb495ebf3a5cd57a27c5e957be5564b7a8fd8..2d0df9f8699ad76261149b1c90c5de1d443c5f67 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/localStorageA40.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/localStorageA40.node.h
+@@ -25,9 +25,11 @@ typedef struct {
+   uint64_t reservation,sourceToken,generation,epoch,dev,ino,mount,maximum,rounded;
+   uint64_t plannedOffset,plannedLength,copiedBytes;unsigned copyInFlight;
+   int fd;unsigned category,state;char name[80];
+-  /* A415: durable synchronous RPC ownership. One independent open reference
+-   * per object in this profile. A second connection is refused, not aliased
+-   * through dup(). Zero is never an external reservation or reclaim receipt. */
++  /* Durable synchronous RPC ownership. A416 interprets rpcConnection as
++   * retained reference COUNT. Each runtime reference has its own fresh OFD
++   * and ticket ID; one in-flight operation/object is journaled at a time.
++   * Recovery never reconstitutes authority from this field under either
++   * the older single-ID or newer count interpretation. */
+   uint64_t rpcConnection,rpcTicket,rpcCleanup;
+   uint32_t rpcOperation,rpcState,rpcResult,rpcDirty;
+   int64_t rpcObserved;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/namespaceJournalA402.node.h b/artifacts/rahal/lib/rawEvidence/persistence/namespaceJournalA402.node.h
+index 0afac0df9d54df1137c009bdef674615d3ae78ed..ae9ca5ba861b59bc9ebb4346115821dd4c96da2d 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/namespaceJournalA402.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/namespaceJournalA402.node.h
+@@ -6,6 +6,7 @@
+ #define RAHAL_NAMESPACE_JOURNAL402
+ #include <stddef.h>
+ #include "localStorageA40.node.h"
++#include "journalCompatibilityA416.node.h"
+ typedef struct {
+   /* Version 2 binds R40LocalObject's durable RPC fields. No implicit v1
+    * recovery translation or mutation is authorized by a size mismatch. */
+@@ -15,6 +16,28 @@ typedef struct {
+   unsigned phases[R40_LOCAL_SLOTS];
+   char sha[65];
+ } R402NamespaceImage;
++/* Separate finite decoder arena, never used by a writer. Its resource cost
++ * remains part of the unclosed whole-engine manifest, not free headroom. */
++static inline int r416_namespace_decode(int fd,R402NamespaceImage *out){
++ static R416LegacyNamespace legacy;
++ struct stat st;if(!out||fstat(fd,&st))return R416_JOURNAL_INVALID;
++ if(st.st_size==(off_t)sizeof(*out)){
++  return r416_journal_read(fd,out,sizeof(*out),offsetof(R402NamespaceImage,sha),
++   0x41343032,2,0)?R416_JOURNAL_V2:R416_JOURNAL_INVALID;
++ }
++ if(st.st_size!=(off_t)sizeof(legacy)||
++   !r416_journal_read(fd,&legacy,sizeof(legacy),offsetof(R416LegacyNamespace,sha),
++     0x41343032,1,1))return R416_JOURNAL_INVALID;
++ memset(out,0,sizeof(*out));
++ memcpy(out,&legacy,offsetof(R416LegacyNamespace,objects));
++ for(unsigned i=0;i<R40_LOCAL_SLOTS;i++)r416_legacy_object(&legacy.objects[i],&out->objects[i]);
++ memcpy(out->phases,legacy.phases,sizeof(out->phases));
++ r416_inventory_quarantine(&out->ledger,out->objects,out->phases);
++ /* This normalized inventory deliberately retains version 1 and its old
++  * digest. It is NOT a v2 authenticated image and cannot be written back. */
++ memcpy(out->sha,legacy.sha,65);
++ return R416_JOURNAL_V1_INVENTORY;
++}
+ static inline int r402_journal_slot(R40Local *l,unsigned slot){
+   struct stat st;struct statx x={0};
+   R39Obligation *o=r39_find(l->issuer,l->journalReservations[slot]);
+@@ -74,21 +97,18 @@ static inline int r402_namespace_recover(R40Local *l,R402NamespaceImage *out){
+   if(!l->initialized||!out)return 0;
+   R402NamespaceImage image[2];
+   for(unsigned i=0;i<2;i++){
+-    if(l->journalFds[i]<0||!r39_io(l->journalFds[i],&image[i],sizeof(image[i]),0))return 0;
+-    char hash[65];A24Sha h;a24sha_init(&h);
+-    a24sha_update(&h,(const unsigned char *)&image[i],offsetof(R402NamespaceImage,sha));a24sha_final(&h,hash);
+-    if(image[i].magic!=0x41343032||image[i].version!=2||!image[i].sequence||
++    if(l->journalFds[i]<0||!r416_namespace_decode(l->journalFds[i],&image[i]))return 0;
++    if(!image[i].sequence||
+       image[i].epoch!=l->journalEpoch||image[i].rootDev!=l->dev||image[i].rootIno!=l->ino||
+-      image[i].rootMount!=l->mount||memcmp(hash,image[i].sha,65))return 0;
++      image[i].rootMount!=l->mount)return 0;
+   }
+   if(image[0].sequence==image[1].sequence||
+     (image[0].sequence>image[1].sequence?image[0].sequence-image[1].sequence:
+       image[1].sequence-image[0].sequence)!=1)return 0;
+-  *out=image[image[1].sequence>image[0].sequence];out->ledger.guardian=-1;
+-  for(unsigned i=0;i<R39_SLOTS;i++)if(out->ledger.obligations[i].state==R39_HELD)
+-    out->ledger.obligations[i].state=R39_QUARANTINED;
+-  for(unsigned i=0;i<R40_LOCAL_SLOTS;i++)if(out->objects[i].state){
+-    out->objects[i].state=R39_QUARANTINED;out->phases[i]=R402_QUARANTINED;out->objects[i].fd=-1;
+-  }return 1;
++  unsigned latest=image[1].sequence>image[0].sequence;
++  if(image[latest].version<image[!latest].version)return 0; /* format rollback */
++  *out=image[latest];
++  r416_inventory_quarantine(&out->ledger,out->objects,out->phases);
++  return 1;
+ }
+ #endif
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/pinnedImageA415.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/pinnedImageA415.node.ts
+index 5b0a9b7908e9a500ffa47314d9fe0864f09611f6..667419594a071799db4447377826857cace2495b 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/pinnedImageA415.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/pinnedImageA415.node.ts
+@@ -7,7 +7,9 @@ import {isAbsolute} from 'node:path';
+ import {createHash} from 'node:crypto';
+ 
+ export const IMAGE_MAX415=16*1024*1024;
+-const BLOCK415=65536,MAX_PINS415=2;
++// Host, Reader and Owner-support occupy three explicit process-lifetime
++// slots. Increasing this arena does NOT make its R3 costs accepted.
++const BLOCK415=65536,MAX_PINS415=3;
+ export type PinnedImage415=Readonly<{
+   source:string;digest:string;fd:number;loaderPath:string;bytes:number;
+   device:string;inode:string;
+@@ -31,12 +33,12 @@ export function pinImage415(path:string,digest:string):PinnedImage415{
+   occupied++;
+   let fd=-1,retained=false;
+   try{
+-    const inherited=/^\/proc\/self\/fd\/(21|22)$/.exec(path);
++    const inherited=/^\/proc\/self\/fd\/(21|22|23)$/.exec(path);
+     if(inherited)fd=Number(inherited[1]); // already pinned by native parent
+     else{
+       if(realpathSync(path)!==path)throw new Error('A415_IMAGE_CANONICAL_PATH_REQUIRED');
+       // libuv's fs-open path owns close-on-exec; O_CLOEXEC is not an exposed
+-      // node:fs constant. The native parent separately maps inherited 21/22.
++      // node:fs constant. The native parent separately maps inherited 21..23.
+       fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+     }
+     const a=fstatSync(fd,{bigint:true});
+@@ -61,7 +63,7 @@ export function pinImage415(path:string,digest:string):PinnedImage415{
+     pins.set(key,{image,identity:a});retained=true;return image;
+   }finally{
+     if(!retained){
+-      if(fd<0||/^\/proc\/self\/fd\/(21|22)$/.test(path))occupied--;
++      if(fd<0||/^\/proc\/self\/fd\/(21|22|23)$/.test(path))occupied--;
+       else{
+         // A failed close is uncertain; keep its slot charged. Never retry.
+         closeSync(fd);occupied--;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/resourceEnvelopeA40.node.h b/artifacts/rahal/lib/rawEvidence/persistence/resourceEnvelopeA40.node.h
+index e6893bf4ff2e923e864f1351674aff9d38912387..38c44368c7c40cd8815fe9ef6a9847a68207cd75 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/resourceEnvelopeA40.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/resourceEnvelopeA40.node.h
+@@ -42,6 +42,7 @@ static inline int r40_hash(const char *s){
+   }return s[64]==0&&nonzero;
+ }
+ static inline int r40_evaluate(const R40Manifest *m,R40Evaluation *out){
++  if(!out)return R39_BAD_STATE;
+   memset(out,0,sizeof(*out));out->result=R39_CAPACITY_UNKNOWN;
+   if(!m||!m->terms||!m->count||m->count>R40_TERMS)return out->result;
+   /* Validate every term even when global evidence is incomplete, so the
+@@ -52,12 +53,16 @@ static inline int r40_evaluate(const R40Manifest *m,R40Evaluation *out){
+     if(!t->id||!t->source||!t->function||!t->allocator||!t->admission||!t->destructor||
+       !*t->id||!*t->source||!*t->function||!*t->allocator||!*t->admission||!*t->destructor||
+       t->domain>=R39_DOMAINS||t->category>=R39_CATEGORIES||!t->phases||(t->phases&~255U)||
+-      out->missingEvidence||!r40_hash(t->sourceHash))return out->result;
++      out->missingEvidence||t->evidence!=R40_ALL||!t->instances||!t->actors||
++      (!t->payload&&!t->metadata)||!r40_hash(t->sourceHash))return out->result;
+     for(unsigned j=0;j<i;j++)if(!strcmp(t->id,m->terms[j].id)){
+       out->result=R39_BAD_STATE;return out->result;
+     }
+   }
+-  if(!m->inventoryComplete||!m->fixedEvidence||!m->hardCeiling)return out->result;
++  /* A partial mask is not complete evidence. Unknown fixed/runtime/kernel
++   * costs must not collapse to zero, even for a syntactically valid table. */
++  if(m->inventoryComplete!=1||m->fixedEvidence!=R40_ALL||!m->fixedRuntime||
++    !m->fixedMetadata||!m->headroom||!m->hardCeiling)return out->result;
+   uint64_t fixed;
+   if(!r40_add(m->fixedRuntime,m->fixedMetadata,&fixed)||!r40_add(fixed,m->headroom,&fixed)){
+     out->result=R39_OVER_LIMIT;return out->result;
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/scratchRegistryA30.node.h b/artifacts/rahal/lib/rawEvidence/persistence/scratchRegistryA30.node.h
+index 7cbd9c80c0d2a4b0c40d1b2b68fbbf8e20b73432..68ad529ca73a374f7d93301d81cf2e7b1a954de7 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/scratchRegistryA30.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/scratchRegistryA30.node.h
+@@ -6,32 +6,10 @@
+ #define RAHAL_SCRATCH_REGISTRY_A30
+ #define A30_REGISTRY ".a30-scratch-registry"
+ #define A30_REGISTRY_TMP ".a30-scratch-registry.pending"
+-#define A30_OBJECTS 4
+-#include "scratchProgressA34.node.h"
++#include "scratchRegistryLayoutA416.node.h"
+ #ifndef A30_TEST_POINT
+ #define A30_TEST_POINT(name) phase_event(name)
+ #endif
+-typedef struct {
+-  uint64_t dev,ino,mount,uid,gid,mode,links,initialSize;
+-} A30Identity;
+-typedef struct {
+-  A30Identity identity;
+-  char name[32],operation[24],role[32],finalDigest[65];
+-  pid_t creator;uint64_t creatorStart;
+-  unsigned openedFd,state; /* 1=live, 2=durable unlink intent, 3=unlinked */
+-  A34Progress progress34;
+-} A30Object;
+-typedef struct {
+-  uint32_t magic,version,count,removed;
+-  uint64_t sourceDev,sourceIno,ownerStart;
+-  pid_t owner;
+-  A30Identity parent,root;
+-  unsigned rootOpenedFd,parentOpenedFd;
+-  char rootOperation[24],rootRole[32];
+-  char name[96];
+-  A30Object objects[A30_OBJECTS];
+-  unsigned lifecycle34;uint64_t transition34;
+-} A30Registry;
+ static A30Registry registry30;
+ /* Never rewrite an incompatible, truncated or not-yet-validated recovery
+  * record merely because its first word happened to contain the magic. */
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/sealedImageA415.node.h b/artifacts/rahal/lib/rawEvidence/persistence/sealedImageA415.node.h
+index e8e2a178a38d1aea33791ab14ae640b0fac0e670..868ef10b85f680ed3d7b52eda458f12fd1798416 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/sealedImageA415.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/sealedImageA415.node.h
+@@ -19,7 +19,8 @@ static inline int r415_image_stat_same(const struct stat *a,const struct stat *b
+   a->st_mtim.tv_sec==b->st_mtim.tv_sec&&a->st_mtim.tv_nsec==b->st_mtim.tv_nsec&&
+   a->st_ctim.tv_sec==b->st_ctim.tv_sec&&a->st_ctim.tv_nsec==b->st_ctim.tv_nsec;
+ }
+-static inline int r415_seal_image(const char *path,const char *expected){
++static inline int r416_seal_image_limit(const char *path,const char *expected,off_t maximum){
++ if(maximum<64||maximum>256*1024*1024)return -1;
+  if(!path||path[0]!='/'||!expected||strlen(expected)!=64)return -1;
+  for(unsigned i=0;i<64;i++)
+   if(!((expected[i]>='0'&&expected[i]<='9')||(expected[i]>='a'&&expected[i]<='f')))return -1;
+@@ -29,7 +30,7 @@ static inline int r415_seal_image(const char *path,const char *expected){
+  struct stat a,b;unsigned char block[65536];char digest[65];A24Sha sha;
+  if(fd<0)return -1;
+  if(fstat(fd,&a)||!S_ISREG(a.st_mode)||a.st_uid!=geteuid()||a.st_nlink!=1||
+-   a.st_size<64||a.st_size>R415_IMAGE_MAX)goto fail;
++   a.st_size<64||a.st_size>maximum)goto fail;
+  sealed=memfd_create("rahal-native-image415",MFD_CLOEXEC|MFD_ALLOW_SEALING);
+  if(sealed<0)goto fail;
+  a24sha_init(&sha);
+@@ -58,4 +59,7 @@ fail:
+   * process resource envelope until independent teardown. No close retry. */
+  return -1;
+ }
++static inline int r415_seal_image(const char *path,const char *expected){
++ return r416_seal_image_limit(path,expected,R415_IMAGE_MAX);
++}
+ #endif
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/sourcePolicyA40.node.h b/artifacts/rahal/lib/rawEvidence/persistence/sourcePolicyA40.node.h
+index 9fce2bd36b326e6ca3eaa4b781490b7153d12df1..782936b94741fd31f95b1bbe64b4bca736c480c6 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/sourcePolicyA40.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/sourcePolicyA40.node.h
+@@ -42,6 +42,9 @@ static R40Term production_terms40[]={
+   TERM40("TraceWireArenas35","runtimeClosureA28.node.ts","collectCurrentRuntime28","Buffer/decoder","65535 wire event cap and native admission","wire/decoder release",131071,0),
+   TERM40("GuardianLedger39","resourceAdmissionA39.node.h","r39_init","native fixed ledger","engine_admit39","Guardian destruction",sizeof(R39Ledger),0),
+   TERM40("GuardianJournal39","bootstrapJournalA403.node.h","r403_record_for","single static bootstrap workspace (including embedded snapshot copies)","engine_admit39","Guardian reap plus independently proven backing release",R403_NATIVE_WORKSPACE_BYTES,0),
++  TERM40("GuardianExec416","actorExecA416.node.h","r416_actor_exec","static trampoline stack; clone FD/sighand/kernel objects; runtime sealed copy","engine_admit39","exec/actor reap plus independently verified backing release",65536,0),
++  TERM40("JournalCompatibility416","journalCompatibilityA416.node.h","r416_journal_read","static v1 decoder arenas and normalized inventory","engine_admit39","Guardian teardown and retained accounting disposition",0,0),
++  TERM40("OwnerSupportPin416","pinnedImageA415.node.ts","pinImage415","third sealed DSO FD, bounded streaming buffer, V8 pin metadata","engine_admit39","process lifetime plus verified DSO/backing release",0,0),
+ };
+ #undef TERM40
+ #include "sourceBindingA403.node.h"

@@ -1,0 +1,1000 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianAnchorA413.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/guardianAnchorA413.node.ts
+index ff17ea4020c35e6fea1fbecf74afc09f526cc949..5f4bc83a5e912ff21773a77f19b3b27b263aaf38 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianAnchorA413.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianAnchorA413.node.ts
+@@ -21,7 +21,11 @@ export function registerGuardianAnchor413(path:string,digest:string):void{
+   if(state!=='unused')throw new Error('A413_SINGLE_REGISTRATION_ANCHOR_OR_QUARANTINE');
+   const image=pinImage415('/proc/self/fd/22',digest);
+   state='loading';
+-  let failure:unknown;
++  let failed=false,failure:unknown;
++  const record=(error:unknown)=>{
++    failure=failed?new AggregateError([failure,error],'A413_ANCHOR_CLEANUP_FAILED'):error;
++    failed=true;
++  };
+   try{
+     retained=new Database(':memory:',{
+       allowExtension:true,defensive:true,enableDoubleQuotedStringLiterals:false,
+@@ -31,16 +35,17 @@ export function registerGuardianAnchor413(path:string,digest:string):void{
+     retained.loadExtension(image.loaderPath,'sqlite3_catalogreader28_init');
+     verifyPin415(image);
+     retained.enableLoadExtension(false);
+-  }catch(error){failure=error;}
++  }catch(error){record(error);}
+   // Even failed initialization must attempt disable and close. Never create
+   // a second anchor after uncertainty, and never substitute a file database.
+   if(retained){
+-    try{retained.enableLoadExtension(false);}catch(error){failure??=error;}
+-    try{retained.close();retained=undefined;}catch(error){failure??=error;}
++    try{retained.enableLoadExtension(false);}catch(error){record(error);}
++    try{retained.close();retained=undefined;}catch(error){record(error);}
+   }
+-  if(failure!==undefined||retained){
++  if(failed||retained){
+     state='quarantined';
+-    throw failure??new Error('A413_ANCHOR_CLOSE_UNCERTAIN');
++    if(failed)throw failure;
++    throw new Error('A413_ANCHOR_CLOSE_UNCERTAIN');
+   }
+   // A permanent extension image is still a charged process-lifetime DSO.
+   // This state does not grant application admission or release capacity.
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianGrantPolicyA417.node.h b/artifacts/rahal/lib/rawEvidence/persistence/guardianGrantPolicyA417.node.h
+index 0b0f908d4b772391aaeb5abe67d0a9b6dc2ba25b..ec6276a709d9f31291f59917ffc4dda91afaea61 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/guardianGrantPolicyA417.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianGrantPolicyA417.node.h
+@@ -39,7 +39,13 @@ static inline int r417_grant_operation(unsigned acquired,unsigned flags,
+  /* SIZE_HINT is optional: let the physical endpoint acknowledge its exact
+   * SQLITE_NOTFOUND result through AFTER/settlement, rather than converting
+   * unsupported preallocation into an invented SQLITE_FULL before a ticket. */
+- if(q->object==R405_VFS_HINT)return q->flags?SQLITE_AUTH:SQLITE_OK;
++ if(q->object==R405_VFS_HINT){
++  if(q->flags)return SQLITE_AUTH;
++  /* An extent request is still a write capability, even when the current
++   * physical endpoint only returns NOTFOUND. Do not mint a growth ticket
++   * for the read-only role used by same-engine Backup's original MAIN. */
++  return flags&SQLITE_OPEN_READWRITE?SQLITE_OK:SQLITE_READONLY;
++ }
+  /* VFSNAME's bounded byte response is not a file extent. It uses the same
+   * full-range ticket state machine, but must not fall into scalar length=0. */
+  if(q->object==R409_VFS_CONTROL&&q->flags==SQLITE_FCNTL_VFSNAME)
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianNamespaceLifetime.node.test.c b/artifacts/rahal/lib/rawEvidence/persistence/guardianNamespaceLifetime.node.test.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..bd2ebd5501dd04f3532f257230693f346cf6a5a7
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianNamespaceLifetime.node.test.c
+@@ -0,0 +1,24 @@
++/* Include actual production definitions, but never launch the Guardian main,
++ * initialize a provider, open SQLite, fork, or touch a filesystem. */
++#define main rahal_guardian_entry_not_executed
++#include "inspectionGuardianA27.node.c"
++#undef main
++int main(void){
++ R40Local local={.initialized=1,.root=812,.sequence=29,.namespaceId=37,
++  .namespaceGeneration=7,.namespaceEpoch=5,.journalReady=1};
++ local.objects[2]=(R40LocalObject){.fd=813,.reservation=31,.generation=19,
++   .state=R39_QUARANTINED};
++ R40Local before=local;R40FilePlan plans[10]={{0}};
++ unsigned selected=0,passed=0;
++ selected++;
++ if(r40_local_init(&local,NULL,-1,plans)==R39_BAD_STATE&&
++   !memcmp(&local,&before,sizeof(local)))passed++;
++ selected++;
++ if(r40_local_init(NULL,NULL,-1,plans)==R39_BAD_STATE)passed++;
++ selected++;
++ if(r40_local_init(&local,NULL,-1,NULL)==R39_BAD_STATE&&
++   !memcmp(&local,&before,sizeof(local)))passed++;
++ printf("selected=%u passed=%u failed=%u skipped=0 cancelled=0\n",
++  selected,passed,selected-passed);
++ return passed!=selected;
++}
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/guardianReadonlyGrant.node.test.c b/artifacts/rahal/lib/rawEvidence/persistence/guardianReadonlyGrant.node.test.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..8aedf4e38a236086e387ccabd05018395e779f09
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/guardianReadonlyGrant.node.test.c
+@@ -0,0 +1,47 @@
++/* Pure policy regression: no SQLite engine linkage, opens or native actors. */
++#include <stdint.h>
++#include <stdio.h>
++#include "guardianGrantPolicyA417.node.h"
++static unsigned selected,passed;
++static int check(int actual,int expected,const char *name){
++ selected++;
++ if(actual!=expected){
++  fprintf(stderr,"FAIL %s: actual=%d expected=%d\n",name,actual,expected);return 0;
++ }
++ passed++;return 1;
++}
++int main(void){
++ R415Frame q={0};int ok=1;
++ q.object=R405_VFS_HINT;q.length=4096;
++ ok&=check(r417_grant_operation(R405_VFS_OPEN,SQLITE_OPEN_READONLY,4,0,&q),
++  SQLITE_READONLY,"original MAIN cannot mint size-hint growth ticket");
++ ok&=check(r417_grant_operation(R405_VFS_OPEN,SQLITE_OPEN_READWRITE,4,0,&q),
++  SQLITE_OK,"authorized Scratch keeps optional size hint");
++ q.flags=1;
++ ok&=check(r417_grant_operation(R405_VFS_OPEN,SQLITE_OPEN_READWRITE,4,0,&q),
++  SQLITE_AUTH,"unknown hint flags");
++ q.flags=0;q.length=-1;
++ ok&=check(r417_grant_operation(R405_VFS_OPEN,SQLITE_OPEN_READWRITE,4,0,&q),
++  SQLITE_AUTH,"negative extent");
++ q.length=4096;q.offset=1;
++ ok&=check(r417_grant_operation(R405_VFS_OPEN,SQLITE_OPEN_READWRITE,4,0,&q),
++  SQLITE_AUTH,"size hint must start at zero");
++ q.offset=0;q.object=R405_VFS_WRITE;
++ ok&=check(r417_grant_operation(R405_VFS_OPEN,SQLITE_OPEN_READONLY,4,0,&q),
++  SQLITE_READONLY,"original MAIN write denied");
++ q.object=R405_VFS_TRUNCATE;
++ ok&=check(r417_grant_operation(R405_VFS_OPEN,SQLITE_OPEN_READONLY,4,0,&q),
++  SQLITE_READONLY,"original MAIN truncate denied");
++ q.object=R409_VFS_READ;
++ ok&=check(r417_grant_operation(R405_VFS_OPEN,SQLITE_OPEN_READONLY,4,0,&q),
++  SQLITE_OK,"read-only source still useful for Backup reads");
++ ok&=check(r417_grant_operation(R405_VFS_OPEN,SQLITE_OPEN_READWRITE,4,0,&q),
++  SQLITE_OK,"Scratch still supports read");
++ q.object=R405_VFS_HINT;
++ ok&=check(r417_grant_operation(R405_VFS_OPEN,SQLITE_OPEN_READWRITE,-1,0,&q),
++  SQLITE_AUTH,"no extent ticket before physical open");
++ ok&=check(r417_grant_operation(R405_VFS_OPEN,SQLITE_OPEN_READWRITE,4,1,&q),
++  SQLITE_AUTH,"no extent ticket after close");
++ printf("selected=%u passed=%u failed=%u skipped=0 cancelled=0\n",selected,passed,selected-passed);
++ return !ok;
++}
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionAsyncCleanup.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionAsyncCleanup.node.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ca491b7b78a5644436a1325dbdea2b4383420bea
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionAsyncCleanup.node.ts
+@@ -0,0 +1,21 @@
++/**
++ * Inspection-owned async lifetime. Await use before cleanup; a synchronous
++ * finally or withInspectionCleanup would close a live sqlite.backup source.
++ * This is not an Owner Close, reservation release or native closure proof.
++ */
++export async function withInspectionAsyncCleanup<T>(
++  use: () => T | PromiseLike<T>, cleanup: () => void | PromiseLike<void>,
++): Promise<T> {
++  let result: T;
++  try {
++    result = await use();
++  } catch (primary) {
++    try { await cleanup(); }
++    catch (secondary) {
++      throw new AggregateError([primary, secondary], 'V2_INSPECTION_CLEANUP_FAILED');
++    }
++    throw primary;
++  }
++  await cleanup();
++  return result;
++}
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/inspectionFailure.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/inspectionFailure.node.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..787eb4b33d1cb4eb01eb042597aef06ed747c577
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/inspectionFailure.node.ts
+@@ -0,0 +1,143 @@
++/**
++ * Diagnostic-only IPC. This cannot attest to close, actor death, custody or
++ * release. Limits bound this new envelope, not Node/IPC/whole-engine memory.
++ * Incomplete diagnostics explicitly refuse; they never become a clean denial.
++ */
++export type InspectionFailureNode =
++  | {kind:'error';name:string;message:string;code?:string;cause?:number;errors?:number[]}
++  | {kind:'value';type:'undefined'|'null'|'string'|'number'|'boolean'|'bigint';value?:string}
++  | {kind:'unavailable';reason:string};
++export type InspectionFailureEnvelope = Readonly<{
++  format:'RAHAL_INSPECTION_FAILURE_1';complete:boolean;root:number;nodes:InspectionFailureNode[];
++}>;
++// Engineering diagnostic ceilings, NOT source-derived allocation admission.
++const MAX_NODES=64,MAX_TEXT_BYTES=16384;
++export function inspectionFailureEnvelope(failure:unknown):InspectionFailureEnvelope {
++  const nodes:InspectionFailureNode[]=[],seen=new Map<object,number>();
++  let complete=true,textBytes=0;
++  const unavailable=(reason:string)=>{
++    complete=false;
++    const at=nodes.length;
++    nodes.push({kind:'unavailable',reason});
++    return at;
++  };
++  const text=(value:unknown):string=>{
++    if(typeof value!=='string')throw new Error('NON_DATA_ERROR_TEXT');
++    if(Buffer.byteLength(value,'utf8')>MAX_TEXT_BYTES-textBytes)throw new Error('TEXT_BOUND');
++    textBytes+=Buffer.byteLength(value,'utf8');return value;
++  };
++  const data=(value:object,key:string)=>{
++    const descriptor=Object.getOwnPropertyDescriptor(value,key);
++    if(descriptor&&!Object.hasOwn(descriptor,'value'))throw new Error('ACCESSOR_REFUSED');
++    return descriptor;
++  };
++  const inheritedData=(value:object,key:string)=>{
++    let at:object|null=value;
++    for(let n=0;at!==null&&n<MAX_NODES;n++,at=Object.getPrototypeOf(at)){
++      const descriptor=data(at,key);if(descriptor)return descriptor;
++    }
++    if(at!==null)throw new Error('PROTOTYPE_BOUND');
++    return undefined;
++  };
++  const visit=(value:unknown):number=>{
++    if(value!==null&&typeof value==='object'){
++      const prior=seen.get(value);if(prior!==undefined)return prior;
++    }
++    // Reserve one last node for an explicit overflow refusal.
++    if(nodes.length>=MAX_NODES-1){
++      if(nodes.length===MAX_NODES-1)return unavailable('NODE_BOUND');
++      complete=false;return MAX_NODES-1;
++    }
++    if(value instanceof Error){
++      const at=nodes.length;seen.set(value,at);
++      nodes.push({kind:'unavailable',reason:'INCOMPLETE_ERROR'});
++      try{
++        const message=inheritedData(value,'message'),name=inheritedData(value,'name'),code=inheritedData(value,'code');
++        const node:InspectionFailureNode={kind:'error',
++          name:text(name?name.value:'Error'),message:text(message?message.value:'')};
++        nodes[at]=node;
++        if(code)node.code=text(code.value);
++        const cause=data(value,'cause');if(cause)node.cause=visit(cause.value);
++        if(value instanceof AggregateError){
++          const errors=data(value,'errors')?.value;
++          if(!Array.isArray(errors)||errors.length>MAX_NODES-nodes.length)
++            throw new Error('CHILD_BOUND');
++          node.errors=[];
++          for(let i=0;i<errors.length;i++){
++            const child=data(errors,String(i));
++            if(!child)throw new Error('SPARSE_CHILDREN');
++            node.errors.push(visit(child.value));
++          }
++        }
++      }catch{
++        complete=false;nodes[at]={kind:'unavailable',reason:'ERROR_DATA_OR_BOUND'};
++      }
++      return at;
++    }
++    let node:InspectionFailureNode;
++    if(value===null)node={kind:'value',type:'null'};
++    else if(value===undefined)node={kind:'value',type:'undefined'};
++    else if(typeof value==='string'||typeof value==='boolean'||typeof value==='number'||typeof value==='bigint'){
++      // SQLite integer domains are finite. Refuse a larger thrown BigInt
++      // BEFORE decimal conversion could allocate an unbounded string.
++      if(typeof value==='bigint'&&(value<-(1n<<63n)||value>(1n<<64n)-1n))
++        return unavailable('BIGINT_DOMAIN');
++      try{node={kind:'value',type:typeof value as 'string'|'boolean'|'number'|'bigint',value:text(String(value))};}
++      catch{return unavailable('VALUE_BOUND');}
++    }else return unavailable('UNSUPPORTED_THROWN_VALUE');
++    const at=nodes.length;nodes.push(node);return at;
++  };
++  let root:number;
++  try{root=visit(failure);}catch{root=unavailable('UNREADABLE_FAILURE');}
++  return {format:'RAHAL_INSPECTION_FAILURE_1',complete,root,nodes};
++}
++
++/** Backward-compatible fixture message, derived only from bounded data. */
++export function inspectionFailureSummary(e:InspectionFailureEnvelope):string{
++  const root=e.nodes[e.root];
++  if(root?.kind==='error')return root.message;
++  if(root?.kind==='value')return root.value??root.type;
++  return 'V2_INSPECTOR_FAILURE_EVIDENCE_INCOMPLETE';
++}
++
++/** Retain the graph as diagnostic data, never reinterpret it as native proof.
++ * AggregateError makes existing uncertainty checks retain the lease on a
++ * remote failure, even if the child claimed that a close succeeded. */
++export class InspectionWorkerFailure extends AggregateError {
++  readonly evidence:InspectionFailureEnvelope|undefined;
++  constructor(evidence:InspectionFailureEnvelope|undefined) {
++    super([],evidence?.complete?'V2_INSPECTOR_WORKER_FAILURE':'V2_INSPECTOR_FAILURE_EVIDENCE_INCOMPLETE');
++    this.evidence=evidence;
++  }
++}
++export function inspectionWorkerFailure(value:unknown):InspectionWorkerFailure {
++  // The only producer is the inherited, source-bound worker. Nonetheless
++  // reject malformed/oversized envelopes instead of trusting caller objects.
++  try{
++    if(!value||typeof value!=='object')throw new Error();
++    const e=value as InspectionFailureEnvelope;
++    if(e.format!=='RAHAL_INSPECTION_FAILURE_1'||typeof e.complete!=='boolean'||
++      !Array.isArray(e.nodes)||!e.nodes.length||e.nodes.length>MAX_NODES||
++      !Number.isSafeInteger(e.root)||e.root<0||e.root>=e.nodes.length)throw new Error();
++    let bytes=0;
++    const index=(n:unknown)=>Number.isSafeInteger(n)&&Number(n)>=0&&Number(n)<e.nodes.length;
++    for(const n of e.nodes){
++      if(!n||typeof n!=='object')throw new Error();
++      if(n.kind==='error'){
++        for(const s of [n.name,n.message,...(n.code===undefined?[]:[n.code])]){
++          if(typeof s!=='string')throw new Error();bytes+=Buffer.byteLength(s);
++        }
++        if(n.cause!==undefined&&!index(n.cause))throw new Error();
++        if(n.errors!==undefined&&(!Array.isArray(n.errors)||n.errors.length>MAX_NODES||
++          !n.errors.every(index)))throw new Error();
++      }else if(n.kind==='value'){
++        if(!['undefined','null','string','number','boolean','bigint'].includes(n.type)||
++          (n.value!==undefined&&typeof n.value!=='string'))throw new Error();
++        if(n.value!==undefined)bytes+=Buffer.byteLength(n.value);
++      }else if(n.kind!=='unavailable'||typeof n.reason!=='string'||e.complete)throw new Error();
++      else bytes+=Buffer.byteLength(n.reason);
++      if(bytes>MAX_TEXT_BYTES+MAX_NODES*64)throw new Error();
++    }
++    return new InspectionWorkerFailure(e);
++  }catch{return new InspectionWorkerFailure(undefined);}
++}
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/integratedInspectionLifecycle.node.test.ts b/artifacts/rahal/lib/rawEvidence/persistence/integratedInspectionLifecycle.node.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d3fefd885c09f5ccee3fed40fb0dc6ed20b85320
+--- /dev/null
++++ b/artifacts/rahal/lib/rawEvidence/persistence/integratedInspectionLifecycle.node.test.ts
+@@ -0,0 +1,353 @@
++import {test} from 'node:test';
++import assert from 'node:assert/strict';
++import {readFileSync} from 'node:fs';
++import {createRequire} from 'node:module';
++import {createHash} from 'node:crypto';
++import {compileFunction,createContext} from 'node:vm';
++import {join,dirname} from 'node:path';
++import {EventEmitter} from 'node:events';
++import {withInspectionCleanup} from './inspectionCleanup.node.ts';
++import {withInspectionAsyncCleanup} from './inspectionAsyncCleanup.node.ts';
++import {inspectionFailureEnvelope,inspectionFailureSummary,inspectionWorkerFailure} from './inspectionFailure.node.ts';
++
++// Actual maintained declarations, not hand-copied implementations. SQLite,
++// native loaders, child processes and filesystems below are injected mocks.
++const ts:typeof import('typescript')=createRequire(new URL('../../../../../package.json',import.meta.url))('typescript');
++const bindings:Record<string,string>={};
++function extract(file:string,names:string[]){
++  const source=readFileSync(new URL('./'+file,import.meta.url),'utf8');
++  const tree=ts.createSourceFile(file,source,ts.ScriptTarget.Latest,true);
++  return names.map(name=>{
++    const matches=tree.statements.filter(n=>ts.isFunctionDeclaration(n)?n.name?.text===name:
++      ts.isVariableStatement(n)&&n.declarationList.declarations.some(d=>ts.isIdentifier(d.name)&&d.name.text===name));
++    assert.equal(matches.length,1,name);
++    const text=matches[0].getText(tree);
++    bindings[file+'::'+name]=createHash('sha256').update(text).digest('hex');
++    return text;
++  }).join('\n');
++}
++const storeSource=readFileSync(new URL('./storeOwnership.node.ts',import.meta.url),'utf8');
++const inspectorText=extract('storeOwnership.node.ts',['inspectV2OwnershipFixture']);
++const stagingText=extract('storeOwnership.node.ts',['withOwnedStaging']);
++const copyText=extract('storeOwnership.node.ts',['captureBytes']);
++const supervisorText=extract('storeOwnership.node.ts',['supervisedCatalog']);
++const anchorText=extract('guardianAnchorA413.node.ts',['state','installed','retained','registerGuardianAnchor413']);
++const ownerText=extract('privateConnectionA29.node.ts',['openStoreConnection29']);
++function bind<T>(text:string,name:string,dependencies:Record<string,unknown>):T{
++  const result=ts.transpileModule(text,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext},
++    reportDiagnostics:true});
++  assert.equal(result.diagnostics?.length??0,0);
++  const code=result.outputText.replace(/^export /gm,'');
++  assert.doesNotMatch(code,/\bimport\b|\brequire\s*\(/);
++  return compileFunction(code+'\nreturn '+name+';',Object.keys(dependencies),
++    {parsingContext:createContext({Error,AggregateError,Buffer})})(...Object.values(dependencies)) as T;
++}
++const insist=(value:unknown,message:string)=>{if(!value)throw new Error(message);};
++async function rejection(use:()=>unknown|Promise<unknown>){
++  let failed=false,reason:unknown;
++  try{await use();}catch(error){failed=true;reason=error;}
++  assert.equal(failed,true,'operation must fail, including false-valued reasons');return reason;
++}
++function pair(value:unknown,first:unknown,second:unknown){
++  assert.ok(value instanceof AggregateError);
++  assert.equal(value.errors.length,2);assert.equal(value.errors[0],first);assert.equal(value.errors[1],second);
++}
++for(const value of [undefined,null,false,0,'']){
++  test('async cleanup preserves false-valued rejection '+String(value),async()=>{
++    const secondary=new Error('close'),events:string[]=[];
++    const error=await rejection(()=>withInspectionAsyncCleanup(
++      ()=>{events.push('use');return Promise.reject(value);},
++      ()=>{events.push('cleanup');throw secondary;}));
++    pair(error,value,secondary);assert.deepEqual(events,['use','cleanup']);
++  });
++}
++test('async cleanup waits for use and cleanup without closing pending backup',async()=>{
++  const events:string[]=[];let complete!:(n:number)=>void,clean!:(v:void)=>void;
++  const pending=withInspectionAsyncCleanup(()=>new Promise<number>(r=>{complete=r;}),
++    ()=>{events.push('close');return new Promise<void>(r=>{clean=r;});});
++  assert.deepEqual(events,[]);complete(7);await Promise.resolve();
++  assert.deepEqual(events,['close']);let done=false;void pending.then(()=>{done=true;});
++  await Promise.resolve();assert.equal(done,false);clean();assert.equal(await pending,7);
++});
++test('async cleanup preserves cleanup-only and primary-only errors',async()=>{
++  const p=new Error('backup'),s=new Error('close');let count=0;
++  assert.equal(await rejection(()=>withInspectionAsyncCleanup(()=>{throw p;},()=>{count++;})),p);
++  assert.equal(await rejection(()=>withInspectionAsyncCleanup(()=>9,()=>{throw s;})),s);
++  assert.equal(count,1);
++});
++
++function inspector(faults:Record<string,unknown>={}){
++  const events:string[]=[],state={inspecting:false};
++  let deleted=false;
++  const step=(name:string)=>{events.push(name);if(Object.hasOwn(faults,name))throw faults[name];};
++  const lease={verify:()=>step('verify'),release:()=>step('release'),
++    scratch:{create:()=>{step('scratch-create');return '/mock/stage';},
++      clean:()=>{step('scratch-clean');deleted=true;}}};
++  const owned=bind<(closed:()=>boolean,use:(p:string)=>Promise<unknown>,done?:()=>void,n?:unknown)=>Promise<unknown>>(
++    stagingText,'withOwnedStaging',{insist,join,storeName:'catalog.sqlite',
++      lstatSync:()=>{
++        if(deleted)throw Object.assign(new Error('absent'),{code:'ENOENT'});
++        return {mode:0o700n,dev:1n,ino:2n,isDirectory:()=>true};
++      }});
++  const source={main:{bytes:16n},wal:null,shm:null};
++  const inspect=bind<(b:unknown,p:unknown,l:unknown)=>Promise<unknown>>(inspectorText,'inspectV2OwnershipFixture',{
++    fixtureState:()=>state,insist,validatePolicy:()=>step('policy'),performance:{now:()=>1},
++    acquire:()=>{step('acquire');return lease;},join,dirname,storeName:'catalog.sqlite',
++    readSourceIdentity:()=>source,inspectionResourceRequirements:()=>step('resource-check'),
++    captureBytes:()=>{step('capture');return 'same-hash';},verifyV2InspectionFileContinuity:()=>step('continuity'),
++    withOwnedStaging:owned,withInspectionAsyncCleanup,guardianSqliteUri413:(p:string,m:string)=>m+':'+p,
++    noExtensions:{},Database:class {
++      constructor(path:string){assert.equal(path,'rw:/mock/stage/catalog.sqlite');step('db-open');}
++      exec(sql:string){step(sql);}
++      close(){step('db-close');}
++    },
++    scalar:(_db:unknown,sql:string)=>{
++      step(sql);return sql.includes('mmap')?{mmap_size:0}:sql.includes('page_size')?{page_size:4}:{page_count:4};
++    },
++    verifyRuntime:()=>step('runtime'),
++    backup:async(_db:unknown,path:string,options:{progress():void})=>{
++      assert.equal(path,'rwc:/mock/stage/inspection.sqlite');options.progress();step('backup');
++      await Promise.resolve();step('backup-finished');return 4;
++    },
++    verifyV2ScratchPageEnvelope:()=>{step('envelope');return {};},
++    supervisedCatalog:async()=>{step('catalog');return {};},
++  });
++  return {events,state,run:()=>inspect({root:'/mock/source'},{
++    inspectionLeaseBudgetMs:100,inspectionLockWaitMs:1,inspectionCopyChunkBytes:4,
++    inspectionScratchAllowanceBytes:4,maxInspectionScratchBytes:128,inspectionBudgetMs:10,
++  },{})};
++}
++test('real async Inspector waits for backup, closes DB, cleans Scratch and releases last',async()=>{
++  const h=inspector();const result=await h.run() as {preserved:boolean;scratchCleaned:boolean};
++  assert.equal(result.preserved,true);assert.equal(result.scratchCleaned,true);assert.equal(h.state.inspecting,false);
++  assert.ok(h.events.indexOf('backup-finished')<h.events.indexOf('db-close'));
++  assert.ok(h.events.indexOf('db-close')<h.events.indexOf('envelope'));
++  assert.ok(h.events.indexOf('scratch-clean')<h.events.indexOf('release'));
++});
++for(const fault of ['PRAGMA trusted_schema=OFF','runtime','PRAGMA page_count','backup','backup-finished']){
++  test('real Inspector closes once and cleans Scratch after '+fault,async()=>{
++    const primary=new Error(fault),h=inspector({[fault]:primary});
++    assert.equal(await rejection(h.run),primary);
++    assert.equal(h.events.filter(e=>e==='db-close').length,1);
++    assert.equal(h.events.filter(e=>e==='scratch-clean').length,1);
++    assert.equal(h.events.filter(e=>e==='release').length,1);
++  });
++}
++for(const primary of [new Error('backup'),undefined,false]){
++  test('real Inspector retains uncertainty and full failure chain after failed DB close '+String(primary),async()=>{
++    const close=new Error('close'),h=inspector({backup:primary,'db-close':close});
++    const error=await rejection(h.run);assert.ok(error instanceof AggregateError);
++    pair(error.errors[0],primary,close);
++    assert.match(String(error.errors[1]),/V2_STAGING_CLOSE_UNCERTAIN/);
++    assert.equal(h.events.includes('scratch-clean'),false);
++    assert.equal(h.events.includes('release'),false);assert.equal(h.state.inspecting,true);
++  });
++}
++test('Scratch cleanup failure cannot erase backup failure or release lease',async()=>{
++  const p=new Error('backup'),s=new Error('Scratch'),h=inspector({backup:p,'scratch-clean':s});
++  pair(await rejection(h.run),p,s);assert.equal(h.events.includes('release'),false);
++});
++
++function anchor(faults:Record<string,unknown>={}){
++  const events:string[]=[];let disable=0;
++  const step=(name:string)=>{events.push(name);if(Object.hasOwn(faults,name))throw faults[name];};
++  return {events,run:bind<(p:string,h:string)=>void>(anchorText,'registerGuardianAnchor413',{
++    pinImage415:()=>{step('pin');return {loaderPath:'/mock/sealed'};},verifyPin415:()=>step('verify'),
++    Database:class{
++      constructor(path:string){assert.equal(path,':memory:');step('open');}
++      loadExtension(){step('load');}
++      enableLoadExtension(enabled:boolean){assert.equal(enabled,false);step('disable-'+(++disable));}
++      close(){step('close');}
++    },
++  })};
++}
++test('registration-only anchor is one-shot after confirmed close',()=>{
++  const h=anchor();h.run('mock','digest');h.run('mock','digest');
++  assert.deepEqual(h.events,['pin','open','load','verify','disable-1','disable-2','close']);
++  assert.throws(()=>h.run('other','digest'),/SINGLE_REGISTRATION/);
++});
++for(const value of [undefined,null,false,0,'',new Error('load')]){
++  test('registration quarantines every thrown value '+String(value),async()=>{
++    const h=anchor({load:value});assert.equal(await rejection(()=>h.run('mock','digest')),value);
++    assert.equal(h.events.filter(e=>e==='close').length,1);
++    assert.throws(()=>h.run('mock','digest'),/SINGLE_REGISTRATION/);
++  });
++}
++test('registration preserves load, disable and close failures in order',async()=>{
++  const p=new Error('load'),d=new Error('disable'),c=new Error('close');
++  const h=anchor({load:p,'disable-1':d,close:c});
++  const error=await rejection(()=>h.run('mock','digest'));assert.ok(error instanceof AggregateError);
++  pair(error.errors[0],p,d);assert.equal(error.errors[1],c);
++  assert.throws(()=>h.run('mock','digest'),/SINGLE_REGISTRATION/);
++});
++
++function owner(faults:Record<string,unknown>={}){
++  const events:string[]=[];
++  const step=(name:string)=>{events.push(name);if(Object.hasOwn(faults,name))throw faults[name];};
++  const native={create:()=>{step('native-create');return {};},quarantine:()=>step('quarantine'),
++    invalidate:()=>{step('invalidate');return true;},authorize:()=>0,
++    begin:()=>1,control:()=>{},controlDone:()=>{}};
++  const open=bind<(p:string)=>{begin(s:string):void;get(s:string):unknown;close():void}>(ownerText,
++    'openStoreConnection29',{
++      // Test seam only. The maintained guard is verified unchanged separately.
++      throwBeforeOpening29:()=>step('before-open'),installedNative29:{host:native},insist,
++      guardianSqliteUri413:(p:string)=>p,withInspectionCleanup,
++      AmbiguousCommitError:class extends Error{constructor(){super('AMBIGUOUS_COMMIT');}},
++      sqlite:{Database:class{
++        limits={attach:0};
++        constructor(){step('db-open');}
++        setAuthorizer(){step('authorizer');}
++        close(){step('db-close');}
++        exec(){step('exec');}
++        prepare(){step('prepare');return {get:()=>{step('get');return 5;},all:()=>[],
++          close:()=>step('statement-close')};}
++      }},
++    });
++  return {events,run:()=>open('/mock/source/catalog.sqlite')};
++}
++test('actual private Owner setup closes created wrapper after native create fails',async()=>{
++  const p=new Error('create'),s=new Error('close'),h=owner({'native-create':p,'db-close':s});
++  pair(await rejection(h.run),p,s);
++  assert.deepEqual(h.events,['before-open','db-open','native-create','db-close']);
++});
++test('actual Owner authorizer failure attempts close and quarantine even if both fail',async()=>{
++  const p=new Error('auth'),s=new Error('close'),q=new Error('quarantine');
++  const h=owner({authorizer:p,'db-close':s,quarantine:q}),error=await rejection(h.run);
++  assert.ok(error instanceof AggregateError);assert.equal(error.errors[0],p);pair(error.errors[1],s,q);
++  assert.deepEqual(h.events.slice(-2),['db-close','quarantine']);
++});
++test('actual private Owner read preserves statement use and close failures',async()=>{
++  const p=new Error('get'),s=new Error('close'),h=owner({get:p,'statement-close':s}),db=h.run();
++  db.begin('BEGIN');pair(await rejection(()=>db.get('fixed')),p,s);
++});
++test('actual private Owner close retains both failures, never retries or invalidates uncertain DB',async()=>{
++  const p=new Error('close'),q=new Error('quarantine'),h=owner({'db-close':p,quarantine:q}),db=h.run();
++  const error=await rejection(()=>db.close());assert.ok(error instanceof Error);
++  pair(error.cause,p,q);assert.equal(h.events.includes('invalidate'),false);
++  const second=await rejection(()=>db.close());assert.ok(second instanceof Error);pair(second.cause,p,q);
++  assert.equal(h.events.filter(e=>e==='db-close').length,1);
++});
++test('actual private Owner success closes DB before invalidating native reference',()=>{
++  const h=owner(),db=h.run();db.close();db.close();
++  assert.deepEqual(h.events.slice(-2),['db-close','invalidate']);
++});
++
++test('IPC envelope retains nested aggregate graph and false-valued causes',()=>{
++  const p=new Error('primary',{cause:undefined}),s=new Error('close');
++  const nested=new AggregateError([p,false],'inner'),root=new AggregateError([nested,s,p],'outer');
++  const envelope=inspectionFailureEnvelope(root),remote=inspectionWorkerFailure(envelope);
++  assert.equal(envelope.complete,true);assert.equal(remote.evidence,envelope);
++  const n=envelope.nodes[0];assert.equal(n.kind,'error');
++  if(n.kind==='error'){assert.equal(n.errors?.length,3);assert.equal(n.errors?.[2],2);}
++  assert.ok(remote instanceof AggregateError,'remote failure must retain lease uncertainty');
++  assert.equal(envelope.nodes.some(n=>n.kind==='value'&&n.type==='undefined'),true);
++});
++test('IPC shared and cyclic causes use references, not recursive reconstruction',()=>{
++  const p=new Error('cycle');Object.defineProperty(p,'cause',{value:p});
++  const e=inspectionFailureEnvelope(p);assert.equal(e.complete,true);assert.equal(e.nodes.length,1);
++  assert.deepEqual(e.nodes[0],{kind:'error',name:'Error',message:'cycle',cause:0});
++});
++for(const value of [undefined,null,false,0,'',123n]){
++  test('IPC records thrown primitive '+String(value),()=>{
++    const e=inspectionFailureEnvelope(value);assert.equal(e.complete,true);
++    assert.equal(inspectionWorkerFailure(e).evidence,e);
++  });
++}
++test('IPC bounds, accessors and unsupported payloads remain explicit incomplete diagnostics',()=>{
++  const getter=new Error('x');let called=false;
++  Object.defineProperty(getter,'message',{get(){called=true;throw Error('must not run');}});
++  for(const value of [getter,{},new Error('x'.repeat(16385)),new AggregateError(Array(100).fill(false),'many')]){
++    const e=inspectionFailureEnvelope(value);assert.equal(e.complete,false);
++    assert.match(inspectionWorkerFailure(e).message,/INCOMPLETE/);
++  }
++  assert.equal(called,false);
++  for(const value of [null,{}, {format:'RAHAL_INSPECTION_FAILURE_1',complete:true,root:4,nodes:[]}]){
++    assert.equal(inspectionWorkerFailure(value).evidence,undefined);
++  }
++});
++test('IPC preserves built-in error names and refuses oversized BigInt before conversion',()=>{
++  const e=inspectionFailureEnvelope(new TypeError('invalid'));
++  assert.equal(e.complete,true);assert.deepEqual(e.nodes[0],{kind:'error',name:'TypeError',message:'invalid'});
++  assert.equal(inspectionFailureSummary(e),'invalid');
++  const enormous=inspectionFailureEnvelope(1n<<100000n);
++  assert.equal(enormous.complete,false);
++  assert.match(inspectionFailureSummary(enormous),/INCOMPLETE/);
++  assert.equal(inspectionFailureSummary(inspectionFailureEnvelope(false)),'false');
++});
++function supervision(){
++  const child=Object.assign(new EventEmitter(),{kill:()=>true}),timers:(()=>void)[]=[];
++  const run=bind<(p:string,policy:unknown,limits:unknown,timeout:number)=>Promise<unknown>>(
++    supervisorText,'supervisedCatalog',{insist,startWorker:()=>child,inspectionWorkerFailure,
++      setTimeout:(fn:()=>void)=>{timers.push(fn);return 1;},clearTimeout:()=>{}});
++  return {child,timers,run:()=>run('/mock/scratch',{}, {},10)};
++}
++test('actual supervisor preserves worker causal envelope and refuses text-only success claims',async()=>{
++  const h=supervision(),p=h.run(),envelope=inspectionFailureEnvelope(new AggregateError([false,new Error('close')],'both'));
++  h.child.emit('message',{error:'both',errorEvidence:envelope});h.child.emit('close',1);
++  const error=await rejection(()=>p);assert.ok(error instanceof AggregateError);
++  assert.equal((error as {evidence?:unknown}).evidence,envelope);
++  const missing=supervision(),other=missing.run();
++  missing.child.emit('message',{error:'not authorized'});missing.child.emit('close',1);
++  assert.match(String(await rejection(()=>other)),/INCOMPLETE/);
++});
++test('actual supervisor joins timeout, channel failure and remote failure',async()=>{
++  const h=supervision(),p=h.run(),channel=new Error('channel');
++  h.timers[0]();h.child.emit('error',channel);
++  h.child.emit('message',{errorEvidence:inspectionFailureEnvelope(new Error('remote close'))});
++  h.child.emit('close',1);
++  const error=await rejection(()=>p);assert.ok(error instanceof AggregateError);
++  const local=error.errors[0];assert.ok(local instanceof AggregateError);
++  assert.match(String(local.errors[0]),/TIMEOUT/);assert.equal(local.errors[1],channel);
++  assert.ok(error.errors[1] instanceof AggregateError);
++});
++test('actual supervisor accepts only its retained refusal-preflight receipt on clean exit',async()=>{
++  const h=supervision(),p=h.run(),receipt={nativeMaterialization:'REFUSED',outputLogicalBytes:5};
++  h.child.emit('message',receipt);h.child.emit('close',0);assert.equal(await p,receipt);
++});
++test('copy declaration retains owned and borrowed descriptors without production import',()=>{
++  assert.match(copyText,/withInspectionCleanup/);
++  assert.match(copyText,/pinned\?\.input===undefined/);
++  assert.match(copyText,/pinned\?\.output===undefined/);
++  assert.match(storeSource,/!\(error instanceof AggregateError\)/);
++  const loaded=Reflect.get(process,'moduleLoadList') as readonly string[];
++  assert.ok(Array.isArray(loaded)&&loaded.every(v=>typeof v==='string'));
++  assert.equal(loaded.some(v=>/sqlite/i.test(v)),false);
++  console.log('MAINTAINED_DECLARATION_SHA256 '+JSON.stringify(bindings));
++});
++
++function copier(faults:Record<string,unknown>={},borrowed=false){
++  const events:string[]=[],identity={bytes:4n,dev:1n,ino:2n,mtime:3n,ctime:4n};
++  const step=(name:string)=>{events.push(name);if(Object.hasOwn(faults,name))throw faults[name];};
++  const copy=bind<(s:string,i:unknown,b:Buffer,v:()=>void,d?:string,p?:unknown)=>string>(
++    copyText,'captureBytes',{
++      insist,fs:{O_RDONLY:0,O_NOFOLLOW:1,O_NONBLOCK:2},withInspectionCleanup,
++      openSync:(p:string)=>{step('open:'+p);return p==='input'?10:11;},
++      closeSync:(fd:number)=>step('close:'+fd),
++      fstatSync:()=>{step('identity');return {isFile:()=>true,nlink:1n,dev:1n,ino:2n,size:4n,mtimeNs:3n,ctimeNs:4n};},
++      createHash:()=>{step('hash-create');return {update:()=>step('hash-update'),digest:()=>{step('digest');return 'digest';}};},
++      readSync:(_fd:number,_b:Buffer,_off:number,_len:number,pos:number)=>{step('read:'+pos);return pos===0?4:0;},
++      writeSync:()=>{step('write');return 4;},
++    });
++  return {events,run:()=>copy('input',identity,Buffer.alloc(4),()=>step('verify'),'output',
++    borrowed?{input:10,output:11}:undefined)};
++}
++test('actual byte copier closes output before input and never closes borrowed descriptors',()=>{
++  const owned=copier();assert.equal(owned.run(),'digest');
++  assert.deepEqual(owned.events.slice(-2),['close:11','close:10']);
++  const borrowed=copier({},true);assert.equal(borrowed.run(),'digest');
++  assert.equal(borrowed.events.some(v=>v.startsWith('close:')||v.startsWith('open:')),false);
++});
++test('actual byte copier retains write, output-close and input-close failures',async()=>{
++  const p=new Error('write'),o=new Error('output'),i=new Error('input');
++  const h=copier({write:p,'close:11':o,'close:10':i}),error=await rejection(h.run);
++  assert.ok(error instanceof AggregateError);pair(error.errors[0],p,o);assert.equal(error.errors[1],i);
++  assert.deepEqual(h.events.slice(-2),['close:11','close:10']);
++});
++test('actual byte copier protects output acquisition and hash construction failures',async()=>{
++  for(const phase of ['open:output','hash-create']){
++    const p=new Error(phase),h=copier({[phase]:p});
++    assert.equal(await rejection(h.run),p);
++    assert.equal(h.events.filter(v=>v==='close:10').length,1);
++    assert.equal(h.events.filter(v=>v==='close:11').length,phase==='open:output'?0:1);
++  }
++});
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/localStorageA40.node.h b/artifacts/rahal/lib/rawEvidence/persistence/localStorageA40.node.h
+index 3ff74d7275e41269c5448bb34ef3fa82b1bc33b1..a4ad7c7bad2f119fa11b9ff6b0f2f2e3a2d7aa44 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/localStorageA40.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/localStorageA40.node.h
+@@ -56,6 +56,10 @@ struct R40Local {
+ };
+ typedef int (*R40ReferenceAuthority)(const R40LocalObject *object);
+ static inline int r40_local_init(R40Local *l,R39Ledger *issuer,int dir,const R40FilePlan plans[10]){
++  /* The real Scratch binder is one-shot. A repeated initialization must not
++   * memset away its root FD, live objects, namespace or outstanding charges.
++   * Null arguments also refuse before touching caller-owned state. */
++  if(!l||!plans||l->initialized)return R39_BAD_STATE;
+   memset(l,0,sizeof(*l));l->root=-1;l->journalFds[0]=l->journalFds[1]=-1;
+   struct stat st;struct statx x={0};struct statfs fs;
+   if(!r39_owner(issuer)||fstat(dir,&st)||!S_ISDIR(st.st_mode)||st.st_uid!=geteuid()||
+@@ -127,8 +131,9 @@ static inline int r420_local_create_kind(R40Local *l,unsigned category,uint64_t
+   struct statvfs fs;uint64_t rounded;
+   if(fstatvfs(l->root,&fs)||(fs.f_flag&ST_RDONLY)||
+     !r39_round(plan->maximumBytes,fs.f_frsize,&rounded)||rounded>INT64_MAX)return R39_BAD_STATE;
+-  uint64_t request[R39_DOMAINS][R39_CATEGORIES]={{0}},id=0,object=++l->sequence;
++  uint64_t request[R39_DOMAINS][R39_CATEGORIES]={{0}},id=0;
+   if(!r40_add(rounded,plan->metadataBytes,&request[R39_STORAGE][category]))return R39_OVER_LIMIT;
++  uint64_t object=++l->sequence;
+   int rc=r39_reserve(l->issuer,object,epoch,request,&id);if(rc)return rc;
+   R40LocalObject *o=&l->objects[slot];memset(o,0,sizeof(*o));
+   *o=(R40LocalObject){.reservation=id,.sourceToken=sourceToken,.generation=object,.epoch=epoch,
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
+index 1d14522a093bfc6cb0fcc5f34622c28f3d6ae337..fd09b659dbfba42c811343210d12327a47b8b71a 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/privateConnectionA29.node.ts
+@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
+ import {pinImage415,verifyPin415} from './pinnedImageA415.node.ts';
+ import {registerGuardianAnchor413} from './guardianAnchorA413.node.ts';
+ import {guardianSqliteUri413} from './guardianSqliteUriA413.node.ts';
++import {withInspectionCleanup} from './inspectionCleanup.node.ts';
+ import {insist,AmbiguousCommitError,INVOCATION_FIELDS,JOURNAL_FIELDS,parseInvocationImage,
+   invocationProjectionImage,journalImage,validateJournalShape,type InvocationProjection,type InvocationEvent} from './model.ts';
+ import type {Binding,Row} from './store.ts';
+@@ -73,17 +74,33 @@ export function openStoreConnection29(path:string):PrivateConnection29{
+     // Frozen Node applies constructor limits to the real connection, before
+     // application SQL. Backup uses independent handles, never ATTACH.
+     limits:{attach:0},
+-  }),handle=native.create(db);
++  });
++  // Database construction and native binding are distinct acquisitions.
++  // If native binding fails there is no handle to invalidate/quarantine, but
++  // the already-created SQLite wrapper still requires one close attempt.
++  let handle:object;
++  try{handle=native.create(db);}
++  catch(error){return withInspectionCleanup(()=>{throw error;},()=>db.close());}
+   let transaction=0,closed=false,active=false,releaseUncertain=false;
++  const retirementErrors:unknown[]=[];
++  const retirementFailure=()=>{
++    const error=new AmbiguousCommitError();
++    if(retirementErrors.length)Object.defineProperty(error,'cause',{
++      value:new AggregateError([...retirementErrors],'A29_CONNECTION_RETIREMENT_FAILED'),
++    });
++    return error;
++  };
+   const check=()=>insist(!closed&&active&&transaction>0,'A29_TRANSACTION_EXPIRED');
+   // FIRST connection operation after construction; no app statement precedes it.
+-  db.setAuthorizer((...action)=>native.authorize(handle,...action));
+-  try{insist(db.limits.attach===0,'A420_SINGLE_DATABASE_LIMIT_NOT_APPLIED');}
++  try{
++    db.setAuthorizer((...action)=>native.authorize(handle,...action));
++    insist(db.limits.attach===0,'A420_SINGLE_DATABASE_LIMIT_NOT_APPLIED');
++  }
+   catch(error){
+     // This does not authorize a replacement/open retry. A close whose
+     // outcome is uncertain leaves the native identity quarantined.
+-    try{db.close();}finally{native.quarantine(handle);}
+-    throw error;
++    return withInspectionCleanup(()=>{throw error;},
++      ()=>withInspectionCleanup(()=>db.close(),()=>native.quarantine(handle)));
+   }
+   // Closing the JS wrapper is not proof that its native references or SQLite
+   // connection were released. Attempt both cleanups even if either fails.
+@@ -93,15 +110,18 @@ export function openStoreConnection29(path:string):PrivateConnection29{
+     if(closed)return !releaseUncertain;
+     closed=true;active=false;
+     let nativeReleased=false,databaseReleased=false;
+-    try{db.close();databaseReleased=true;}catch{/* retained connection obligation */}
++    try{db.close();databaseReleased=true;}catch(error){retirementErrors.push(error);}
+     if(databaseReleased){
+-      try{nativeReleased=native.invalidate(handle);}catch{/* retained native obligation */}
++      try{
++        nativeReleased=native.invalidate(handle);
++        if(!nativeReleased)retirementErrors.push(new Error('A29_NATIVE_REFERENCE_RELEASE_UNPROVEN'));
++      }catch(error){retirementErrors.push(error);}
+     }
+     if(!databaseReleased||!nativeReleased){
+       // Keep the database reference, native slot and module charge pinned
+       // when SQLite's close outcome is uncertain. Do not first delete the
+       // reference and then depend on the JS caller keeping this wrapper alive.
+-      try{native.quarantine(handle);}catch{/* no release can be claimed */}
++      try{native.quarantine(handle);}catch(error){retirementErrors.push(error);}
+     }
+     releaseUncertain=!(nativeReleased&&databaseReleased);
+     return !releaseUncertain;
+@@ -115,7 +135,8 @@ export function openStoreConnection29(path:string):PrivateConnection29{
+     catch{try{native.controlDone(handle,false);}catch{/* invalidate below */}return unknown();}
+   };
+   const read=(sql:string,values:Binding[],all:boolean)=>{
+-    check();const stmt=db.prepare(sql);try{return all?stmt.all(...values):stmt.get(...values);}finally{stmt.close();}
++    check();const stmt=db.prepare(sql);
++    return withInspectionCleanup(()=>all?stmt.all(...values):stmt.get(...values),()=>stmt.close());
+   };
+   const execute=(token:CompiledOperation29):never=>{
+     const plan=operationForPrivateHost29(token);
+@@ -150,7 +171,7 @@ export function openStoreConnection29(path:string):PrivateConnection29{
+     get:(sql:string,...v:Binding[])=>read(sql,v,false) as Row|undefined,
+     all:(sql:string,...v:Binding[])=>read(sql,v,true) as Row[],
+     run:():never=>{throw new Error('A29_DIRECT_SQL_MUTATION_DENIED');},execute,
+-    close:()=>{if(!retire())throw new AmbiguousCommitError();},
++    close:()=>{if(!retire())throw retirementFailure();},
+   });
+ }
+ function throwBeforeOpening29():void{
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/sourcePolicyA40.node.h b/artifacts/rahal/lib/rawEvidence/persistence/sourcePolicyA40.node.h
+index a5752f3bedc139e5653d00a171acd99590a57ae6..c21ab3d0c4e342e6e72de2dbb47c01cdb7d17232 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/sourcePolicyA40.node.h
++++ b/artifacts/rahal/lib/rawEvidence/persistence/sourcePolicyA40.node.h
+@@ -16,6 +16,17 @@
+    .destructor=destroy_,.payload=payload_,.domain=R39_MEMORY,.category=category_, \
+    .phases=255,.evidence=R40_SITE}
+ static R40Term production_terms40[]={
++  /* These new connected lifetimes are inventoried, NOT implicitly free.
++   * Diagnostic payload ceilings do not bound Promise/V8/Map/IPC overhead.
++   * R40_SITE only keeps whole-engine admission unknown pending semantic proof. */
++  TERM40("InspectionAsyncLifetime","inspectionAsyncCleanup.node.ts","withInspectionAsyncCleanup",
++   "Promise continuation, callbacks and nested cleanup AggregateError",
++   "whole-engine admission before Inspector/Owner work",
++   "await operation and cleanup; uncertain resources retain their existing ledger",0,0),
++  TERM40("InspectionFailureIPC","inspectionFailure.node.ts","inspectionFailureEnvelope",
++   "bounded diagnostic graph and text; Map, Error and IPC backing still unproved",
++   "diagnostic 64-node/16384-text-byte checks; whole-engine admission separately required",
++   "worker reap and receiver diagnostic lifetime, no storage release authority",0,0),
+   TERM40("SharedBackingA420","guardianSharedA420.node.h","r420_shared_create",
+    "Guardian memfd, seals, preallocated pages, SCM offers, native lease and kernel objects",
+    "engine_admit39 plus source-bound SHM file plan and R39 reserve before memfd",
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts
+index 8ac57b3f9dfb21d6f12f21215098672c84e43658..b7fa762f635ef683514954794851d799644bbbe3 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts
+@@ -24,6 +24,8 @@ import { loadPrivateA23Support, type A23NativeSupport } from './inspectionAddres
+ import { A23_NATIVE_PINS } from './inspectionA23Pins.node.ts';
+ import { runA24SupervisedFixture,a24CleanupProved,type A24RunConfig } from './inspectionSupervisorA24.node.ts';
+ import { withInspectionCleanup } from './inspectionCleanup.node.ts';
++import { withInspectionAsyncCleanup } from './inspectionAsyncCleanup.node.ts';
++import { inspectionFailureEnvelope, inspectionFailureSummary, inspectionWorkerFailure } from './inspectionFailure.node.ts';
+ 
+ type Db = Parameters<typeof configureV2ScratchPragmas>[0] & {
+   close(): void;
+@@ -190,8 +192,9 @@ function mutateCatalogFixture30(binding:FixtureBinding,adversary:CatalogAdversar
+         WHERE type='table' AND instr(sql,${quote(from)})>0;
+       PRAGMA writable_schema=OFF;`);
+     const check=db.prepare('SELECT changes() AS n');
+-    try{insist(Number(check.get()?.n)>0,'A30_ADVERSARY_DID_NOT_CHANGE_PHYSICAL_CATALOG');}
+-    finally{(check as unknown as {close():void}).close();}
++    withInspectionCleanup(()=>{
++      insist(Number(check.get()?.n)>0,'A30_ADVERSARY_DID_NOT_CHANGE_PHYSICAL_CATALOG');
++    },()=>check.close());
+   };
+   if(adversary==='missing-object')db.exec(`DROP INDEX ${V2_INDEXES[0].name}`);
+   if(adversary==='extra-trigger')db.exec('CREATE TRIGGER a30_unexpected AFTER INSERT ON meta BEGIN SELECT 1; END');
+@@ -302,13 +305,13 @@ function captureBytes(source: string, identity: V2InspectionFileIdentities['main
+   insist(identity.bytes>=0n&&identity.bytes<=BigInt(Number.MAX_SAFE_INTEGER)&&bytes.length>0,
+     'V2_SOURCE_COPY_NUMERIC_BOUND');
+   const input = pinned?.input ?? openSync(source, fs.O_RDONLY | fs.O_NOFOLLOW | fs.O_NONBLOCK);
+-  try {
++  return withInspectionCleanup(() => {
+     const s = fstatSync(input, { bigint: true });
+     insist(s.isFile() && s.nlink === 1n && s.dev === identity.dev && s.ino === identity.ino &&
+       s.size === identity.bytes && s.mtimeNs === identity.mtime && s.ctimeNs === identity.ctime, 'V2_SOURCE_IDENTITY');
+     const output = pinned?.output ?? (destination === undefined ? undefined : openSync(destination, 'wx', 0o600));
+-    const hash = createHash('sha256');
+-    try {
++    return withInspectionCleanup(() => {
++      const hash = createHash('sha256');
+       let remaining = Number(identity.bytes);
+       let position=0;
+       while (remaining > 0) {
+@@ -329,8 +332,8 @@ function captureBytes(source: string, identity: V2InspectionFileIdentities['main
+       }
+       insist(readSync(input, bytes, 0, 1,position) === 0, 'V2_SOURCE_GREW');
+       return hash.digest('hex');
+-    } finally { if (output !== undefined&&pinned?.output===undefined) closeSync(output); }
+-  } finally { if(pinned?.input===undefined)closeSync(input); }
++    }, () => { if (output !== undefined&&pinned?.output===undefined) closeSync(output); });
++  }, () => { if(pinned?.input===undefined)closeSync(input); });
+ }
+ 
+ type Request = { mode: 'shared' | 'exclusive' | 'seed'; binding: FixtureBinding; timeout: number } |
+@@ -392,17 +395,26 @@ function supervisedCatalog(path: string, policy: Policy, limits: V2SqliteLimits,
+     const child = startWorker({ mode: 'catalog', path, policy, limits });
+     let receipt: Record<string, unknown> | undefined;
+     let failure: Error | undefined;
+-    const timer = setTimeout(() => { failure = new Error('V2_INSPECTOR_TIMEOUT'); child.kill('SIGKILL'); }, timeout);
+-    child.on('error', error => { failure = error; child.kill('SIGKILL'); });
++    const fail=(error:Error)=>{
++      failure=failure===undefined?error:new AggregateError([failure,error],'V2_INSPECTOR_SUPERVISION_FAILED');
++      try{child.kill('SIGKILL');}
++      catch(killError){failure=new AggregateError([failure,killError],'V2_INSPECTOR_TERMINATION_UNPROVEN');}
++    };
++    const timer = setTimeout(() => fail(new Error('V2_INSPECTOR_TIMEOUT')), timeout);
++    child.on('error', fail);
+     child.on('message', (data: unknown) => {
+       if (receipt || !data || typeof data !== 'object') {
+-        failure = new Error('V2_INSPECTOR_RECEIPT'); child.kill('SIGKILL');
++        fail(new Error('V2_INSPECTOR_RECEIPT'));
+       } else receipt = data as Record<string, unknown>;
+     });
+     child.on('close', code => {
+       clearTimeout(timer);
+       if (!failure && code === 0 && receipt?.nativeMaterialization === 'REFUSED') resolve(receipt);
+-      else reject(failure ?? new Error(`V2_INSPECTOR_REFUSED:${String(receipt?.error ?? code)}`));
++      else {
++        const remote=inspectionWorkerFailure(receipt?.errorEvidence);
++        reject(failure===undefined?remote:receipt?.errorEvidence===undefined?failure:
++          new AggregateError([failure,remote],'V2_INSPECTOR_SUPERVISION_FAILED'));
++      }
+     });
+   });
+ }
+@@ -500,14 +512,12 @@ export async function inspectV2OwnershipFixture(binding: FixtureBinding, policy:
+       // This retained ownership path is still a qualification caller, not
+       // proof that the application's trusted Inspector has been integrated.
+       const stageDb = new Database(guardianSqliteUri413(staging,'rw'), noExtensions);
+-      let pages: number;
+-      let pageSize: number;
+-      try {
++      const {pages,pageSize} = await withInspectionAsyncCleanup(async () => {
+         stageDb.exec('PRAGMA trusted_schema=OFF');
+         stageDb.exec('PRAGMA mmap_size=0');
+         insist(Number(scalar(stageDb,'PRAGMA mmap_size')?.mmap_size)===0,'A413_BACKUP_SOURCE_MMAP');
+         verifyRuntime(stageDb);
+-        pageSize = Number(scalar(stageDb, 'PRAGMA page_size')?.page_size);
++        const pageSize = Number(scalar(stageDb, 'PRAGMA page_size')?.page_size);
+         const pageCount = Number(scalar(stageDb, 'PRAGMA page_count')?.page_count);
+         // Budget the simultaneous staging and backup copies BEFORE backup.
+         const predicted = BigInt(pageCount) * BigInt(pageSize);
+@@ -517,9 +527,10 @@ export async function inspectV2OwnershipFixture(binding: FixtureBinding, policy:
+         insist(predicted > 0n && predicted + stagingBytes + BigInt(policy.inspectionScratchAllowanceBytes)
+           <= BigInt(policy.maxInspectionScratchBytes), 'INSPECTION_SCRATCH_LIMIT');
+         verify();
+-        pages = await backup(stageDb, guardianSqliteUri413(inspected,'rwc'), { rate: 1, progress() { verify(); } });
++        const pages = await backup(stageDb, guardianSqliteUri413(inspected,'rwc'), { rate: 1, progress() { verify(); } });
+         insist(pages === pageCount, 'V2_SCRATCH_BACKUP_PAGE_COUNT');
+-      } finally { stageDb.close(); uncertain = false; }
++        return {pages,pageSize};
++      }, () => { stageDb.close(); uncertain = false; });
+       const image = readSourceIdentity(inspected);
+       const envelope = verifyV2ScratchPageEnvelope(policy, image, pages, pageSize);
+       const stagedAfter = readSourceIdentity(staging);
+@@ -530,7 +541,7 @@ export async function inspectV2OwnershipFixture(binding: FixtureBinding, policy:
+         Math.floor(Math.min(policy.inspectionBudgetMs, deadline - performance.now())));
+       checkOriginal!();
+       return { envelope, preflight };
+-    });
++    }, undefined, lease.scratch);
+     checkOriginal();
+     const receipt = { ...result, original: before, preserved: true, scratchCleaned: true } as const;
+     releaseStarted = true;
+@@ -600,6 +611,7 @@ async function inspectBoundedCore(binding:FixtureBinding,policy:Policy,config:A2
+   };
+   const verify=()=>{lease.verify();insist(performance.now()<deadline,'V2_INSPECTION_LEASE_DEADLINE');};
+   let checkOriginal:(()=>void)|undefined;
++  return withInspectionAsyncCleanup(async()=>{
+   try {
+     verify();
+     const original=join(binding.root,storeName),baseline=readSourceIdentity(original);
+@@ -650,10 +662,13 @@ async function inspectBoundedCore(binding:FixtureBinding,policy:Policy,config:A2
+             const fd=openSync(scratch+['','-wal','-shm'][n],'wx+',0o600);outputs[n]=fd;
+             native.reserve(fd,length);
+           }
+-        }catch(error){closeFiles(outputs);throw error;}
++        }catch(error){
++          // A partially reserved output remains charged. Preserve the original
++          // reservation error even if consuming one of its FDs also fails.
++          withInspectionCleanup(()=>{throw error;},()=>closeFiles(outputs));
++        }
+       }
+-      let copy:ReturnType<typeof hashes>;
+-      try{copy=hashes(baseline,original,scratch);}finally{closeFiles(outputs);}
++      const copy=withInspectionCleanup(()=>hashes(baseline,original,scratch),()=>closeFiles(outputs));
+       insist(copy.main===before.main&&copy.wal===before.wal&&copy.shm===before.shm,'V2_SOURCE_CONTENT_CHANGED');
+       const image=readSourceIdentity(scratch);
+       insist(native?image.shm?.bytes===reservation?.shm:image.shm===null,'V2_SCRATCH_STAGING_MISMATCH');
+@@ -698,12 +713,20 @@ async function inspectBoundedCore(binding:FixtureBinding,policy:Policy,config:A2
+       catch(proofError) {throw new AggregateError([error,proofError],'V2_INSPECTION_RELEASE_UNPROVEN');}
+     }
+     throw error;
+-  }finally{closeFiles(outputs);closeFiles(sources);}
++  }
++  },()=>withInspectionCleanup(()=>closeFiles(outputs),()=>closeFiles(sources)));
+ }
+ 
+ function runWorker() {
+   process.once('message', (request: Request) => {
+-    const sendError = (error: unknown) => process.send?.({ error: error instanceof Error ? error.message : String(error) });
++    const sendError = (error: unknown) => {
++      const errorEvidence=inspectionFailureEnvelope(error);
++      process.send?.({
++      // Legacy text is retained for maintained fixture consumers. It is not
++      // sufficient to classify a denial or grant cleanup/release authority.
++        error: inspectionFailureSummary(errorEvidence),errorEvidence,
++      });
++    };
+     try {
+       if (request.mode === 'catalog') {
+         process.send?.(catalogChild(request.path, request.policy, request.limits));
+@@ -721,7 +744,10 @@ function runWorker() {
+         checkpoint = reader.checkpoint;
+         version = reader.readVersion();
+         try { reader.proveWriteDenied(); throw new Error('V2_OWNER_WRITE_ALLOWED'); }
+-        catch (error) { insist(/not authorized/i.test(String(error)), 'V2_OWNER_WRITE_DENIAL_MISMATCH'); }
++        catch (error) {
++          insist(error instanceof Error&&!(error instanceof AggregateError)&&
++            /not authorized/i.test(error.message), 'V2_OWNER_WRITE_DENIAL_MISMATCH');
++        }
+       } else if (request.mode === 'seed') {
+         close = prepareFixture(request.binding);
+       } else if(request.mode==='mutate-catalog'){

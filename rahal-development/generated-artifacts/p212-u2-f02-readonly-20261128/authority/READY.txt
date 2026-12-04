@@ -1,0 +1,308 @@
+Continue the RAHAL P2.12 U2 engineering campaign.
+
+The A24 Process/Worker source-accounting slice is accepted.
+
+The next task is the bounded Worker Readiness Evidence serialization path.
+
+## 1. Required Skills
+
+Read all eight canonical skills and verify their GitHub mirrors:
+
+- owner-authority
+- baseline-and-git-integrity
+- gate-slicer
+- independent-verification
+- ci-test-orchestration
+- test-failure-triage
+- p212-u2-sqlite-native
+- rahal-dev-loop
+
+Do not modify skills or workflows.
+
+## 2. Starting Baseline
+
+Previously observed:
+
+Branch:
+chore/dev-workspace-auth-hardening
+
+HEAD:
+0e6a41c169fd290f19815cfa0f05b51e9757c8ed
+
+Parent:
+6327b898f761cbe25629a7ba3fe1c633ba9723c0
+
+Tree:
+47900db5868fbe0be417fa77b90c066ecb628283
+
+Index SHA-256:
+0467e5277c2c3b8161dd49d06d7ace6065a4d120b9fdbb2a2efcbe6d3325cf6a
+
+Existing two intentional unstaged files:
+
+- artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.ts
+- artifacts/rahal/lib/rawEvidence/persistence/resourceCatalogProofA34.node.test.ts
+
+Preserve the accepted Reader, Supervisor and Process/Worker models.
+
+Reconcile the live baseline before editing.
+
+Do not reset, restore, clean, stage, commit, fetch, push or rewrite refs.
+
+## 3. Confirmed Source Gap
+
+In:
+
+artifacts/rahal/lib/rawEvidence/persistence/inspectionProcessA24.node.ts
+
+The current Worker path performs:
+
+`Buffer.from(json({...}))`
+
+before checking:
+
+`evidence.length <= 65536`
+
+This means:
+
+- JSON.stringify allocates the complete serialized string first.
+- Buffer.from allocates a second full representation.
+- The 65,536-byte check runs only after both allocations.
+
+The accepted readiness message limit is 65,536 bytes.
+
+The current source does not prove that the preceding serialized String or Buffer allocation stays within that limit.
+
+Do not treat the accepted message-size guard as pre-allocation admission.
+
+## 4. Map Consumers and Evidence Contract
+
+Before implementation, trace:
+
+- All producers of workerBootstrap.
+- sqliteIdentity.
+- shm.
+- probes.
+- boundary.
+- The complete Worker readiness message.
+- Supervisor readiness receiver.
+- The JSON.parse path.
+- All consumers of workerEvidence.
+- Existing artifact/report consumers.
+- The current JSON replacer converting BigInt to strings.
+
+Preserve the current message schema and its semantic values.
+
+Do not drop evidence fields or silently truncate them.
+
+Do not change the 65,536-byte accepted message limit.
+
+Do not modify unrelated protocol fields.
+
+## 5. Required Engineering Objective
+
+Establish a verified UTF-8 serialized-size bound before whole-message JSON serialization and Buffer allocation.
+
+Preferred acceptable designs:
+
+A. A no-allocation or strictly bounded conservative size preflight that validates the complete evidence object before JSON.stringify is called.
+
+B. A fixed-capacity bounded serializer that writes directly into a preallocated 65,536-byte destination without constructing an unbounded intermediate JSON string.
+
+The selected design must prove that no complete unbounded serialized string or Buffer is created before the size limit is enforced.
+
+A post-serialization `Buffer.byteLength()` check alone is not acceptable.
+
+A `JSON.stringify()` followed by a length check is not acceptable.
+
+A full-size concatenation of chunks before checking is not acceptable.
+
+If the exact current evidence contract cannot be preserved under a safe bound, stop and report the precise obstacle rather than silently changing the schema.
+
+## 6. Serialization Semantics
+
+Preserve:
+
+- Existing object fields.
+- Existing arrays and nested objects.
+- BigInt-to-string conversion.
+- Undefined-property behavior.
+- JSON escaping semantics.
+- Existing supervisor parsing behavior.
+- Existing readiness ordering.
+- Existing error/refusal behavior.
+
+Handle or explicitly reject unsupported values before whole-message serialization:
+
+- Cyclic references.
+- Excessive nesting.
+- Unexpected object prototypes.
+- Functions or symbols.
+- Unexpected non-serializable values.
+
+The preflight or serializer must itself have bounded traversal and bounded scratch behavior.
+
+Do not allocate a new unbounded list of object keys or temporary chunks.
+
+## 7. Conditional Probe Evidence
+
+`probes` and `boundary` are conditional fault-path evidence.
+
+Keep their semantics separate from the ordinary Worker path.
+
+The size proof must address them explicitly.
+
+Do not claim the entire probe graph is bounded merely because its serialized output is capped.
+
+Any probe-object construction and retention that remains unknown must stay UNKNOWN in the resource model.
+
+Do not execute fault probes or run the Worker.
+
+## 8. Resource Accounting Update
+
+Extend the existing Process/Worker source-bound model.
+
+Do not create a separate ledger.
+
+Record:
+
+- Preflight algorithm and source identity.
+- Maximum output Buffer payload.
+- Maximum UTF-8 serialized bytes accepted.
+- Maximum traversal depth.
+- Maximum visited properties/items where needed.
+- Preflight temporary allocation bounds.
+- Whether JSON.stringify occurs only after the preflight succeeds.
+- Whether Buffer.from remains bounded by the proven serialized size.
+- Simultaneous lifetime of the JSON string and output Buffer.
+- Logical UTF-16 string size bound.
+- V8 representation and retention as UNKNOWN.
+- Conditional probe graph size and lifetime as separate UNKNOWN values.
+
+Preserve the accepted Reader, Supervisor and Process/Worker model values.
+
+Do not claim whole-Worker memory maximum.
+
+Do not set accountingComplete=true.
+
+Do not grant A22/R39 admission.
+
+## 9. Required Tests
+
+Add maintained pure tests covering:
+
+1. Normal current Worker evidence shape.
+2. Exact maximum accepted serialized message.
+3. One byte beyond the maximum.
+4. Control-character escaping.
+5. Quotes and backslashes.
+6. Multibyte UTF-8.
+7. Valid surrogate pairs.
+8. Lone-surrogate behavior.
+9. BigInt replacer behavior.
+10. Undefined object properties.
+11. Undefined array entries.
+12. Cyclic object refusal.
+13. Excessive nesting refusal.
+14. Unsupported prototypes.
+15. Unexpected functions and symbols.
+16. Proof that oversized input is refused before whole-message JSON.stringify.
+17. Proof that oversized input does not create an oversized Buffer.
+18. Conditional probes remain separately classified.
+19. Existing Worker evidence schema remains compatible.
+20. Accepted Reader/Supervisor/Process model fields remain deeply identical apart from the new evidence-allocation proof.
+21. A22 admission continues to refuse.
+
+Tests must not spawn children, import SQLite, load native code, or execute the retained Node 26 runtime.
+
+## 10. Scope
+
+Minimum allowed implementation scope:
+
+- inspectionProcessA24.node.ts
+- resourceCatalogProofA34.node.ts
+- resourceCatalogProofA34.node.test.ts
+
+A new dedicated bounded serializer module may be considered only if:
+
+- The existing Worker bundling path can include it safely.
+- No runtime dependency or packaging boundary is weakened.
+- Its own resource behavior is source-bound.
+- Owner and Guardian authority remain unchanged.
+
+Do not modify:
+
+- inspectionProtocolA24.node.ts unless a proven integration issue requires Owner review.
+- inspectionSupervisorA24.node.ts.
+- inspectionEnvelopeA24.node.ts.
+- inspectionProbesA24.node.ts.
+- Native code.
+- Runtime pins.
+- SQLite limits or compile options.
+- A22/R39 admission.
+- Scratch lifecycle.
+- B03.
+- Guard SQL.
+- Schema or migrations.
+- A403/A402/A418.
+- D9A/E/S/W.
+- Health V9/V2.
+- Protected Phase 1/2.
+
+## 11. Verification
+
+Run:
+
+- New serializer tests.
+- Existing Process/Worker source-proof tests.
+- Existing Supervisor and Catalog Reader tests.
+- Directly affected A33 resource-proof regressions.
+- Scoped TypeScript diagnostics.
+- git diff --check.
+- Scoped canonical source manifest verification.
+
+Use test-failure-triage before retries.
+
+Preserve first failures and all raw outputs.
+
+Do not run Worker, Supervisor, child processes, SQLite or Native Qualification.
+
+Do not run unrelated historical suites.
+
+## 12. Evidence
+
+Return:
+
+- Exact entry and ending Git identities.
+- Existing unstaged source hashes preserved or intentionally extended.
+- Exact changed paths.
+- Before-and-after hashes.
+- Full diff.
+- Serialization contract and preflight proof.
+- Maximum output Buffer and text sizes.
+- Traversal/scratch bounds.
+- Ordinary and conditional fault-path treatment.
+- Test results and negative controls.
+- TypeScript and manifest results.
+- A22 refusal confirmation.
+- Remaining V8, probe-graph, SQLite and physical-memory unknowns.
+
+Keep all new changes unstaged.
+
+No Git writes, workflow dispatch, provider operation, deployment, migration or Main promotion.
+
+## 13. Completion Boundary
+
+This task may close the Worker Evidence serialized-output allocation gap.
+
+It must not claim:
+
+- Full Worker memory maximum.
+- Whole-process memory maximum.
+- Whole-engine accounting complete.
+- Physical release.
+- B03 complete.
+- R4 or R5 closed.
+- U2 closed.
+
+U2 remains OPEN. U3 and U4 remain inactive.

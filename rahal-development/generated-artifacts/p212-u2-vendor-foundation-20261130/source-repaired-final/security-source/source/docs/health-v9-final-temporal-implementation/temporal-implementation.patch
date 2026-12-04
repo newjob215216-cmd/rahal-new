@@ -1,0 +1,1928 @@
+--- a/artifacts/api-server/src/lib/canonicalHealthIdentity.ts
++++ b/artifacts/api-server/src/lib/canonicalHealthIdentity.ts
+@@ -1,6 +1,6 @@
+ import { createHash } from "node:crypto";
+ import { assertData, canonicalJson } from "./canonicalHealthIdentityEncoding";
+-import { captureProofSchema, identitySchema, isPostgresQueryTimestamp, isSourceTimestampCell, type AdmittedHealthIdentity, type IdentityCaptureProof } from "./canonicalHealthIdentitySchema";
++import { captureProofSchema, identitySchema, type AdmittedHealthIdentity, type IdentityCaptureProof } from "./canonicalHealthIdentitySchema";
+ 
+ export type { AdmittedHealthIdentity, IdentityCaptureProof, AdmittedMetadata } from "./canonicalHealthIdentitySchema";
+ export const IDENTITY_FORMAT = "health-v9-option-b-1" as const;
+@@ -17,27 +17,23 @@
+   const capture = captureProofSchema.parse(proof);
+   assertData(material, true);
+   const wire = identitySchema.parse(material);
+-  const rawQuery = capture.sourceBoundary === "health-v9-raw-query-text-1";
+-  if (rawQuery
+-    ? !isPostgresQueryTimestamp(material.ownership.startedAt, "motorcycle_ownerships.started_at")
+-    : !(material.ownership.startedAt instanceof Date)) throw new Error("Ownership timestamp source boundary mismatch");
++  if (!(material.ownership.startedAt instanceof Date)) throw new Error("Ownership timestamp source boundary mismatch");
+   const inputCompletions = [
+     ...(material.maintenance.history ?? []),
+     ...material.maintenance.items.flatMap(i => i.lastCompletion ? [i.lastCompletion] : []),
+     ...(material.maintenance.nextMaintenance?.lastCompletion ? [material.maintenance.nextMaintenance.lastCompletion] : []),
+   ];
+-  if (capture.sourceBoundary === "health-v9-raw-query-text-1") {
++  if (capture.completionTimestampSources) {
+     const ids = new Set(inputCompletions.map(c => c.id));
+     const proofIds = Object.keys(capture.completionTimestampSources);
+     if (proofIds.length !== ids.size || proofIds.some(id => !ids.has(id))) throw new Error("Incomplete completion source proof");
+     for (const completion of inputCompletions) {
+       const source = capture.completionTimestampSources[completion.id];
+-      if (["postgres-query-text","postgres-json-text","synthetic-iso"].includes(source)
+-        ? !isSourceTimestampCell(completion.completedAt, source, "maintenance_records.completed_at")
++      if (source === "decoded-date" ? !(completion.completedAt instanceof Date)
+         : typeof completion.completedAt !== "string") throw new Error("Completion timestamp source boundary mismatch");
+     }
+   } else if (inputCompletions.some(c => typeof c.completedAt !== "string")) {
+-    throw new Error("Decoded producer cannot claim raw-query completion cells");
++    throw new Error("Unproved completion timestamp source");
+   }
+   if (capture.evidenceTimestampSources.length !== material.safeEvidence.length) throw new Error("Incomplete timestamp source proof");
+   material.safeEvidence.forEach((e, i) => {
+@@ -45,9 +41,7 @@
+     const present = Object.hasOwn(e, "recordedAt");
+     if (source === "absent" ? present : !present ||
+       (source === "decoded-date" ? !(e.recordedAt instanceof Date)
+-        : ["postgres-query-text","postgres-json-text","synthetic-iso"].includes(source)
+-          ? !rawQuery || !isSourceTimestampCell(e.recordedAt, source, "maintenance_records.completed_at")
+-          : typeof e.recordedAt !== "string")) {
++        : typeof e.recordedAt !== "string")) {
+       throw new Error("Timestamp source boundary mismatch");
+     }
+   });
+--- a/artifacts/api-server/src/lib/canonicalHealthIdentitySchema.ts
++++ b/artifacts/api-server/src/lib/canonicalHealthIdentitySchema.ts
+@@ -76,7 +76,7 @@
+ });
+ const completion = object({
+   id: text, ruleId: maybeText, ruleKey: maybeText, eventKey: maybeText,
+-  completedMileage: integer, completedAt: z.union([capturedDate, completionQueryTimestamp, jsonTimestamp, syntheticTimestamp]), verification: maybeText,
++  completedMileage: integer, completedAt: z.union([capturedDate, decodedDate]), verification: maybeText,
+   calculationMetadata: admittedMetadataSchema,
+   occurrenceSummary: object({
+     legacyCount: integer, numericCount: integer, numericDistinct: integer,
+@@ -104,7 +104,7 @@
+ export const identitySchema = object({
+   identityFormat: z.literal("health-v9-option-b-1"),
+   calculationVersion: z.literal("9.0.0"), motorcycleId: text,
+-  ownership: object({ epoch: text, startedAt: z.union([decodedDate, ownershipQueryTimestamp]) }),
++  ownership: object({ epoch: text, startedAt: decodedDate }),
+   utcTimeBucket: derivedDate.refine(s => new Date(s).getTime() % 900000 === 0, "Producer bucket required"),
+   motorcycle: object({ currentMileage: text.transform(milliKm) }),
+   maintenance: object({
+@@ -121,7 +121,7 @@
+     id: text, sourceKey: text.optional(),
+     category: z.enum(["maintenance", "engine_drivetrain", "brakes", "tires", "chain_final_drive", "fluids", "electrical_battery", "suspension", "service_history", "evidence_coverage"]),
+     provenance: z.enum(["DOCUMENT_VERIFIED", "WORKSHOP_VERIFIED", "MANUFACTURER_BACKED_COMPLETION", "SYSTEM_GENERATED", "OWNER_REPORTED", "UNKNOWN"]), health: integer,
+-    recordedAt: z.union([capturedDate, decodedDate, completionQueryTimestamp, jsonTimestamp, syntheticTimestamp]).optional(), recordedMileage: number.optional(),
++    recordedAt: z.union([capturedDate, decodedDate]).optional(), recordedMileage: number.optional(),
+   })),
+   safeHistory: z.array(text),
+ });
+@@ -134,10 +134,12 @@
+  */
+ const decodedCaptureProofSchema = object({
+   admission: z.literal("proven"), lineage: z.literal("proven"),
+-  authorization: z.literal("established"), execution: z.literal("complete"),
++  authorization: z.literal("established"), execution: z.enum(["complete","numerical-input-detached"]),
+   sourceBoundary: z.literal("health-v9-path-specific-1"),
+   decoder: z.literal("pg-types@2.2.0/postgres-date@1.0.7:text"),
+-  evidenceTimestampSources: z.array(z.enum(["decoded-date", "json-string", "absent"])),
++  ownershipTimestampSource: z.literal("decoded-date").optional(),
++  completionTimestampSources: z.record(text,z.enum(["decoded-date","postgres-json-text","synthetic-iso","json-string"])).optional(),
++  evidenceTimestampSources: z.array(z.enum(["decoded-date", "json-string", "postgres-json-text", "synthetic-iso", "absent"])),
+ });
+ const rawQueryCaptureProofSchema = object({
+   admission: z.literal("proven"), lineage: z.literal("proven"),
+@@ -149,7 +151,7 @@
+   completionTimestampSources: z.record(text, z.enum(["postgres-query-text", "postgres-json-text", "synthetic-iso", "json-string"])),
+   evidenceTimestampSources: z.array(z.enum(["decoded-date", "json-string", "postgres-query-text", "postgres-json-text", "synthetic-iso", "absent"])),
+ });
+-export const captureProofSchema = z.discriminatedUnion("sourceBoundary", [
+-  decodedCaptureProofSchema, rawQueryCaptureProofSchema,
+-]);
++// Raw-direct capture is not an admitted current policy. Historical fixtures
++// remain untouched, but cannot claim eligibility under the approved boundary.
++export const captureProofSchema = decodedCaptureProofSchema;
+ export type IdentityCaptureProof = z.input<typeof captureProofSchema>;
+--- a/artifacts/api-server/src/lib/healthAdmission.test.ts
++++ b/artifacts/api-server/src/lib/healthAdmission.test.ts
+@@ -11,7 +11,7 @@
+     expect(()=>admitLiveFrame(forged,0)).toThrow("Health source not admitted");
+     expect(()=>calculateDetachedHealth(forged)).toThrow("Health source not admitted");
+   });
+-  it("genuine decoded Date remains an explicitly legacy fixture, not a raw-query claim",()=>{
++  it("genuine decoded Date follows approved scalar identity, but a fixture is not live capture proof",()=>{
+     const m=fixture();
+     const date=new Date("2020-01-01T00:00:00.123Z");
+     m.safeEvidence[0].recordedAt=date;
+--- /dev/null
++++ b/artifacts/api-server/src/lib/healthEvaluationDto.test.ts
+@@ -0,0 +1,75 @@
++import {describe,it,expect} from "vitest";
++import {calculateHealth} from "./healthEngine";
++import {liveHealthEvaluationDto,healthEvaluationMetadata} from "./healthEvaluationDto";
++import {canonicalHealthIdentity} from "./canonicalHealthIdentity";
++import {fixture,proof} from "./canonicalHealthIdentity.fixture";
++
++const t0=Date.parse("2026-10-06T10:06:59.999Z"),t1=t0+1;
++const context={variant:"UNKNOWN",market:"UNKNOWN",language:"en"};
++function result(instant:number) {
++  return calculateHealth({asOf:new Date(instant),currentMileage:0,evidence:[{
++    id:"service",sourceKey:"document",category:"service_history",
++    provenance:"DOCUMENT_VERIFIED",health:80,recordedAt:"2026-04-11T10:07:00.000Z",
++  }]});
++}
++describe("exact-time live evaluation and approved timestamp identity",()=>{
++  it("independently evaluates the intra-bucket 51/50 confidence boundary",()=>{
++    const before=result(t0),after=result(t1);
++    expect(before.categories.find(c=>c.id==="service_history")!.confidence).toBe(51);
++    expect(after.categories.find(c=>c.id==="service_history")!.confidence).toBe(50);
++    expect(Math.floor(t0/900000)).toBe(Math.floor(t1/900000));
++    const frozen=structuredClone(before);
++    const live=liveHealthEvaluationDto(after,"bike",t1,context,[]);
++    expect(live.resultKind).toBe("LIVE_ONLY");
++    expect(Date.parse(live.calculatedAt)).toBe(t1);
++    expect(live.categories.find(c=>c.id==="service_history")!.confidence).toBe(50);
++    expect(before).toEqual(frozen);
++    expect(live).not.toHaveProperty("inputFingerprint");
++    expect(live).not.toHaveProperty("snapshotId");
++  });
++  it("does not relabel a different-instant result",()=>{
++    expect(()=>liveHealthEvaluationDto(result(t0),"bike",t1,context,[])).toThrow();
++  });
++  it("does not suppress exact evaluation time when scores happen to match",()=>{
++    const a=liveHealthEvaluationDto(result(t1),"bike",t1,context,[]);
++    const b=liveHealthEvaluationDto(result(t1+1),"bike",t1+1,context,[]);
++    expect(a.overallScore).toBe(b.overallScore);
++    expect(a.calculatedAt).not.toBe(b.calculatedAt);
++  });
++  it("requires complete distinct category data",()=>{
++    const value=result(t1);
++    value.categories[1]=value.categories[0];
++    expect(()=>liveHealthEvaluationDto(value,"bike",t1,context,[])).toThrow();
++  });
++  it("metadata survives current projection without exposing a persistence key",()=>{
++    const live=liveHealthEvaluationDto(result(t1),"bike",t1,context,[]);
++    expect(healthEvaluationMetadata(live)).toEqual({
++      resultKind:"LIVE_ONLY",calculatedAt:new Date(t1).toISOString(),calculationVersion:"9.0.0",
++    });
++    expect(()=>healthEvaluationMetadata({...live,resultKind:"UNKNOWN"})).toThrow();
++  });
++  it("decoded equal milliseconds are scalar-equivalent",()=>{
++    const a=fixture(),b=fixture();
++    a.safeEvidence[0].recordedAt=new Date("2020-01-01T00:00:00.123Z");
++    b.safeEvidence[0].recordedAt=new Date("2020-01-01T00:00:00.123Z");
++    expect(canonicalHealthIdentity(a,proof(a)).digest).toBe(canonicalHealthIdentity(b,proof(b)).digest);
++    b.safeEvidence[0].recordedAt=new Date("2020-01-01T00:00:00.124Z");
++    expect(canonicalHealthIdentity(a,proof(a)).digest).not.toBe(canonicalHealthIdentity(b,proof(b)).digest);
++  });
++  it("JSON-origin lexemes remain distinct at equal parsed instants",()=>{
++    const a=fixture(),b=fixture();
++    a.safeEvidence[0].recordedAt="2020-01-01T00:00:00.123456Z";
++    b.safeEvidence[0].recordedAt="2020-01-01T00:00:00.123999Z";
++    expect(Date.parse(a.safeEvidence[0].recordedAt)).toBe(Date.parse(b.safeEvidence[0].recordedAt));
++    expect(canonicalHealthIdentity(a,proof(a)).digest).not.toBe(canonicalHealthIdentity(b,proof(b)).digest);
++  });
++  it("raw-direct source cells cannot claim canonical authority",()=>{
++    const value=fixture();
++    const p=proof(value);
++    (value.ownership as any).startedAt={kind:"postgres-query-text",path:"motorcycle_ownerships.started_at",
++      value:"2020-01-01 00:00:00.123456+00"};
++    expect(()=>canonicalHealthIdentity(value,p)).toThrow();
++    expect(()=>canonicalHealthIdentity(fixture(),{...p,
++      sourceBoundary:"health-v9-raw-query-text-1"} as any)).toThrow();
++  });
++});--- /dev/null
++++ b/artifacts/api-server/src/lib/healthEvaluationDto.ts
+@@ -0,0 +1,38 @@
++import { HEALTH_CATEGORIES, type HealthCalculation } from "./healthEngine";
++
++export type HealthResultKind = "STORED" | "LIVE_ONLY";
++const bounded = (value: unknown, max: number) => Array.isArray(value) ? value.slice(0, max) : [];
++export function healthEvaluationMetadata(value: any) {
++  if (!["STORED", "LIVE_ONLY"].includes(value.resultKind) ||
++      value.calculationVersion!=="9.0.0" ||
++      !(typeof value.calculatedAt==="string"||value.calculatedAt instanceof Date) ||
++      !Number.isFinite(new Date(value.calculatedAt).getTime())) {
++    throw Error("Invalid Health evaluation metadata");
++  }
++  return { resultKind: value.resultKind as HealthResultKind,
++    calculatedAt: value.calculatedAt, calculationVersion: value.calculationVersion };
++}
++export function liveHealthEvaluationDto(result: HealthCalculation, bike: string, instant: number,
++  context: {variant:string;market:string;language:string}, conditions: readonly string[]) {
++  if (new Date(result.calculatedAt).getTime() !== instant || result.calculationVersion !== "9.0.0" ||
++      result.categories.length !== HEALTH_CATEGORIES.length ||
++      new Set(result.categories.map(c=>c.id)).size !== HEALTH_CATEGORIES.length ||
++      result.categories.some(c=>!HEALTH_CATEGORIES.includes(c.id))) {
++    throw Error("Invalid independently calculated Health evaluation");
++  }
++  return {
++    motorcycleId: bike, resultKind: "LIVE_ONLY" as const,
++    calculatedAt: result.calculatedAt, calculationVersion: result.calculationVersion,
++    overallScore: result.overallScore, overallStatus: result.overallStatus,
++    confidence: result.confidence, evidenceCoverage: result.evidenceCoverage,
++    warnings: bounded(result.warnings,20), positiveFactors: bounded(result.positiveFactors,10),
++    negativeFactors: bounded(result.negativeFactors,10), missingEvidence: bounded(result.missingEvidence,20),
++    categories: result.categories.map(c=>({
++      id:c.id, score:c.score, status:c.status, confidence:c.confidence, evidenceCoverage:c.evidenceCoverage,
++      positiveFactors:bounded(c.positiveFactors,10),negativeFactors:bounded(c.negativeFactors,10),
++      warnings:bounded(c.warnings,20),missingEvidence:bounded(c.missingEvidence,20),evidenceCount:c.evidenceCount,
++    })).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0),
++    variant:context.variant,market:context.market,language:context.language,
++    severeUseConditions:[...conditions],
++  };
++}--- a/artifacts/api-server/src/lib/healthLiveAdmission.ts
++++ b/artifacts/api-server/src/lib/healthLiveAdmission.ts
+@@ -13,7 +13,7 @@
+   return frame;
+ }
+ 
+-type Origin = "postgres-query-text" | "postgres-json-text" | "synthetic-iso";
++type Origin = "decoded-date" | "postgres-json-text" | "synthetic-iso";
+ const completionFields = ["id","ruleId","ruleKey","eventKey","completedMileage","completedAt","verification","occurrenceSummary"];
+ const itemFields = ["ruleId","ruleKey","eventKey","item","action","serviceGroup","status","dueMileage","dueDate",
+   "remainingKm","remainingDays","warningThreshold","timeWarningThresholdDays","dueBasis","nextBy","breakIn",
+@@ -82,7 +82,7 @@
+     origins[c.id] = origin;
+     const use = dependency.get(c.ruleKey);
+     const result = pick(c, completionFields);
+-    result.completedAt = { ...descriptor, path: "maintenance_records.completed_at", value: c.completedAt };
++    result.completedAt = c.completedAt;
+     if(c.occurrenceSummary) result.occurrenceSummary=pick(c.occurrenceSummary,
+       ["legacyCount","numericCount","numericDistinct","numericMin","numericMax","malformedCount","duplicateCount"]);
+     result.calculationMetadata = metadata(c.calculationMetadata, Boolean(use?.mileage), Boolean(use?.date));
+@@ -103,23 +103,22 @@
+     const origin = descriptor === "absent" ? "absent" : descriptor?.kind;
+     if (Object.hasOwn(result,"recordedAt")) {
+       if (!origin || origin === "absent") fail();
+-      result.recordedAt = { ...descriptor, path: "maintenance_records.completed_at", value: e.recordedAt };
++      result.recordedAt = e.recordedAt;
+     } else if (origin !== "absent") fail();
+     return result;
+   });
+   const material = {
+     identityFormat: "health-v9-option-b-1", calculationVersion: "9.0.0",
+     motorcycleId: frame.bike.id,
+-    ownership: { epoch: frame.ownership.id, startedAt: {
+-      kind: "postgres-query-text", path: "motorcycle_ownerships.started_at", value: frame.ownership.started_at } },
++    ownership: { epoch: frame.ownership.id, startedAt: frame.ownership.started_at },
+     utcTimeBucket: new Date(Math.floor(instant/900000)*900000).toISOString(),
+     motorcycle: { currentMileage: frame.bike.current_mileage },
+     maintenance: projected, safeEvidence, safeHistory: frame.safeHistory,
+   };
+   const proof = { admission: "proven", lineage: "proven", authorization: "established", execution: "numerical-input-detached",
+-    sourceBoundary: "health-v9-raw-query-text-1",
+-    decoder: receipt.decoder, isoDateStyle: "established",
+-    ownershipTimestampSource: "postgres-query-text", completionTimestampSources: origins,
++    sourceBoundary: "health-v9-path-specific-1",
++    decoder: receipt.decoder,
++    ownershipTimestampSource: "decoded-date", completionTimestampSources: origins,
+     evidenceTimestampSources: frame.evidenceOrigins.map((o: any) => o === "absent" ? "absent" : o.kind) };
+   // The frame is constructed only by the owned live loader after protection;
+   // flags are downstream consequences of the preceding validation, not API input.
+@@ -138,7 +137,7 @@
+     assertCurrent(other: ReturnType<typeof admitLiveFrame>, principal: string, nextPrincipal: string) {
+       if (principal !== receipt.scope.owner || nextPrincipal !== receipt.scope.owner ||
+         !captures.has(other) || !bytes.equals(other.copyBytes()) ||
+-        captures.get(other).guard !== guard) {
++        captures.get(other)?.guard !== guard) {
+         throw Object.assign(new Error("Health input changed"), { code: "HEALTH_INPUT_CHANGED" });
+       }
+     },
+--- a/artifacts/api-server/src/lib/healthPhaseActions.ts
++++ b/artifacts/api-server/src/lib/healthPhaseActions.ts
+@@ -9,6 +9,7 @@
+ import { DEVELOPMENT_MOCK_USER_ID } from "./developmentMockAuth";
+ import { admitLiveFrame, computedHealth, assertCaptureCurrent } from "./healthLiveAdmission";
+ import { HEALTH_CATEGORIES } from "./healthEngine";
++import { liveHealthEvaluationDto } from "./healthEvaluationDto";
+ 
+ // Trusted fixed domain actions. This factory never exposes its db/query
+ // arguments. Public methods accept no SQL, callback, db, parser or provenance.
+@@ -38,7 +39,8 @@
+   };
+   const collect=async()=>{
+     const style=(await query("show DateStyle")).rows[0]?.DateStyle;
+-    establishProtectedCollection(db,scope,style);
++    const zone=(await query("show TimeZone")).rows[0]?.TimeZone;
++    establishProtectedCollection(db,scope,style,zone);
+     const loader=await import("../routes/healthIntelligence");
+     const frame=await loader.loadHealthSourceFrame(db,scope.bike,scope.owner,new Date(scope.instant),scope.request as any);
+     if(!frame)throw Object.assign(Error("Health source disappeared"),{code:"HEALTH_INPUT_CHANGED"});
+@@ -85,9 +87,6 @@
+         and calculation_version='9.0.0' and identity_format='health-v9-option-b-1'
+         and input_fingerprint=${capture.digest} limit 1 for update nowait`)).rows[0];
+       let row=await lookup();
+-      if(row&&new Date(row.calculated_at).getTime()!==scope.instant)
+-        throw Object.assign(Error("Canonical bucket already has a different exact evaluation instant"),
+-          {code:"HEALTH_EVALUATION_INSTANT_CONFLICT"});
+       if(!row) {
+         const inserted=(await db.execute(sql`insert into health_snapshots
+           (id,motorcycle_id,ownership_epoch,ownership_started_at,calculation_version,identity_format,
+@@ -103,9 +102,6 @@
+           where identity_format='health-v9-option-b-1' do nothing returning *`)).rows[0];
+         row=inserted??await lookup();
+         if(!row)throw Error("Missing canonical winner");
+-        if(new Date(row.calculated_at).getTime()!==scope.instant)
+-          throw Object.assign(Error("Canonical winner has a different evaluation instant"),
+-            {code:"HEALTH_EVALUATION_INSTANT_CONFLICT"});
+         if(inserted)for(const category of result.categories)await db.execute(sql`
+           insert into health_category_results
+             (id,snapshot_id,category_id,score,status,confidence,evidence_coverage,positive_factors,
+@@ -122,6 +118,12 @@
+       if(categories.length!==expected.length||new Set(categories.map((c:any)=>c.category_id)).size!==expected.length||
+         categories.some((c:any)=>!expected.includes(c.category_id)))
+         throw Object.assign(Error("Health categories incomplete"),{code:"HEALTH_CATEGORIES_INCOMPLETE"});
++      const storedInstant = row.calculated_at instanceof Date ? row.calculated_at.getTime() : NaN;
++      if (!Number.isFinite(storedInstant)) throw Error("Invalid canonical winner timestamp");
++      // The complete eligible winner has already been validated. This branch
++      // neither inserts nor changes any snapshot/category/history row.
++      if (storedInstant !== scope.instant) return liveHealthEvaluationDto(
++        result,scope.bike,scope.instant,capture.context,capture.conditions);
+       const loader=await import("../routes/healthIntelligence");
+       return loader.healthSnapshotDto(row,categories.map(loader.healthCategoryDto),
+         {...capture.context,severeUseConditions:[...capture.conditions]});
+--- a/artifacts/api-server/src/lib/healthPhaseExecutor.test.ts
++++ b/artifacts/api-server/src/lib/healthPhaseExecutor.test.ts
+@@ -8,7 +8,7 @@
+     executor=await import("./healthPhaseExecutor");
+     executor.installQualifiedHealthPolicy({lockMs:5,statementMs:20,acquireMs:30,
+       deliveryMs:40,phaseMs:200,qualificationId:"PROTOCOL-ONLY",
+-      decoder:"drizzle-orm@0.45.2/pg@8.22.0:raw-query-text"},(p:any)=>p.qualificationId==="PROTOCOL-ONLY");
++      decoder:"pg-types@2.2.0/postgres-date@1.0.7:text"},(p:any)=>p.qualificationId==="PROTOCOL-ONLY");
+   });
+   function driver(failure?:string,state?:string,hang?:string,committedBeforeLoss=false) {
+     const operations:string[]=[],releases:boolean[]=[];
+--- a/artifacts/api-server/src/lib/healthPhaseExecutor.ts
++++ b/artifacts/api-server/src/lib/healthPhaseExecutor.ts
+@@ -1,6 +1,7 @@
+ import { drizzle } from "drizzle-orm/node-postgres";
+ import { types } from "pg";
+-import type { Pool, PoolClient } from "pg";
++import { createRequire } from "node:module";
++import type { Pool, PoolClient, QueryConfig } from "pg";
+ import * as schema from "@workspace/db/schema";
+ import { createHealthActions } from "./healthPhaseActions";
+ 
+@@ -9,7 +10,7 @@
+ export type Policy = Readonly<{
+   lockMs: number; statementMs: number; acquireMs: number; deliveryMs: number; phaseMs: number;
+   qualificationId: string;
+-  decoder: "drizzle-orm@0.45.2/pg@8.22.0:raw-query-text";
++  decoder: "pg-types@2.2.0/postgres-date@1.0.7:text";
+ }>;
+ export type Outcome = "NOT_STARTED" | "COMMITTED" | "ROLLED_BACK" | "UNKNOWN";
+ export class HealthPhaseError extends Error {
+@@ -21,7 +22,7 @@
+ }
+ type Receipt={text:string;values:any[];fields:any[];rows:any[];arrayMode:boolean};
+ type Context={active:()=>boolean;scope:Scope;phase:Phase;receipts:Receipt[];
+-  protected:boolean;style?:string;decoder:Policy["decoder"]};
++  protected:boolean;style?:string;zone?:string;decoder:Policy["decoder"]};
+ const contexts=new WeakMap<object,Context>();
+ let installed:Policy|undefined;
+ export function installQualifiedHealthPolicy(p:Policy, verifier:(p:Policy)=>boolean) {
+@@ -29,7 +30,7 @@
+   for(const n of [p.lockMs,p.statementMs,p.acquireMs,p.deliveryMs,p.phaseMs])
+     if(!Number.isSafeInteger(n)||n<=0) throw Error("Invalid Health budget");
+   if(p.lockMs>=p.statementMs||!p.qualificationId||
+-    p.decoder!=="drizzle-orm@0.45.2/pg@8.22.0:raw-query-text"||!verifier(p)) throw Error("Unqualified Health policy");
++    p.decoder!=="pg-types@2.2.0/postgres-date@1.0.7:text"||!verifier(p)) throw Error("Unqualified Health policy");
+   installed=Object.freeze({...p});
+ }
+ export function healthPolicy() {
+@@ -41,18 +42,19 @@
+   for(let e=error;e&&!seen.has(e);e=e.cause) {
+     seen.add(e); if(typeof e.code==="string"&&/^[0-9A-Z]{5}$/.test(e.code)) return e.code;
+   }
++  return undefined;
+ }
+ // Only the private actions factory receives this DB. The public phase capability
+ // has domain methods, no execute/query/client/transaction or SQL-bearing argument.
+-export function establishProtectedCollection(db:object, scope:Scope, style:string) {
++export function establishProtectedCollection(db:object, scope:Scope, style:string, zone:string) {
+   const c=contexts.get(db);
+   if(!c?.active()||c.scope!==scope||!["capture","current"].includes(c.phase)||
+-    !/^ISO, (MDY|DMY|YMD)$/.test(style)) throw Error("Invalid protected collection");
+-  c.protected=true;c.style=style;
++    style!=="ISO, MDY"||zone!=="UTC") throw Error("Invalid protected collection");
++  c.protected=true;c.style=style;c.zone=zone;
+ }
+ export function assertProtectedCollectionDb(db:object,owner:string,bike:string,instant:number) {
+   const c=contexts.get(db);
+-  if(!c?.active()||!c.protected||!c.style||c.scope.owner!==owner||
++  if(!c?.active()||!c.protected||c.style!=="ISO, MDY"||c.zone!=="UTC"||c.scope.owner!==owner||
+     c.scope.bike!==bike||c.scope.instant!==instant) throw Error("Health protected collection escaped");
+ }
+ const normalize=(s:string)=>s.replace(/\s+/g," ").trim().toLowerCase();
+@@ -67,7 +69,8 @@
+     if(r.arrayMode||values.some(v=>!r.values.includes(v))) throw Error("Unbound source producer");
+     for(const [key,oid] of Object.entries(fields)) {
+       if(!r.fields.some(f=>f.name===key&&f.dataTypeID===oid)) throw Error("Unknown producer descriptor: "+key);
+-      if(oid===1184&&r.rows.some(row=>typeof row[key]!=="string")) throw Error("Timestamp decoder mismatch");
++       if(oid===1184&&r.rows.some(row=>!(row[key] instanceof Date)||
++         !Number.isFinite(Date.prototype.getTime.call(row[key])))) throw Error("Timestamp decoder mismatch");
+     }
+     return r.rows;
+   };
+@@ -103,7 +106,9 @@
+   }
+   const completionValues=new Map([...history,...services].map(r=>[r.id,r.completed_at]));
+   for(const completion of frame.rawHistory) {
+-    if(completionValues.get(completion.id)!==completion.completedAt) throw Error("Unbound completion value");
++     const original=completionValues.get(completion.id);
++     if(!(completion.completedAt instanceof Date)||!(original instanceof Date)||
++       original.getTime()!==completion.completedAt.getTime()) throw Error("Unbound completion value");
+   }
+   for(const completion of frame.calculationHistory) {
+     const descriptor=frame.completionOrigins.get(completion.id);
+@@ -129,7 +134,7 @@
+       !frame.calculationHistory.some((r:any)=>r.id===m.historyAnchor))
+       throw Object.assign(Error("Original history anchor is not admitted"),{code:"HEALTH_ADMISSION_FAILED"});
+   }
+-  return Object.freeze({scope:c.scope,phase:c.phase,decoder:c.decoder,style:c.style});
++  return Object.freeze({scope:c.scope,phase:c.phase,decoder:c.decoder,style:c.style,zone:c.zone});
+ }
+ const domainCodes=new Set(["GARAGE_MOTORCYCLE_LOCKED","INVALID_APPLICABILITY_CONTEXT",
+   "INVALID_SEVERE_USE_CONTEXT","UNSUPPORTED_SEVERE_USE_CONTEXT","CONFIGURATION_UNRESOLVED","CONFIGURATION_UNAVAILABLE"]);
+@@ -138,6 +143,17 @@
+   body:(cap:ReturnType<typeof createHealthActions>)=>Promise<T>,
+ ):Promise<T> {
+   const p=healthPolicy();
++  // Attest the actual pg text parser before using it at the existing decoded
++  // boundary. Do not independently Date.parse raw values or recover precision.
++  const localRequire=createRequire(import.meta.url);
++  const pgRequire=createRequire(localRequire.resolve("pg/package.json"));
++  const timestampRequire=createRequire(pgRequire.resolve("pg-types/package.json"));
++  if(pgRequire("pg-types/package.json").version!=="2.2.0"||
++    timestampRequire("postgres-date/package.json").version!=="1.0.7")
++    throw Error("Unknown Health timestamp decoder version");
++  const timestampDecoder=timestampRequire("postgres-date");
++  if(pgRequire("pg-types").getTypeParser(1184,"text")!==timestampDecoder)
++    throw Error("Unknown Health timestamp decoder");
+   // Scope is detached before any await; no caller mutation can retarget actions.
+   const fixed=Object.freeze(structuredClone(scope));
+   let client:PoolClient|undefined,active=true,poisoned=false,released=false,inFlight=0;
+@@ -189,15 +205,16 @@
+     if(inFlight) {poisoned=true;dispose(true);throw Error("Concurrent/unawaited Health work");}
+     const config=typeof statement==="string"?{text:statement}:{...statement};
+     if(args)config.values=args;
+-    // Raw 1184/1114 text and numeric text survive Drizzle's query-specific
+-    // parser configuration. JSONB keeps the native JSON parser unchanged.
++    // Drizzle must not bypass the proven existing pg decoder. Direct query
++    // timestamps become finite Dates, while JSONB timestamp strings stay raw.
+     const originalTypes=config.types;
+     config.types={getTypeParser:(oid:number,format?:any)=>
+-      [1184,1114,1700].includes(oid)?(value:string)=>value:
++      oid===1184||oid===1114?timestampDecoder:
++      oid===1700?(value:string)=>value:
+         originalTypes?.getTypeParser?.(oid,format)??types.getTypeParser(oid,format)};
+     inFlight++;
+     try {
+-      const r=await bounded(()=>client!.query(config),p.deliveryMs);
++      const r=await bounded(()=>client!.query(config as QueryConfig),p.deliveryMs);
+       if(Array.isArray(r)) throw Error("Multi-result Health query");
+       receipts.push({text:config.text,values:structuredClone(config.values??[]),
+         fields:r.fields??[],rows:structuredClone(r.rows??[]),arrayMode:config.rowMode==="array"});
+--- a/artifacts/api-server/src/lib/healthRuntime.integration.test.ts
++++ b/artifacts/api-server/src/lib/healthRuntime.integration.test.ts
+@@ -96,7 +96,7 @@
+     runtime=await import("./healthRuntime");
+     admission=await import("./healthLiveAdmission");
+     executor.installQualifiedHealthPolicy({lockMs:50,statementMs:500,acquireMs:1000,deliveryMs:2000,
+-      phaseMs:5000,qualificationId:"DISPOSABLE-ONLY",decoder:"drizzle-orm@0.45.2/pg@8.22.0:raw-query-text"},
++      phaseMs:5000,qualificationId:"DISPOSABLE-ONLY",decoder:"pg-types@2.2.0/postgres-date@1.0.7:text"},
+       (p:any)=>process.env.NODE_ENV==="test"&&p.qualificationId==="DISPOSABLE-ONLY");
+     server=createServer((await import("../app")).default).listen(0);
+     await new Promise<void>(resolve=>server.once("listening",resolve));
+@@ -246,10 +246,19 @@
+     await expect(runtime.readOwnedHealthHistory(pool,id,owner)).rejects.toMatchObject({code:"GARAGE_MOTORCYCLE_LOCKED"});
+   });
+   it("different exact instant in the same bucket never silently returns the old numerical result",async()=>{
+-    const id=await bike();await runtime.calculateOwnedHealth(pool,id,owner,{});
++    const id=await bike();
++    const stored=await runtime.calculateOwnedHealth(pool,id,owner,{});
++    const before=await query("select * from health_snapshots where motorcycle_id=$1",[id]);
++    expect(stored.resultKind).toBe("STORED");
+     vi.spyOn(Date,"now").mockReturnValue(instant+1);
+-    await expect(runtime.calculateOwnedHealth(pool,id,owner,{}))
+-      .rejects.toMatchObject({outcome:"ROLLED_BACK",cause:{code:"HEALTH_EVALUATION_INSTANT_CONFLICT"}});
++    const live=await runtime.calculateOwnedHealth(pool,id,owner,{});
++    expect(live.resultKind).toBe("LIVE_ONLY");
++    expect(new Date(live.calculatedAt).getTime()).toBe(instant+1);
++    expect(await query("select * from health_snapshots where motorcycle_id=$1",[id])).toEqual(before);
++    const history=await runtime.readOwnedHealthHistory(pool,id,owner);
++    expect(history.snapshots).toHaveLength(1);
++    expect(history.snapshots[0].resultKind).toBe("STORED");
++    expect(new Date(history.snapshots[0].calculatedAt).getTime()).toBe(instant);
+     expect(await counts(id)).toEqual({roots:1,categories:10});
+   });
+   it.each([["GET",""],["HEAD",""],["GET","/categories"],["GET","/explanation"],
+@@ -376,7 +385,7 @@
+       expect(await query("select * from health_category_results where snapshot_id=$1 order by category_id",[snapshot.id]))
+         .toEqual(categories);
+     });
+-  it.each(["descriptor","decoded-Date"])("actual producer %s fault is rejected by production admission",async(kind)=>{
++  it.each(["descriptor","raw-string"])("actual producer %s fault is rejected by production admission",async(kind)=>{
+     const id=await bike();await service(id);let reached=false;
+     const wrapped={connect:async()=>{
+       const c=await pool.connect();
+@@ -388,7 +397,7 @@
+             reached=true;
+             if(kind==="descriptor")return {...r,fields:r.fields.map((f:any)=>
+               f.name==="completed_at"?{...f,name:"wrong_completed_at"}:f)};
+-            return {...r,rows:r.rows.map((row:any)=>({...row,completed_at:new Date(row.completed_at)}))};
++            return {...r,rows:r.rows.map((row:any)=>({...row,completed_at:row.completed_at.toISOString()}))};
+           }
+           return r;
+         };
+--- /dev/null
++++ b/artifacts/api-server/src/lib/healthTemporal.vitest.config.ts
+@@ -0,0 +1,9 @@
++export default {
++  test: {
++    environment: "node",
++    include: [new URL("./healthEvaluationDto.test.ts", import.meta.url).pathname,
++      new URL("./healthPhaseExecutor.test.ts", import.meta.url).pathname,
++      new URL("./healthTemporalActions.test.ts",import.meta.url).pathname,
++      new URL("../../../rahal/tests/health-temporal-cache.test.ts",import.meta.url).pathname],
++  },
++};--- /dev/null
++++ b/artifacts/api-server/src/lib/healthTemporalActions.test.ts
+@@ -0,0 +1,91 @@
++import {beforeEach,describe,it,expect,vi} from "vitest";
++import {PgDialect} from "drizzle-orm/pg-core";
++import {calculateHealth,HEALTH_CATEGORIES} from "./healthEngine";
++const mocked=vi.hoisted(()=>({
++  current:vi.fn(),accessible:vi.fn(),comparison:vi.fn(),
++}));
++vi.mock("./healthProtection",()=>({protectHealth:async()=>true,assertCanonicalStorage:async()=>{}}));
++vi.mock("./garageAccess",()=>({
++  resolveAccessibleMotorcycle:mocked.accessible,PLUS_STATUSES:new Set(["ACTIVE"]),
++  GarageLockedError:class extends Error{},
++}));
++vi.mock("./healthPhaseExecutor",()=>({establishProtectedCollection:()=>{}}));
++vi.mock("./healthLiveAdmission",()=>({
++  computedHealth:(v:any)=>v,admitLiveFrame:mocked.current,assertCaptureCurrent:mocked.comparison,
++}));
++vi.mock("./aiCredits",()=>({provisionDevelopmentMockCredits:async()=>{}}));
++vi.mock("./developmentMockAuth",()=>({DEVELOPMENT_MOCK_USER_ID:"mock"}));
++vi.mock("../routes/healthIntelligence",()=>({
++  loadHealthSourceFrame:async()=>({}),
++  healthSnapshotDto:(row:any,categories:any[])=>({resultKind:"STORED",
++    calculatedAt:row.calculated_at,categories,motorcycleId:row.motorcycle_id}),
++  healthCategoryDto:(c:any)=>c,
++}));
++import {createHealthActions} from "./healthPhaseActions";
++const at=Date.parse("2026-10-06T10:07:00Z");
++function setup(storedAt:number|null,categoryCount=HEALTH_CATEGORIES.length) {
++  const scope={owner:"owner",bike:"bike",instant:at,request:{query:{}}};
++  const capture={epoch:"epoch",digest:"a".repeat(64),ownershipStartedAt:new Date(0),
++    context:{variant:"UNKNOWN",market:"UNKNOWN",language:"en"},conditions:[]};
++  const result=calculateHealth({asOf:new Date(at),currentMileage:0,evidence:[{
++    id:"document",sourceKey:"document",category:"service_history",provenance:"DOCUMENT_VERIFIED",
++    health:80,recordedAt:"2026-04-11T10:07:00Z",
++  }]});
++  const computed={...scope,capture,result};
++  mocked.current.mockReturnValue(capture);
++  const rows=storedAt===null?[]:[{id:"saved",motorcycle_id:"bike",calculated_at:new Date(storedAt)}];
++  const original=structuredClone(rows);
++  const writes:string[]=[];
++  const dialect=new PgDialect();
++  const db={execute:async(statement:any)=>{
++    const text=dialect.sqlToQuery(statement).sql;
++    if(text.includes("select garage_access_type"))return {rows:[{garage_access_type:"PERMANENT"}]};
++    if(text.includes("select * from health_snapshots"))return {rows};
++    if(text.includes("insert into health_snapshots")) {
++      writes.push("snapshot");const row={id:"new",motorcycle_id:"bike",calculated_at:new Date(at)};
++      rows.push(row);return {rows:[row]};
++    }
++    if(text.includes("insert into health_category_results")) {writes.push("category");return {rows:[]};}
++    if(text.includes("select * from health_category_results"))return {rows:HEALTH_CATEGORIES.slice(0,categoryCount)
++      .map(category_id=>({category_id}))};
++    throw Error("Unexpected mocked operation: "+text);
++  }};
++  const query=async(text:string)=>({rows:text==="show DateStyle"?[{DateStyle:"ISO, MDY"}]:
++    text==="show TimeZone"?[{TimeZone:"UTC"}]:[{acquired:true}]});
++  return {cap:createHealthActions(db,query,scope,"current",()=>true),computed,rows,original,writes};
++}
++describe("controlled temporal action branches; not native admission/lock qualification",()=>{
++  beforeEach(()=>{vi.clearAllMocks();mocked.accessible.mockResolvedValue(true);mocked.comparison.mockImplementation(()=>{});});
++  it("eligible different-instant winner yields independent LIVE_ONLY without any writes",async()=>{
++    const s=setup(at-1);
++    const value=await s.cap.current(s.computed);
++    expect(value.resultKind).toBe("LIVE_ONLY");
++    expect(Date.parse(value.calculatedAt)).toBe(at);
++    expect(value.categories.find((c:any)=>c.id==="service_history").confidence).toBe(50);
++    expect(s.rows).toEqual(s.original);expect(s.writes).toEqual([]);
++  });
++  it("same-instant winner is STORED and receives no new category rows",async()=>{
++    const s=setup(at),value=await s.cap.current(s.computed);
++    expect(value.resultKind).toBe("STORED");expect(s.writes).toEqual([]);
++  });
++  it("absent key stores a complete snapshot exactly once",async()=>{
++    const s=setup(null),value=await s.cap.current(s.computed);
++    expect(value.resultKind).toBe("STORED");
++    expect(s.writes.filter(v=>v==="snapshot")).toHaveLength(1);
++    expect(s.writes.filter(v=>v==="category")).toHaveLength(HEALTH_CATEGORIES.length);
++  });
++  it("an incomplete different-instant winner is not a live-only escape hatch",async()=>{
++    const s=setup(at-1,1);
++    await expect(s.cap.current(s.computed)).rejects.toMatchObject({code:"HEALTH_CATEGORIES_INCOMPLETE"});
++    expect(s.writes).toEqual([]);
++  });
++  it("Y0 computed state cannot bypass current authorization",async()=>{
++    const s=setup(at-1);mocked.accessible.mockResolvedValue(false);
++    expect(await s.cap.current(s.computed)).toBeNull();expect(s.writes).toEqual([]);
++  });
++  it("failed canonical comparison withholds live-only and does not write",async()=>{
++    const s=setup(at-1);mocked.comparison.mockImplementation(()=>{throw Error("Health input changed");});
++    await expect(s.cap.current(s.computed)).rejects.toThrow("Health input changed");
++    expect(s.writes).toEqual([]);
++  });
++});--- a/artifacts/api-server/src/routes/healthIntelligence.ts
++++ b/artifacts/api-server/src/routes/healthIntelligence.ts
+@@ -10,16 +10,17 @@
+   HEALTH_CODE_CATALOG, type EvidenceProvenance, type HealthCategoryId, type HealthEvidence,
+ } from "../lib/healthEngine";
+ import { GarageLockedError } from "../lib/garageAccess";
++import {healthEvaluationMetadata} from "../lib/healthEvaluationDto";
+ 
+ const router = Router();
+ const MAX_HISTORY = 500;
+ const RECALCULATION_BUCKET_MS = 15 * 60_000;
+ const RECALCULATION_RATE_WINDOW_MS = 60_000;
+ const RECALCULATION_RATE_LIMIT = 5;
+-const inFlight = new Map<string, Promise<any>>();
+-// Reserve a rate-limit slot before the first asynchronous database operation
+-// so concurrent requests share one in-flight calculation.
+-const rateReservations = new Set<string>();
++// Each current operation owns its exact evaluation instant. No whole-operation
++// promise may be shared by requests with merely equal route/context keys.
++// The existing explicit-recalculation allowance is charged synchronously once
++// per admitted independent operation. Its owner/bike key and limits are unchanged.
+ const explicitRecalculations = new Map<string, number[]>();
+ const provenance = (value: unknown): EvidenceProvenance => {
+   if (value === "document_verified" || value === "DOCUMENT_VERIFIED") return "DOCUMENT_VERIFIED";
+@@ -56,7 +57,8 @@
+   // Snapshot/database IDs and all source references remain private. The
+   // motorcycle is addressed by the already-authorized route, not by snapshot ID.
+   return {
+-    motorcycleId: row.motorcycle_id, overallScore: row.overall_score == null ? null : Number(row.overall_score),
++    motorcycleId: row.motorcycle_id, resultKind: "STORED" as const,
++    overallScore: row.overall_score == null ? null : Number(row.overall_score),
+     overallStatus: row.overall_status, confidence: Number(row.confidence), evidenceCoverage: Number(row.evidence_coverage),
+     calculatedAt: row.calculated_at, calculationVersion: row.calculation_version, warnings: boundedArray(row.warnings, 20),
+     positiveFactors: boundedArray(row.positive_factors, 10), negativeFactors: boundedArray(row.negative_factors, 10),
+@@ -118,7 +120,7 @@
+     from maintenance_records where motorcycle_id=${motorcycleId}
+     order by completed_at desc, id desc limit ${MAX_HISTORY}
+   `)).rows;
+-  for (const record of records) add({ id: `service:${record.id}`, sourceKey: `service:${provenance(record.verification)}`, category: "service_history", provenance: provenance(record.verification), health: 80, recordedAt: record.completed_at, recordedMileage: Number(record.completed_mileage), mileageRelevant: true, positive: safeFactor("SERVICE_HISTORY_RECORDED") }, {kind:"postgres-query-text"});
++  for (const record of records) add({ id: `service:${record.id}`, sourceKey: `service:${provenance(record.verification)}`, category: "service_history", provenance: provenance(record.verification), health: 80, recordedAt: record.completed_at, recordedMileage: Number(record.completed_mileage), mileageRelevant: true, positive: safeFactor("SERVICE_HISTORY_RECORDED") }, {kind:"decoded-date"});
+ 
+   // Use the Phase 8 active composition: corrections hide the source event and
+   // tombstones are excluded. Only generic, transfer-safe warning codes leave
+@@ -156,22 +158,10 @@
+   const {pool}=await import("@workspace/db");
+   return calculateOwnedHealth(pool,motorcycleId,ownerId,request);
+ }
+-function calculationKey(ownerId: string, motorcycleId: string, request: Request) {
+-  const dimension = (value: unknown) => Array.isArray(value) ? value.map(String).sort() : typeof value === "string" ? value : null;
+-  return `${ownerId}:${motorcycleId}:${JSON.stringify({
+-    variant: dimension(request.query.variant), market: dimension(request.query.market),
+-    language: dimension(request.query.language), severeUseConditions: dimension(request.query.severeUseConditions),
+-  })}`;
+-}
+ export async function calculateAndPersist(db: any, motorcycleId: string, ownerId: string, request: Request) {
+   const shared = await import("@workspace/db");
+   if (db !== shared.db) throw Object.assign(new Error("Health requires its owned coordinator, not a supplied transaction"), {code:"HEALTH_OWNED_COORDINATOR_REQUIRED"});
+-  const key = calculationKey(ownerId, motorcycleId, request);
+-  const prior = inFlight.get(key);
+-  if (prior) return prior;
+-  const work = calculateAndPersistUnshared(db, motorcycleId, ownerId, request);
+-  inFlight.set(key, work);
+-  try { return await work; } finally { if (inFlight.get(key) === work) inFlight.delete(key); }
++  return calculateAndPersistUnshared(db, motorcycleId, ownerId, request);
+ }
+ 
+ /**
+@@ -220,28 +210,27 @@
+ async function handleCurrent(req: Request, res: Response, format: (value: any) => unknown = (value) => value, explicit = false) {
+   const ownerId = owner(req, res); if (!ownerId) return;
+   const motorcycleId = Array.isArray(req.params.motorcycleId) ? req.params.motorcycleId[0] : req.params.motorcycleId;
+-  const key = calculationKey(ownerId, motorcycleId, req);
+-  let reservation = false;
+-  if (explicit && !inFlight.has(key) && !rateReservations.has(key)) {
++  let acknowledgedOutcome: "COMMITTED" | undefined;
++  if (explicit) {
+     const retryAfter = explicitRecalculationAllowed(ownerId, motorcycleId);
+     if (retryAfter) { res.setHeader("Retry-After", retryAfter); res.status(429).json({ error: "Recalculation rate limit exceeded", code: "HEALTH_RECALCULATION_RATE_LIMITED", retryAfter }); return; }
+-    rateReservations.add(key);
+-    reservation = true;
+   }
+   try {
+     const { db } = await import("@workspace/db");
+     const value = await calculateAndPersist(db, motorcycleId, ownerId, req);
+     if (!value) { res.status(404).json({ error: "Not found", code: "MOTORCYCLE_NOT_FOUND" }); return; }
+-    res.json(format(value));
++    acknowledgedOutcome="COMMITTED";
++    // Every successful current projection preserves exact evaluation metadata.
++    res.json({ ...format(value) as object, ...healthEvaluationMetadata(value) });
+   } catch (error: any) {
+     if (error?.code === "CONFIGURATION_UNRESOLVED" || error?.code === "CONFIGURATION_UNAVAILABLE") { res.status(409).json({ error: error.message, code: error.code }); return; }
+     if (error instanceof GarageLockedError) { res.status(423).json({ error: error.message, code: error.code }); return; }
+     if (error?.code === "INVALID_APPLICABILITY_CONTEXT" || error?.code === "INVALID_SEVERE_USE_CONTEXT" || error?.code === "UNSUPPORTED_SEVERE_USE_CONTEXT") {
+       res.status(400).json({ error: error.message, code: error.code }); return;
+     }
+-    req.log?.error({ error, ownerId }, "Health calculation failed"); res.status(503).json({ error: "Health unavailable", code: "HEALTH_UNAVAILABLE" });
+-  } finally {
+-    if (reservation) rateReservations.delete(key);
++    req.log?.error({ error, ownerId, acknowledgedOutcome }, "Health calculation failed");
++    if(res.headersSent||res.writableEnded||res.destroyed)return;
++    res.status(503).json({ error: "Health unavailable", code: "HEALTH_UNAVAILABLE" });
+   }
+ }
+ // Express supplies `next` as the third handler argument. Keep it from being
+--- a/artifacts/rahal/context/HealthContext.tsx
++++ b/artifacts/rahal/context/HealthContext.tsx
+@@ -13,6 +13,8 @@
+ import {
+   buildHealthParams,
+   acceptsHealthIdentity,
++  assertCurrentHealthEvaluation,
++  assertStoredHealthHistory,
+   hydrateHealthCache,
+   mergeHealthCache,
+   shouldRefreshHealth,
+@@ -72,6 +74,7 @@
+       const params = buildHealthParams(motorcycles.find(m => m.id === motorcycleId));
+       const snapshot = await getMotorcycleHealth(motorcycleId, params);
+       if (!isCurrentIdentity(identity)) return;
++      assertCurrentHealthEvaluation(snapshot,motorcycleId);
+       
+       const next: HealthCacheState = { snapshot, cachedAt: new Date().toISOString(), stale: false };
+       
+@@ -129,6 +132,7 @@
+       const params = buildHealthParams(motorcycles.find(m => m.id === motorcycleId));
+       const snapshot = await recalculateMotorcycleHealth(motorcycleId, params);
+       if (!isCurrentIdentity(identity)) return 'saved';
++      assertCurrentHealthEvaluation(snapshot,motorcycleId);
+       
+       const next: HealthCacheState = { snapshot, cachedAt: new Date().toISOString(), stale: false };
+       await withCacheLock(identity.userId, async () => {
+@@ -167,6 +171,7 @@
+       // A current Garage tuple cannot supply an older snapshot's context.
+       const history = await getMotorcycleHealthHistory(motorcycleId);
+       if (!isCurrentIdentity(identity)) return [];
++      assertStoredHealthHistory(history.snapshots,motorcycleId);
+       setIsOffline(false);
+       return history.snapshots;
+     } catch (error) {
+--- a/artifacts/rahal/lib/healthPhase9.ts
++++ b/artifacts/rahal/lib/healthPhase9.ts
+@@ -10,6 +10,20 @@
+   userId: string | null;
+   generation: number;
+ };
++export function assertCurrentHealthEvaluation(value: HealthSnapshot, motorcycleId: string): void {
++  if(value.motorcycleId!==motorcycleId||
++    !["STORED","LIVE_ONLY"].includes(value.resultKind)||
++    value.calculationVersion!=="9.0.0"||
++    !Number.isFinite(Date.parse(value.calculatedAt))) {
++    throw new Error("Invalid current Health evaluation contract");
++  }
++}
++export function assertStoredHealthHistory(values: HealthSnapshot[], motorcycleId:string): void {
++  for(const value of values) {
++    assertCurrentHealthEvaluation(value,motorcycleId);
++    if(value.resultKind!=="STORED")throw new Error("LIVE_ONLY cannot be historical Health");
++  }
++}
+ 
+ export function acceptsHealthIdentity(current: HealthIdentity, active: HealthIdentity): boolean {
+   return current.userId === active.userId && current.generation === active.generation;
+@@ -20,6 +34,8 @@
+   for (const key in raw) {
+     if (Object.prototype.hasOwnProperty.call(raw, key) &&
+         (raw[key]?.snapshot === null || raw[key]?.snapshot?.motorcycleId === key)) {
++      // Older caches lack resultKind: retain only last-known presentation and
++      // force refresh. Never guess STORED or relabel an evaluation timestamp.
+       hydrated[key] = { ...raw[key], stale: true };
+     }
+   }
+@@ -31,6 +47,7 @@
+   motorcycleId: string,
+   next: HealthCacheState
+ ): Record<string, HealthCacheState> {
++  if(next.snapshot!==null)assertCurrentHealthEvaluation(next.snapshot,motorcycleId);
+   if (next.snapshot !== null && next.snapshot.motorcycleId !== motorcycleId) {
+     throw new Error('Health motorcycle context mismatch');
+   }
+--- /dev/null
++++ b/artifacts/rahal/tests/health-temporal-cache.test.ts
+@@ -0,0 +1,29 @@
++import {describe,it,expect} from "vitest";
++import {hydrateHealthCache,mergeHealthCache,assertCurrentHealthEvaluation,
++  assertStoredHealthHistory} from "../lib/healthPhase9";
++const at="2026-10-06T10:07:00.000Z";
++const value=(kind="LIVE_ONLY")=>({motorcycleId:"bike",resultKind:kind,
++  calculatedAt:at,calculationVersion:"9.0.0"} as any);
++describe("temporal Health cache contract",()=>{
++  it("retains actual evaluation time and LIVE_ONLY metadata",()=>{
++    const next=mergeHealthCache({},"bike",{snapshot:value(),cachedAt:at,stale:false});
++    expect(next.bike.snapshot!.resultKind).toBe("LIVE_ONLY");
++    expect(next.bike.snapshot!.calculatedAt).toBe(at);
++  });
++  it("rejects a live-only historical entry",()=>{
++    expect(()=>assertStoredHealthHistory([value()],"bike")).toThrow();
++    expect(()=>assertStoredHealthHistory([value("STORED")],"bike")).not.toThrow();
++  });
++  it("does not certify an older markerless cache",()=>{
++    const legacy=value();delete legacy.resultKind;
++    const next=hydrateHealthCache({bike:{snapshot:legacy,cachedAt:at,stale:false}});
++    expect(next.bike.stale).toBe(true);
++    expect(next.bike.snapshot).not.toHaveProperty("resultKind");
++    expect(()=>assertCurrentHealthEvaluation(legacy,"bike")).toThrow();
++  });
++  it("rejects wrong motorcycle and invalid metadata before cache merge",()=>{
++    expect(()=>mergeHealthCache({},"another",{snapshot:value(),cachedAt:at,stale:false})).toThrow();
++    expect(()=>assertCurrentHealthEvaluation({...value(),calculatedAt:"invalid"},"bike")).toThrow();
++    expect(()=>assertCurrentHealthEvaluation(value("UNKNOWN"),"bike")).toThrow();
++  });
++});--- /dev/null
++++ b/lib/api-client-react/src/generated/health-temporal.schemas.ts
+@@ -0,0 +1,248 @@
++/**
++ * Generated by orval 🍺
++ * Do not edit manually.
++ * HealthTemporal
++ * Exact-time current evaluations and immutable persisted Health history.
++ * OpenAPI spec version: 9.0.0
++ */
++export type HealthCode = typeof HealthCode[keyof typeof HealthCode];
++
++
++export const HealthCode = {
++  NO_MEANINGFUL_EVIDENCE: 'NO_MEANINGFUL_EVIDENCE',
++  MAINTENANCE_SCHEDULE_UPCOMING: 'MAINTENANCE_SCHEDULE_UPCOMING',
++  MAINTENANCE_SCHEDULE_APPROACHING: 'MAINTENANCE_SCHEDULE_APPROACHING',
++  MAINTENANCE_SCHEDULE_DUE: 'MAINTENANCE_SCHEDULE_DUE',
++  MAINTENANCE_SCHEDULE_OVERDUE: 'MAINTENANCE_SCHEDULE_OVERDUE',
++  MAINTENANCE_SCHEDULE_COMPLETED: 'MAINTENANCE_SCHEDULE_COMPLETED',
++  COMPONENT_SERVICE_RECORDED: 'COMPONENT_SERVICE_RECORDED',
++  SERVICE_HISTORY_RECORDED: 'SERVICE_HISTORY_RECORDED',
++  EVIDENCE_COVERAGE_PRESENT: 'EVIDENCE_COVERAGE_PRESENT',
++  CONFLICTING_EVIDENCE: 'CONFLICTING_EVIDENCE',
++  DAMAGE_REPORTED: 'DAMAGE_REPORTED',
++  INCIDENT_REPORTED: 'INCIDENT_REPORTED',
++} as const;
++
++/**
++ * LIVE_ONLY passed protected authorization/completion but was not persisted at this instant.
++ */
++export type HealthResultKind = typeof HealthResultKind[keyof typeof HealthResultKind];
++
++
++export const HealthResultKind = {
++  STORED: 'STORED',
++  LIVE_ONLY: 'LIVE_ONLY',
++} as const;
++
++export type HealthStatus = typeof HealthStatus[keyof typeof HealthStatus];
++
++
++export const HealthStatus = {
++  EXCELLENT: 'EXCELLENT',
++  GOOD: 'GOOD',
++  FAIR: 'FAIR',
++  ATTENTION_REQUIRED: 'ATTENTION_REQUIRED',
++  CRITICAL: 'CRITICAL',
++  INSUFFICIENT_EVIDENCE: 'INSUFFICIENT_EVIDENCE',
++} as const;
++
++export type HealthCategoryId = typeof HealthCategoryId[keyof typeof HealthCategoryId];
++
++
++export const HealthCategoryId = {
++  maintenance: 'maintenance',
++  engine_drivetrain: 'engine_drivetrain',
++  brakes: 'brakes',
++  tires: 'tires',
++  chain_final_drive: 'chain_final_drive',
++  fluids: 'fluids',
++  electrical_battery: 'electrical_battery',
++  suspension: 'suspension',
++  service_history: 'service_history',
++  evidence_coverage: 'evidence_coverage',
++} as const;
++
++export interface HealthCategory {
++  id: HealthCategoryId;
++  /**
++     * @minimum 0
++     * @maximum 100
++     * @nullable
++     */
++  score: number | null;
++  status: HealthStatus;
++  /**
++     * @minimum 0
++     * @maximum 100
++     */
++  confidence: number;
++  /**
++     * @minimum 0
++     * @maximum 100
++     */
++  evidenceCoverage: number;
++  /** @maxItems 10 */
++  positiveFactors: HealthCode[];
++  /** @maxItems 10 */
++  negativeFactors: HealthCode[];
++  /** @maxItems 20 */
++  warnings: HealthCode[];
++  /** @maxItems 20 */
++  missingEvidence: HealthCode[];
++  /** @minimum 0 */
++  evidenceCount: number;
++}
++
++export type HealthEvaluationMetadataCalculationVersion = typeof HealthEvaluationMetadataCalculationVersion[keyof typeof HealthEvaluationMetadataCalculationVersion];
++
++
++export const HealthEvaluationMetadataCalculationVersion = {
++  '900': '9.0.0',
++} as const;
++
++export interface HealthEvaluationMetadata {
++  motorcycleId: string;
++  resultKind: HealthResultKind;
++  /** Exact instant of the returned evaluation; never relabelled. */
++  calculatedAt: string;
++  calculationVersion: HealthEvaluationMetadataCalculationVersion;
++  variant?: string;
++  market?: string;
++  language?: string;
++  severeUseConditions?: string[];
++}
++
++export type HealthExplanation = HealthEvaluationMetadata & ({
++  /**
++     * @minimum 0
++     * @maximum 100
++     * @nullable
++     */
++  overallScore: number | null;
++  overallStatus: HealthStatus;
++  /**
++     * @minimum 0
++     * @maximum 100
++     */
++  confidence: number;
++  /**
++     * @minimum 0
++     * @maximum 100
++     */
++  evidenceCoverage: number;
++  /** @maxItems 10 */
++  positiveFactors: HealthCode[];
++  /** @maxItems 10 */
++  negativeFactors: HealthCode[];
++  /** @maxItems 20 */
++  missingEvidence: HealthCode[];
++  /** @maxItems 20 */
++  warnings: HealthCode[];
++  /** @maxItems 10 */
++  categoriesNeedingAttention?: string[];
++});
++
++/**
++ * Current evaluation DTO; resultKind distinguishes stored evaluations from live-only results. Database IDs and fingerprints stay private.
++ */
++export type HealthSnapshot = HealthExplanation & {
++  /**
++     * @minItems 10
++     * @maxItems 10
++     */
++  categories: HealthCategory[];
++};
++
++export type StoredHealthSnapshotResultKind = typeof StoredHealthSnapshotResultKind[keyof typeof StoredHealthSnapshotResultKind];
++
++
++export const StoredHealthSnapshotResultKind = {
++  STORED: 'STORED',
++} as const;
++
++export type StoredHealthSnapshot = HealthSnapshot & {
++  resultKind: StoredHealthSnapshotResultKind;
++};
++
++export type HealthCategoriesResponse = HealthEvaluationMetadata & {
++  /**
++     * @minItems 10
++     * @maxItems 10
++     */
++  categories: HealthCategory[];
++};
++
++/**
++ * Persisted-only; no live-only entries or inferred historical configuration.
++ */
++export interface HealthHistoryResponse {
++  motorcycleId: string;
++  /** @maxItems 100 */
++  snapshots: StoredHealthSnapshot[];
++}
++
++export type GetMotorcycleHealthParams = {
++variant?: string;
++market?: string;
++language?: string;
++severeUseConditions?: string[];
++};
++
++export type GetMotorcycleHealthDefault = {
++  error: string;
++  code: string;
++  retryAfter?: number;
++};
++
++export type RecalculateMotorcycleHealthParams = {
++variant?: string;
++market?: string;
++language?: string;
++severeUseConditions?: string[];
++};
++
++export type RecalculateMotorcycleHealthDefault = {
++  error: string;
++  code: string;
++  retryAfter?: number;
++};
++
++export type GetMotorcycleHealthCategoriesParams = {
++variant?: string;
++market?: string;
++language?: string;
++severeUseConditions?: string[];
++};
++
++export type GetMotorcycleHealthCategoriesDefault = {
++  error: string;
++  code: string;
++  retryAfter?: number;
++};
++
++export type GetMotorcycleHealthExplanationParams = {
++variant?: string;
++market?: string;
++language?: string;
++severeUseConditions?: string[];
++};
++
++export type GetMotorcycleHealthExplanationDefault = {
++  error: string;
++  code: string;
++  retryAfter?: number;
++};
++
++export type GetMotorcycleHealthHistoryParams = {
++variant?: string;
++market?: string;
++language?: string;
++severeUseConditions?: string[];
++};
++
++export type GetMotorcycleHealthHistoryDefault = {
++  error: string;
++  code: string;
++  retryAfter?: number;
++};
++
+--- /dev/null
++++ b/lib/api-client-react/src/generated/health-temporal.ts
+@@ -0,0 +1,632 @@
++/**
++ * Generated by orval 🍺
++ * Do not edit manually.
++ * HealthTemporal
++ * Exact-time current evaluations and immutable persisted Health history.
++ * OpenAPI spec version: 9.0.0
++ */
++import {
++  useMutation,
++  useQuery
++} from '@tanstack/react-query';
++import type {
++  DataTag,
++  DefinedInitialDataOptions,
++  DefinedUseQueryResult,
++  MutationFunction,
++  QueryClient,
++  QueryFunction,
++  QueryKey,
++  UndefinedInitialDataOptions,
++  UseMutationOptions,
++  UseMutationResult,
++  UseQueryOptions,
++  UseQueryResult
++} from '@tanstack/react-query';
++
++import type {
++  GetMotorcycleHealthCategoriesDefault,
++  GetMotorcycleHealthCategoriesParams,
++  GetMotorcycleHealthDefault,
++  GetMotorcycleHealthExplanationDefault,
++  GetMotorcycleHealthExplanationParams,
++  GetMotorcycleHealthHistoryDefault,
++  GetMotorcycleHealthHistoryParams,
++  GetMotorcycleHealthParams,
++  HealthCategoriesResponse,
++  HealthExplanation,
++  HealthHistoryResponse,
++  HealthSnapshot,
++  RecalculateMotorcycleHealthDefault,
++  RecalculateMotorcycleHealthParams
++} from './health-temporal.schemas';
++
++import { customFetch } from '../custom-fetch';
++import type { ErrorType } from '../custom-fetch';
++
++
++type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
++
++
++
++const withQueryKey = <T extends object, K>(query: T, queryKey: K): T & { queryKey: K } => {
++  const result = { queryKey } as T & { queryKey: K };
++  for (const key of Object.keys(query)) {
++    // The explicit queryKey always wins, matching the previous
++    // `{ ...query, queryKey }` spread where it was set last.
++    if (key === 'queryKey') continue;
++    Object.defineProperty(result, key, {
++      enumerable: true,
++      configurable: true,
++      get: () => (query as Record<string, unknown>)[key],
++    });
++  }
++  return result;
++};
++
++export const getGetMotorcycleHealthUrl = (motorcycleId: string,
++    params?: GetMotorcycleHealthParams,) => {
++  const normalizedParams = new URLSearchParams();
++
++  Object.entries(params || {}).forEach(([key, value]) => {
++    const explodeParameters = ["severeUseConditions"];
++
++    if (Array.isArray(value) && explodeParameters.includes(key)) {
++      value.forEach((v) => {
++        normalizedParams.append(key, v === null ? 'null' : String(v));
++      });
++      return;
++    }
++
++    if (value !== undefined) {
++      normalizedParams.append(key, value === null ? 'null' : String(value))
++    }
++  });
++
++  const stringifiedParams = normalizedParams.toString();
++
++  return stringifiedParams.length > 0 ? `/api/motorcycles/${motorcycleId}/health?${stringifiedParams}` : `/api/motorcycles/${motorcycleId}/health`
++}
++
++/**
++ * Each successful response represents its own server-pinned instant; LIVE_ONLY does not append history.
++ */
++export const getMotorcycleHealth = async (motorcycleId: string,
++    params?: GetMotorcycleHealthParams, options?: Parameters<typeof customFetch>[1]): Promise<HealthSnapshot> => {
++
++  return customFetch<HealthSnapshot>(getGetMotorcycleHealthUrl(motorcycleId,params),
++  {
++    ...options,
++    method: 'GET'
++
++
++  }
++);}
++
++
++
++
++
++export const getGetMotorcycleHealthQueryKey = (motorcycleId: string,
++    params?: GetMotorcycleHealthParams,) => {
++    return [
++    `/api/motorcycles/${motorcycleId}/health`, ...(params ? [params] : [])
++    ] as const;
++    }
++
++
++export const getGetMotorcycleHealthQueryOptions = <TData = Awaited<ReturnType<typeof getMotorcycleHealth>>, TError = ErrorType<GetMotorcycleHealthDefault>>(motorcycleId: string,
++    params?: GetMotorcycleHealthParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMotorcycleHealth>>, TError, TData>>, request?: SecondParameter<typeof customFetch>}
++) => {
++
++const {query: queryOptions, request: requestOptions} = options ?? {};
++
++  const queryKey =  queryOptions?.queryKey ?? getGetMotorcycleHealthQueryKey(motorcycleId,params);
++
++
++
++    const queryFn: QueryFunction<Awaited<ReturnType<typeof getMotorcycleHealth>>> = ({ signal }) => getMotorcycleHealth(motorcycleId,params, { signal, ...requestOptions });
++
++
++
++
++
++   return  { queryKey, queryFn, enabled: motorcycleId !== null && motorcycleId !== undefined,  retry: false,  ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getMotorcycleHealth>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
++}
++
++export type GetMotorcycleHealthQueryResult = NonNullable<Awaited<ReturnType<typeof getMotorcycleHealth>>>
++export type GetMotorcycleHealthQueryError = ErrorType<GetMotorcycleHealthDefault>
++
++
++export function useGetMotorcycleHealth<TData = Awaited<ReturnType<typeof getMotorcycleHealth>>, TError = ErrorType<GetMotorcycleHealthDefault>>(
++ motorcycleId: string,
++    params: undefined |  GetMotorcycleHealthParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMotorcycleHealth>>, TError, TData>> & Pick<
++        DefinedInitialDataOptions<
++          Awaited<ReturnType<typeof getMotorcycleHealth>>,
++          TError,
++          Awaited<ReturnType<typeof getMotorcycleHealth>>
++        > , 'initialData'
++      >, request?: SecondParameter<typeof customFetch>}
++ , queryClient?: QueryClient
++  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
++export function useGetMotorcycleHealth<TData = Awaited<ReturnType<typeof getMotorcycleHealth>>, TError = ErrorType<GetMotorcycleHealthDefault>>(
++ motorcycleId: string,
++    params?: GetMotorcycleHealthParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMotorcycleHealth>>, TError, TData>> & Pick<
++        UndefinedInitialDataOptions<
++          Awaited<ReturnType<typeof getMotorcycleHealth>>,
++          TError,
++          Awaited<ReturnType<typeof getMotorcycleHealth>>
++        > , 'initialData'
++      >, request?: SecondParameter<typeof customFetch>}
++ , queryClient?: QueryClient
++  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
++export function useGetMotorcycleHealth<TData = Awaited<ReturnType<typeof getMotorcycleHealth>>, TError = ErrorType<GetMotorcycleHealthDefault>>(
++ motorcycleId: string,
++    params?: GetMotorcycleHealthParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMotorcycleHealth>>, TError, TData>>, request?: SecondParameter<typeof customFetch>}
++ , queryClient?: QueryClient
++  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
++
++export function useGetMotorcycleHealth<TData = Awaited<ReturnType<typeof getMotorcycleHealth>>, TError = ErrorType<GetMotorcycleHealthDefault>>(
++ motorcycleId: string,
++    params?: GetMotorcycleHealthParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMotorcycleHealth>>, TError, TData>>, request?: SecondParameter<typeof customFetch>}
++ , queryClient?: QueryClient
++ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
++
++  const queryOptions = getGetMotorcycleHealthQueryOptions(motorcycleId,params,options)
++
++  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
++
++  return withQueryKey(query, queryOptions.queryKey);
++}
++
++
++
++
++
++
++
++export const getRecalculateMotorcycleHealthUrl = (motorcycleId: string,
++    params?: RecalculateMotorcycleHealthParams,) => {
++  const normalizedParams = new URLSearchParams();
++
++  Object.entries(params || {}).forEach(([key, value]) => {
++    const explodeParameters = ["severeUseConditions"];
++
++    if (Array.isArray(value) && explodeParameters.includes(key)) {
++      value.forEach((v) => {
++        normalizedParams.append(key, v === null ? 'null' : String(v));
++      });
++      return;
++    }
++
++    if (value !== undefined) {
++      normalizedParams.append(key, value === null ? 'null' : String(value))
++    }
++  });
++
++  const stringifiedParams = normalizedParams.toString();
++
++  return stringifiedParams.length > 0 ? `/api/motorcycles/${motorcycleId}/health/recalculate?${stringifiedParams}` : `/api/motorcycles/${motorcycleId}/health/recalculate`
++}
++
++/**
++ * Normal explicit-recalculation quota applies. Does not force a new history row or change identity.
++ */
++export const recalculateMotorcycleHealth = async (motorcycleId: string,
++    params?: RecalculateMotorcycleHealthParams, options?: Parameters<typeof customFetch>[1]): Promise<HealthSnapshot> => {
++
++  return customFetch<HealthSnapshot>(getRecalculateMotorcycleHealthUrl(motorcycleId,params),
++  {
++    ...options,
++    method: 'POST'
++
++
++  }
++);}
++
++
++
++
++
++export const getRecalculateMotorcycleHealthMutationKey = () => ['recalculateMotorcycleHealth'] as const;
++
++export const getRecalculateMotorcycleHealthMutationOptions = <TError = ErrorType<RecalculateMotorcycleHealthDefault>,
++    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof recalculateMotorcycleHealth>>, TError,RecalculateMotorcycleHealthMutationVariables, TContext>, request?: SecondParameter<typeof customFetch>}
++): UseMutationOptions<Awaited<ReturnType<typeof recalculateMotorcycleHealth>>, TError,RecalculateMotorcycleHealthMutationVariables, TContext> => {
++
++const mutationKey = getRecalculateMotorcycleHealthMutationKey();
++const {mutation: mutationOptions, request: requestOptions} = options ?
++      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
++      options
++      : {...options, mutation: {...options.mutation, mutationKey}}
++      : {mutation: { mutationKey, }, request: undefined};
++
++
++
++
++      const mutationFn: MutationFunction<Awaited<ReturnType<typeof recalculateMotorcycleHealth>>, RecalculateMotorcycleHealthMutationVariables> = (props) => {
++          const {motorcycleId,params} = props ?? {};
++
++          return  recalculateMotorcycleHealth(motorcycleId,params,requestOptions)
++        }
++
++
++
++
++
++
++  return  { mutationFn, ...mutationOptions }}
++
++    export type RecalculateMotorcycleHealthMutationResult = NonNullable<Awaited<ReturnType<typeof recalculateMotorcycleHealth>>>
++
++    export type RecalculateMotorcycleHealthMutationError = ErrorType<RecalculateMotorcycleHealthDefault>
++    export type RecalculateMotorcycleHealthMutationVariables = {motorcycleId: string;params?: RecalculateMotorcycleHealthParams}
++
++    export const useRecalculateMotorcycleHealth = <TError = ErrorType<RecalculateMotorcycleHealthDefault>,
++    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof recalculateMotorcycleHealth>>, TError,RecalculateMotorcycleHealthMutationVariables, TContext>, request?: SecondParameter<typeof customFetch>}
++ , queryClient?: QueryClient): UseMutationResult<
++        Awaited<ReturnType<typeof recalculateMotorcycleHealth>>,
++        TError,
++        RecalculateMotorcycleHealthMutationVariables,
++        TContext
++      > => {
++      return useMutation(getRecalculateMotorcycleHealthMutationOptions(options), queryClient);
++    }
++
++export const getGetMotorcycleHealthCategoriesUrl = (motorcycleId: string,
++    params?: GetMotorcycleHealthCategoriesParams,) => {
++  const normalizedParams = new URLSearchParams();
++
++  Object.entries(params || {}).forEach(([key, value]) => {
++    const explodeParameters = ["severeUseConditions"];
++
++    if (Array.isArray(value) && explodeParameters.includes(key)) {
++      value.forEach((v) => {
++        normalizedParams.append(key, v === null ? 'null' : String(v));
++      });
++      return;
++    }
++
++    if (value !== undefined) {
++      normalizedParams.append(key, value === null ? 'null' : String(value))
++    }
++  });
++
++  const stringifiedParams = normalizedParams.toString();
++
++  return stringifiedParams.length > 0 ? `/api/motorcycles/${motorcycleId}/health/categories?${stringifiedParams}` : `/api/motorcycles/${motorcycleId}/health/categories`
++}
++
++export const getMotorcycleHealthCategories = async (motorcycleId: string,
++    params?: GetMotorcycleHealthCategoriesParams, options?: Parameters<typeof customFetch>[1]): Promise<HealthCategoriesResponse> => {
++
++  return customFetch<HealthCategoriesResponse>(getGetMotorcycleHealthCategoriesUrl(motorcycleId,params),
++  {
++    ...options,
++    method: 'GET'
++
++
++  }
++);}
++
++
++
++
++
++export const getGetMotorcycleHealthCategoriesQueryKey = (motorcycleId: string,
++    params?: GetMotorcycleHealthCategoriesParams,) => {
++    return [
++    `/api/motorcycles/${motorcycleId}/health/categories`, ...(params ? [params] : [])
++    ] as const;
++    }
++
++
++export const getGetMotorcycleHealthCategoriesQueryOptions = <TData = Awaited<ReturnType<typeof getMotorcycleHealthCategories>>, TError = ErrorType<GetMotorcycleHealthCategoriesDefault>>(motorcycleId: string,
++    params?: GetMotorcycleHealthCategoriesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMotorcycleHealthCategories>>, TError, TData>>, request?: SecondParameter<typeof customFetch>}
++) => {
++
++const {query: queryOptions, request: requestOptions} = options ?? {};
++
++  const queryKey =  queryOptions?.queryKey ?? getGetMotorcycleHealthCategoriesQueryKey(motorcycleId,params);
++
++
++
++    const queryFn: QueryFunction<Awaited<ReturnType<typeof getMotorcycleHealthCategories>>> = ({ signal }) => getMotorcycleHealthCategories(motorcycleId,params, { signal, ...requestOptions });
++
++
++
++
++
++   return  { queryKey, queryFn, enabled: motorcycleId !== null && motorcycleId !== undefined,  retry: false,  ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getMotorcycleHealthCategories>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
++}
++
++export type GetMotorcycleHealthCategoriesQueryResult = NonNullable<Awaited<ReturnType<typeof getMotorcycleHealthCategories>>>
++export type GetMotorcycleHealthCategoriesQueryError = ErrorType<GetMotorcycleHealthCategoriesDefault>
++
++
++export function useGetMotorcycleHealthCategories<TData = Awaited<ReturnType<typeof getMotorcycleHealthCategories>>, TError = ErrorType<GetMotorcycleHealthCategoriesDefault>>(
++ motorcycleId: string,
++    params: undefined |  GetMotorcycleHealthCategoriesParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMotorcycleHealthCategories>>, TError, TData>> & Pick<
++        DefinedInitialDataOptions<
++          Awaited<ReturnType<typeof getMotorcycleHealthCategories>>,
++          TError,
++          Awaited<ReturnType<typeof getMotorcycleHealthCategories>>
++        > , 'initialData'
++      >, request?: SecondParameter<typeof customFetch>}
++ , queryClient?: QueryClient
++  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
++export function useGetMotorcycleHealthCategories<TData = Awaited<ReturnType<typeof getMotorcycleHealthCategories>>, TError = ErrorType<GetMotorcycleHealthCategoriesDefault>>(
++ motorcycleId: string,
++    params?: GetMotorcycleHealthCategoriesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMotorcycleHealthCategories>>, TError, TData>> & Pick<
++        UndefinedInitialDataOptions<
++          Awaited<ReturnType<typeof getMotorcycleHealthCategories>>,
++          TError,
++          Awaited<ReturnType<typeof getMotorcycleHealthCategories>>
++        > , 'initialData'
++      >, request?: SecondParameter<typeof customFetch>}
++ , queryClient?: QueryClient
++  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
++export function useGetMotorcycleHealthCategories<TData = Awaited<ReturnType<typeof getMotorcycleHealthCategories>>, TError = ErrorType<GetMotorcycleHealthCategoriesDefault>>(
++ motorcycleId: string,
++    params?: GetMotorcycleHealthCategoriesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMotorcycleHealthCategories>>, TError, TData>>, request?: SecondParameter<typeof customFetch>}
++ , queryClient?: QueryClient
++  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
++
++export function useGetMotorcycleHealthCategories<TData = Awaited<ReturnType<typeof getMotorcycleHealthCategories>>, TError = ErrorType<GetMotorcycleHealthCategoriesDefault>>(
++ motorcycleId: string,
++    params?: GetMotorcycleHealthCategoriesParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMotorcycleHealthCategories>>, TError, TData>>, request?: SecondParameter<typeof customFetch>}
++ , queryClient?: QueryClient
++ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
++
++  const queryOptions = getGetMotorcycleHealthCategoriesQueryOptions(motorcycleId,params,options)
++
++  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
++
++  return withQueryKey(query, queryOptions.queryKey);
++}
++
++
++
++
++
++
++
++export const getGetMotorcycleHealthExplanationUrl = (motorcycleId: string,
++    params?: GetMotorcycleHealthExplanationParams,) => {
++  const normalizedParams = new URLSearchParams();
++
++  Object.entries(params || {}).forEach(([key, value]) => {
++    const explodeParameters = ["severeUseConditions"];
++
++    if (Array.isArray(value) && explodeParameters.includes(key)) {
++      value.forEach((v) => {
++        normalizedParams.append(key, v === null ? 'null' : String(v));
++      });
++      return;
++    }
++
++    if (value !== undefined) {
++      normalizedParams.append(key, value === null ? 'null' : String(value))
++    }
++  });
++
++  const stringifiedParams = normalizedParams.toString();
++
++  return stringifiedParams.length > 0 ? `/api/motorcycles/${motorcycleId}/health/explanation?${stringifiedParams}` : `/api/motorcycles/${motorcycleId}/health/explanation`
++}
++
++export const getMotorcycleHealthExplanation = async (motorcycleId: string,
++    params?: GetMotorcycleHealthExplanationParams, options?: Parameters<typeof customFetch>[1]): Promise<HealthExplanation> => {
++
++  return customFetch<HealthExplanation>(getGetMotorcycleHealthExplanationUrl(motorcycleId,params),
++  {
++    ...options,
++    method: 'GET'
++
++
++  }
++);}
++
++
++
++
++
++export const getGetMotorcycleHealthExplanationQueryKey = (motorcycleId: string,
++    params?: GetMotorcycleHealthExplanationParams,) => {
++    return [
++    `/api/motorcycles/${motorcycleId}/health/explanation`, ...(params ? [params] : [])
++    ] as const;
++    }
++
++
++export const getGetMotorcycleHealthExplanationQueryOptions = <TData = Awaited<ReturnType<typeof getMotorcycleHealthExplanation>>, TError = ErrorType<GetMotorcycleHealthExplanationDefault>>(motorcycleId: string,
++    params?: GetMotorcycleHealthExplanationParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMotorcycleHealthExplanation>>, TError, TData>>, request?: SecondParameter<typeof customFetch>}
++) => {
++
++const {query: queryOptions, request: requestOptions} = options ?? {};
++
++  const queryKey =  queryOptions?.queryKey ?? getGetMotorcycleHealthExplanationQueryKey(motorcycleId,params);
++
++
++
++    const queryFn: QueryFunction<Awaited<ReturnType<typeof getMotorcycleHealthExplanation>>> = ({ signal }) => getMotorcycleHealthExplanation(motorcycleId,params, { signal, ...requestOptions });
++
++
++
++
++
++   return  { queryKey, queryFn, enabled: motorcycleId !== null && motorcycleId !== undefined,  retry: false,  ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getMotorcycleHealthExplanation>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
++}
++
++export type GetMotorcycleHealthExplanationQueryResult = NonNullable<Awaited<ReturnType<typeof getMotorcycleHealthExplanation>>>
++export type GetMotorcycleHealthExplanationQueryError = ErrorType<GetMotorcycleHealthExplanationDefault>
++
++
++export function useGetMotorcycleHealthExplanation<TData = Awaited<ReturnType<typeof getMotorcycleHealthExplanation>>, TError = ErrorType<GetMotorcycleHealthExplanationDefault>>(
++ motorcycleId: string,
++    params: undefined |  GetMotorcycleHealthExplanationParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMotorcycleHealthExplanation>>, TError, TData>> & Pick<
++        DefinedInitialDataOptions<
++          Awaited<ReturnType<typeof getMotorcycleHealthExplanation>>,
++          TError,
++          Awaited<ReturnType<typeof getMotorcycleHealthExplanation>>
++        > , 'initialData'
++      >, request?: SecondParameter<typeof customFetch>}
++ , queryClient?: QueryClient
++  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
++export function useGetMotorcycleHealthExplanation<TData = Awaited<ReturnType<typeof getMotorcycleHealthExplanation>>, TError = ErrorType<GetMotorcycleHealthExplanationDefault>>(
++ motorcycleId: string,
++    params?: GetMotorcycleHealthExplanationParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMotorcycleHealthExplanation>>, TError, TData>> & Pick<
++        UndefinedInitialDataOptions<
++          Awaited<ReturnType<typeof getMotorcycleHealthExplanation>>,
++          TError,
++          Awaited<ReturnType<typeof getMotorcycleHealthExplanation>>
++        > , 'initialData'
++      >, request?: SecondParameter<typeof customFetch>}
++ , queryClient?: QueryClient
++  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
++export function useGetMotorcycleHealthExplanation<TData = Awaited<ReturnType<typeof getMotorcycleHealthExplanation>>, TError = ErrorType<GetMotorcycleHealthExplanationDefault>>(
++ motorcycleId: string,
++    params?: GetMotorcycleHealthExplanationParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMotorcycleHealthExplanation>>, TError, TData>>, request?: SecondParameter<typeof customFetch>}
++ , queryClient?: QueryClient
++  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
++
++export function useGetMotorcycleHealthExplanation<TData = Awaited<ReturnType<typeof getMotorcycleHealthExplanation>>, TError = ErrorType<GetMotorcycleHealthExplanationDefault>>(
++ motorcycleId: string,
++    params?: GetMotorcycleHealthExplanationParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMotorcycleHealthExplanation>>, TError, TData>>, request?: SecondParameter<typeof customFetch>}
++ , queryClient?: QueryClient
++ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
++
++  const queryOptions = getGetMotorcycleHealthExplanationQueryOptions(motorcycleId,params,options)
++
++  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
++
++  return withQueryKey(query, queryOptions.queryKey);
++}
++
++
++
++
++
++
++
++export const getGetMotorcycleHealthHistoryUrl = (motorcycleId: string,
++    params?: GetMotorcycleHealthHistoryParams,) => {
++  const normalizedParams = new URLSearchParams();
++
++  Object.entries(params || {}).forEach(([key, value]) => {
++    const explodeParameters = ["severeUseConditions"];
++
++    if (Array.isArray(value) && explodeParameters.includes(key)) {
++      value.forEach((v) => {
++        normalizedParams.append(key, v === null ? 'null' : String(v));
++      });
++      return;
++    }
++
++    if (value !== undefined) {
++      normalizedParams.append(key, value === null ? 'null' : String(value))
++    }
++  });
++
++  const stringifiedParams = normalizedParams.toString();
++
++  return stringifiedParams.length > 0 ? `/api/motorcycles/${motorcycleId}/health/history?${stringifiedParams}` : `/api/motorcycles/${motorcycleId}/health/history`
++}
++
++/**
++ * Current access, persisted-only history; timestamps and values are original, not recomputed.
++ */
++export const getMotorcycleHealthHistory = async (motorcycleId: string,
++    params?: GetMotorcycleHealthHistoryParams, options?: Parameters<typeof customFetch>[1]): Promise<HealthHistoryResponse> => {
++
++  return customFetch<HealthHistoryResponse>(getGetMotorcycleHealthHistoryUrl(motorcycleId,params),
++  {
++    ...options,
++    method: 'GET'
++
++
++  }
++);}
++
++
++
++
++
++export const getGetMotorcycleHealthHistoryQueryKey = (motorcycleId: string,
++    params?: GetMotorcycleHealthHistoryParams,) => {
++    return [
++    `/api/motorcycles/${motorcycleId}/health/history`, ...(params ? [params] : [])
++    ] as const;
++    }
++
++
++export const getGetMotorcycleHealthHistoryQueryOptions = <TData = Awaited<ReturnType<typeof getMotorcycleHealthHistory>>, TError = ErrorType<GetMotorcycleHealthHistoryDefault>>(motorcycleId: string,
++    params?: GetMotorcycleHealthHistoryParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMotorcycleHealthHistory>>, TError, TData>>, request?: SecondParameter<typeof customFetch>}
++) => {
++
++const {query: queryOptions, request: requestOptions} = options ?? {};
++
++  const queryKey =  queryOptions?.queryKey ?? getGetMotorcycleHealthHistoryQueryKey(motorcycleId,params);
++
++
++
++    const queryFn: QueryFunction<Awaited<ReturnType<typeof getMotorcycleHealthHistory>>> = ({ signal }) => getMotorcycleHealthHistory(motorcycleId,params, { signal, ...requestOptions });
++
++
++
++
++
++   return  { queryKey, queryFn, enabled: motorcycleId !== null && motorcycleId !== undefined,  retry: false,  ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getMotorcycleHealthHistory>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
++}
++
++export type GetMotorcycleHealthHistoryQueryResult = NonNullable<Awaited<ReturnType<typeof getMotorcycleHealthHistory>>>
++export type GetMotorcycleHealthHistoryQueryError = ErrorType<GetMotorcycleHealthHistoryDefault>
++
++
++export function useGetMotorcycleHealthHistory<TData = Awaited<ReturnType<typeof getMotorcycleHealthHistory>>, TError = ErrorType<GetMotorcycleHealthHistoryDefault>>(
++ motorcycleId: string,
++    params: undefined |  GetMotorcycleHealthHistoryParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMotorcycleHealthHistory>>, TError, TData>> & Pick<
++        DefinedInitialDataOptions<
++          Awaited<ReturnType<typeof getMotorcycleHealthHistory>>,
++          TError,
++          Awaited<ReturnType<typeof getMotorcycleHealthHistory>>
++        > , 'initialData'
++      >, request?: SecondParameter<typeof customFetch>}
++ , queryClient?: QueryClient
++  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
++export function useGetMotorcycleHealthHistory<TData = Awaited<ReturnType<typeof getMotorcycleHealthHistory>>, TError = ErrorType<GetMotorcycleHealthHistoryDefault>>(
++ motorcycleId: string,
++    params?: GetMotorcycleHealthHistoryParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMotorcycleHealthHistory>>, TError, TData>> & Pick<
++        UndefinedInitialDataOptions<
++          Awaited<ReturnType<typeof getMotorcycleHealthHistory>>,
++          TError,
++          Awaited<ReturnType<typeof getMotorcycleHealthHistory>>
++        > , 'initialData'
++      >, request?: SecondParameter<typeof customFetch>}
++ , queryClient?: QueryClient
++  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
++export function useGetMotorcycleHealthHistory<TData = Awaited<ReturnType<typeof getMotorcycleHealthHistory>>, TError = ErrorType<GetMotorcycleHealthHistoryDefault>>(
++ motorcycleId: string,
++    params?: GetMotorcycleHealthHistoryParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMotorcycleHealthHistory>>, TError, TData>>, request?: SecondParameter<typeof customFetch>}
++ , queryClient?: QueryClient
++  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
++
++export function useGetMotorcycleHealthHistory<TData = Awaited<ReturnType<typeof getMotorcycleHealthHistory>>, TError = ErrorType<GetMotorcycleHealthHistoryDefault>>(
++ motorcycleId: string,
++    params?: GetMotorcycleHealthHistoryParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMotorcycleHealthHistory>>, TError, TData>>, request?: SecondParameter<typeof customFetch>}
++ , queryClient?: QueryClient
++ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
++
++  const queryOptions = getGetMotorcycleHealthHistoryQueryOptions(motorcycleId,params,options)
++
++  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
++
++  return withQueryKey(query, queryOptions.queryKey);
++}
++
++
++
++
++
++
++
+--- a/lib/api-client-react/src/index.ts
++++ b/lib/api-client-react/src/index.ts
+@@ -10,3 +10,9 @@
+   setAuthTokenGetter,
+ } from "./custom-fetch";
+ export type { ApiFailureKind, AuthTokenGetter } from "./custom-fetch";
++
++// Explicit scoped generated Health exports supersede the old generated contract.
++export { getGetMotorcycleHealthUrl, getMotorcycleHealth, getGetMotorcycleHealthQueryKey, getGetMotorcycleHealthQueryOptions, useGetMotorcycleHealth, getRecalculateMotorcycleHealthUrl, recalculateMotorcycleHealth, getRecalculateMotorcycleHealthMutationKey, getRecalculateMotorcycleHealthMutationOptions, useRecalculateMotorcycleHealth, getGetMotorcycleHealthCategoriesUrl, getMotorcycleHealthCategories, getGetMotorcycleHealthCategoriesQueryKey, getGetMotorcycleHealthCategoriesQueryOptions, useGetMotorcycleHealthCategories, getGetMotorcycleHealthExplanationUrl, getMotorcycleHealthExplanation, getGetMotorcycleHealthExplanationQueryKey, getGetMotorcycleHealthExplanationQueryOptions, useGetMotorcycleHealthExplanation, getGetMotorcycleHealthHistoryUrl, getMotorcycleHealthHistory, getGetMotorcycleHealthHistoryQueryKey, getGetMotorcycleHealthHistoryQueryOptions, useGetMotorcycleHealthHistory } from "./generated/health-temporal";
++export type { GetMotorcycleHealthQueryResult, GetMotorcycleHealthQueryError, RecalculateMotorcycleHealthMutationResult, RecalculateMotorcycleHealthMutationError, RecalculateMotorcycleHealthMutationVariables, GetMotorcycleHealthCategoriesQueryResult, GetMotorcycleHealthCategoriesQueryError, GetMotorcycleHealthExplanationQueryResult, GetMotorcycleHealthExplanationQueryError, GetMotorcycleHealthHistoryQueryResult, GetMotorcycleHealthHistoryQueryError } from "./generated/health-temporal";
++export { HealthCode, HealthResultKind, HealthStatus, HealthCategoryId, HealthEvaluationMetadataCalculationVersion, StoredHealthSnapshotResultKind } from "./generated/health-temporal.schemas";
++export type { HealthCategory, HealthEvaluationMetadata, HealthExplanation, HealthSnapshot, StoredHealthSnapshot, HealthCategoriesResponse, HealthHistoryResponse, GetMotorcycleHealthParams, GetMotorcycleHealthDefault, RecalculateMotorcycleHealthParams, RecalculateMotorcycleHealthDefault, GetMotorcycleHealthCategoriesParams, GetMotorcycleHealthCategoriesDefault, GetMotorcycleHealthExplanationParams, GetMotorcycleHealthExplanationDefault, GetMotorcycleHealthHistoryParams, GetMotorcycleHealthHistoryDefault } from "./generated/health-temporal.schemas";
+--- /dev/null
++++ b/lib/api-spec/health-temporal.yaml
+@@ -0,0 +1,154 @@
++openapi: 3.1.0
++info:
++  title: HealthTemporal
++  version: 9.0.0
++  description: Exact-time current evaluations and immutable persisted Health history.
++servers:
++  - url: /api
++paths:
++  /motorcycles/{motorcycleId}/health:
++    parameters: &contextParameters
++      - {name: motorcycleId, in: path, required: true, schema: {type: string}}
++      - {name: variant, in: query, schema: {type: string}}
++      - {name: market, in: query, schema: {type: string}}
++      - {name: language, in: query, schema: {type: string}}
++      - name: severeUseConditions
++        in: query
++        style: form
++        explode: true
++        schema: {type: array, items: {type: string}}
++    get:
++      operationId: getMotorcycleHealth
++      description: Each successful response represents its own server-pinned instant; LIVE_ONLY does not append history.
++      responses:
++        '200':
++          description: Authorized, acknowledged exact-time evaluation.
++          content: {application/json: {schema: {$ref: '#/components/schemas/HealthSnapshot'}}}
++        default: &failure
++          description: Existing domain or bounded Health failure; never a successful evaluation.
++          content:
++            application/json:
++              schema: {type: object, required: [error, code], properties: {error: {type: string}, code: {type: string}, retryAfter: {type: integer}}}
++  /motorcycles/{motorcycleId}/health/recalculate:
++    parameters: *contextParameters
++    post:
++      operationId: recalculateMotorcycleHealth
++      description: Normal explicit-recalculation quota applies. Does not force a new history row or change identity.
++      responses:
++        '200':
++          description: STORED or independently calculated LIVE_ONLY.
++          content: {application/json: {schema: {$ref: '#/components/schemas/HealthSnapshot'}}}
++        default: *failure
++  /motorcycles/{motorcycleId}/health/categories:
++    parameters: *contextParameters
++    get:
++      operationId: getMotorcycleHealthCategories
++      responses:
++        '200':
++          description: Categories at the stated exact evaluation instant.
++          content: {application/json: {schema: {$ref: '#/components/schemas/HealthCategoriesResponse'}}}
++        default: *failure
++  /motorcycles/{motorcycleId}/health/explanation:
++    parameters: *contextParameters
++    get:
++      operationId: getMotorcycleHealthExplanation
++      responses:
++        '200':
++          description: Explanation at the stated exact evaluation instant.
++          content: {application/json: {schema: {$ref: '#/components/schemas/HealthExplanation'}}}
++        default: *failure
++  /motorcycles/{motorcycleId}/health/history:
++    parameters: *contextParameters
++    get:
++      operationId: getMotorcycleHealthHistory
++      description: Current access, persisted-only history; timestamps and values are original, not recomputed.
++      responses:
++        '200':
++          description: At most 100 stored historical evaluations.
++          content: {application/json: {schema: {$ref: '#/components/schemas/HealthHistoryResponse'}}}
++        default: *failure
++components:
++  schemas:
++    HealthCode:
++      type: string
++      enum: [NO_MEANINGFUL_EVIDENCE, MAINTENANCE_SCHEDULE_UPCOMING, MAINTENANCE_SCHEDULE_APPROACHING, MAINTENANCE_SCHEDULE_DUE, MAINTENANCE_SCHEDULE_OVERDUE, MAINTENANCE_SCHEDULE_COMPLETED, COMPONENT_SERVICE_RECORDED, SERVICE_HISTORY_RECORDED, EVIDENCE_COVERAGE_PRESENT, CONFLICTING_EVIDENCE, DAMAGE_REPORTED, INCIDENT_REPORTED]
++    HealthResultKind:
++      type: string
++      enum: [STORED, LIVE_ONLY]
++      description: LIVE_ONLY passed protected authorization/completion but was not persisted at this instant.
++    HealthStatus:
++      type: string
++      enum: [EXCELLENT, GOOD, FAIR, ATTENTION_REQUIRED, CRITICAL, INSUFFICIENT_EVIDENCE]
++    HealthCategoryId:
++      type: string
++      enum: [maintenance, engine_drivetrain, brakes, tires, chain_final_drive, fluids, electrical_battery, suspension, service_history, evidence_coverage]
++    HealthCategory:
++      type: object
++      required: [id, score, status, confidence, evidenceCoverage, positiveFactors, negativeFactors, warnings, missingEvidence, evidenceCount]
++      properties:
++        id: {$ref: '#/components/schemas/HealthCategoryId'}
++        score: {type: [integer, 'null'], minimum: 0, maximum: 100}
++        status: {$ref: '#/components/schemas/HealthStatus'}
++        confidence: {type: integer, minimum: 0, maximum: 100}
++        evidenceCoverage: {type: integer, minimum: 0, maximum: 100}
++        positiveFactors: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/HealthCode'}}
++        negativeFactors: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/HealthCode'}}
++        warnings: {type: array, maxItems: 20, items: {$ref: '#/components/schemas/HealthCode'}}
++        missingEvidence: {type: array, maxItems: 20, items: {$ref: '#/components/schemas/HealthCode'}}
++        evidenceCount: {type: integer, minimum: 0}
++    HealthEvaluationMetadata:
++      type: object
++      required: [motorcycleId, resultKind, calculatedAt, calculationVersion]
++      properties:
++        motorcycleId: {type: string}
++        resultKind: {$ref: '#/components/schemas/HealthResultKind'}
++        calculatedAt: {type: string, format: date-time, description: Exact instant of the returned evaluation; never relabelled.}
++        calculationVersion: {type: string, enum: ['9.0.0']}
++        variant: {type: string}
++        market: {type: string}
++        language: {type: string}
++        severeUseConditions: {type: array, items: {type: string}}
++    HealthExplanation:
++      allOf:
++        - {$ref: '#/components/schemas/HealthEvaluationMetadata'}
++        - type: object
++          required: [overallScore, overallStatus, confidence, evidenceCoverage, positiveFactors, negativeFactors, missingEvidence, warnings]
++          properties:
++            overallScore: {type: [integer, 'null'], minimum: 0, maximum: 100}
++            overallStatus: {$ref: '#/components/schemas/HealthStatus'}
++            confidence: {type: integer, minimum: 0, maximum: 100}
++            evidenceCoverage: {type: integer, minimum: 0, maximum: 100}
++            positiveFactors: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/HealthCode'}}
++            negativeFactors: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/HealthCode'}}
++            missingEvidence: {type: array, maxItems: 20, items: {$ref: '#/components/schemas/HealthCode'}}
++            warnings: {type: array, maxItems: 20, items: {$ref: '#/components/schemas/HealthCode'}}
++            categoriesNeedingAttention: {type: array, maxItems: 10, items: {type: string}}
++    HealthSnapshot:
++      description: Current evaluation DTO; resultKind distinguishes stored evaluations from live-only results. Database IDs and fingerprints stay private.
++      allOf:
++        - {$ref: '#/components/schemas/HealthExplanation'}
++        - type: object
++          required: [categories]
++          properties:
++            categories: {type: array, minItems: 10, maxItems: 10, items: {$ref: '#/components/schemas/HealthCategory'}}
++    StoredHealthSnapshot:
++      allOf:
++        - {$ref: '#/components/schemas/HealthSnapshot'}
++        - type: object
++          required: [resultKind]
++          properties:
++            resultKind: {type: string, enum: [STORED]}
++    HealthCategoriesResponse:
++      allOf:
++        - {$ref: '#/components/schemas/HealthEvaluationMetadata'}
++        - type: object
++          required: [categories]
++          properties:
++            categories: {type: array, minItems: 10, maxItems: 10, items: {$ref: '#/components/schemas/HealthCategory'}}
++    HealthHistoryResponse:
++      type: object
++      required: [motorcycleId, snapshots]
++      description: Persisted-only; no live-only entries or inferred historical configuration.
++      properties:
++        motorcycleId: {type: string}
++        snapshots: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/StoredHealthSnapshot'}}--- a/lib/api-spec/openapi.yaml
++++ b/lib/api-spec/openapi.yaml
+@@ -2234,6 +2234,16 @@
+       responses:
+         "200": { description: Responsive read-only HTML Passport page, content: { text/html: { schema: { type: string } } } }
+         "404": { description: Uniform unavailable response }
++  /motorcycles/{motorcycleId}/health:
++    $ref: './health-temporal.yaml#/paths/~1motorcycles~1{motorcycleId}~1health'
++  /motorcycles/{motorcycleId}/health/recalculate:
++    $ref: './health-temporal.yaml#/paths/~1motorcycles~1{motorcycleId}~1health~1recalculate'
++  /motorcycles/{motorcycleId}/health/categories:
++    $ref: './health-temporal.yaml#/paths/~1motorcycles~1{motorcycleId}~1health~1categories'
++  /motorcycles/{motorcycleId}/health/explanation:
++    $ref: './health-temporal.yaml#/paths/~1motorcycles~1{motorcycleId}~1health~1explanation'
++  /motorcycles/{motorcycleId}/health/history:
++    $ref: './health-temporal.yaml#/paths/~1motorcycles~1{motorcycleId}~1health~1history'
+ components:
+   securitySchemes:
+     bearerAuth:

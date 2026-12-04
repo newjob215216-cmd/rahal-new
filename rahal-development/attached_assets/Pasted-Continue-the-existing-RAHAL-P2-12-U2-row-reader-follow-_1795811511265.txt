@@ -1,0 +1,170 @@
+Continue the existing RAHAL P2.12 U2 row-reader follow-up correction.
+
+The Project Owner authorizes this narrowly bounded correction under the existing Issue A scope.
+
+## 1. Immutable Starting Baseline
+
+Branch:
+chore/dev-workspace-auth-hardening
+
+HEAD:
+2eaba46f2f4fa3f1623f4d558dc0b8041a41d207
+
+Parent:
+ccf139bfaf2b49bb590a047a9e5c42e5422da3d8
+
+Tree:
+7784423e4323f0bb23e949ad947875b8141ba344
+
+Index SHA-256:
+ca4b068f84ca4321ff8be16e48d25163a155d00959df07a5d85c11c8eb4b79b3
+
+Current intentional unstaged paths:
+
+- artifacts/rahal/lib/rawEvidence/persistence/catalogReaderA28.node.c
+- artifacts/rahal/lib/rawEvidence/persistence/rowReaderCleanup.node.test.c
+
+Before editing, verify all identities and current file hashes.
+
+Preserve the existing committed history and the current unstaged changes.
+
+## 2. Exact Issue
+
+The current comparison in finalize_statement28 uses:
+
+`(rc & 255) != (evaluation & 255)`
+
+This accepts any two error codes sharing the same primary code.
+
+SQLite distinguishes primary result codes from extended result codes. Extended codes provide more specific error information.
+
+The implementation must recognize only:
+
+1. Exact code equality.
+2. A primary result code matching its corresponding extended result code.
+3. The reverse primary/extended representation.
+
+It must not collapse two different extended error codes merely because they share the same primary code.
+
+## 3. Required Implementation
+
+Replace the broad same-primary comparison with an exact primary/extended equivalence check.
+
+The intended equivalence relation is:
+
+- `rc == evaluation`
+- OR `rc == primary(evaluation)`
+- OR `evaluation == primary(rc)`
+
+Use the repository's existing coding conventions.
+
+Keep the helper local unless an existing shared helper is already appropriate.
+
+Do not introduce a public API.
+
+Do not change statement ownership, finalization ordering, error preservation, or Reader state transitions.
+
+Preserve the existing distinction between:
+
+- Statement evaluation failure.
+- Finalization return value.
+- Consumed statement ownership.
+- Unexpected finalization result.
+
+Do not infer a real cleanup defect from a controlled mismatch fixture.
+
+## 4. Required Tests
+
+Extend the maintained C lifecycle fixture.
+
+Preserve existing cases proving:
+
+- SQLITE_IOERR_READ paired with SQLITE_IOERR is treated as matching primary/extended.
+- SQLITE_IOERR paired with SQLITE_IOERR_READ is treated as matching primary/extended.
+- Exact error equality remains accepted.
+
+Add an explicit controlled mismatch case:
+
+- sqlite3_step returns SQLITE_IOERR_READ.
+- sqlite3_finalize returns SQLITE_IOERR_WRITE.
+- The two values share SQLITE_IOERR as their primary code.
+- They must NOT be treated as matching errors.
+- The unexpected finalization result must remain terminal and visible through the existing error path.
+- Statement ownership must still be consumed exactly once.
+- The original operation error must remain preserved.
+
+Label this as controlled mismatch classification. It is not evidence that SQLite naturally produces this pair for one statement.
+
+Add another differing-extended-code case under a second primary family only if the existing SDK provides a clear and maintainable example.
+
+Do not change existing test expectations merely to obtain a pass.
+
+## 5. Scope
+
+Only modify the minimum source and maintained test paths required.
+
+Expected scope:
+
+- catalogReaderA28.node.c
+- rowReaderCleanup.node.test.c
+
+Do not modify:
+
+- JavaScript lifecycle code.
+- Worker transforms.
+- Public APIs.
+- Persisted formats.
+- A403/A402/A418.
+- R39.
+- RESERVED checks.
+- G1–G10.
+- Runtime pins.
+- B03.
+- Health V9/V2.
+- U3/U4.
+- GitHub Actions or skills.
+
+## 6. Verification
+
+Run:
+
+- Maintained C lifecycle fixture.
+- Existing focused JavaScript lifecycle tests.
+- Directly affected regressions.
+- Reader native compile with -Wall -Wextra -Werror.
+- Combined extension compile with -Wall -Wextra -Werror.
+- Scoped TypeScript diagnostics if required by the existing task protocol.
+- git diff --check.
+- Fresh scoped canonical manifest verification.
+
+Preserve first failures and use test-failure-triage before any retry.
+
+Do not run the retained Node 26 executable.
+
+Do not open SQLite or claim runtime qualification.
+
+Do not run U2/U4 acceptance.
+
+## 7. Preservation
+
+Keep the existing HEAD, parent, refs, index and commit history unchanged.
+
+Keep all new source changes unstaged.
+
+Do not stage, commit, push, fetch, merge, dispatch workflows, or promote Main.
+
+Return:
+
+- Starting and ending identities.
+- Exact changed paths.
+- Before/after SHA-256 values.
+- Full diff.
+- Test results and raw outputs.
+- Compilation and TypeScript evidence.
+- Negative-control evidence.
+- Preservation and source-manifest results.
+- Remaining NOT VERIFIED boundaries.
+
+The task is complete only when exact and primary/extended matches pass, while different extended codes sharing one primary code remain distinguishable.
+
+U2 remains OPEN. U3/U4 remain inactive.

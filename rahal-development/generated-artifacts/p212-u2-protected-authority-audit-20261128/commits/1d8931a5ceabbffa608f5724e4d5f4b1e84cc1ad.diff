@@ -1,0 +1,132 @@
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/integratedInspectionLifecycle.node.test.ts b/artifacts/rahal/lib/rawEvidence/persistence/integratedInspectionLifecycle.node.test.ts
+index d3fefd885c09f5ccee3fed40fb0dc6ed20b85320..55a776440b8b5c5dca8f5400d9a8515c48d9e516 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/integratedInspectionLifecycle.node.test.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/integratedInspectionLifecycle.node.test.ts
+@@ -87,6 +87,7 @@ function inspector(faults:Record<string,unknown>={}){
+     stagingText,'withOwnedStaging',{insist,join,storeName:'catalog.sqlite',
+       lstatSync:()=>{
+         if(deleted)throw Object.assign(new Error('absent'),{code:'ENOENT'});
++        step('staging-identity');
+         return {mode:0o700n,dev:1n,ino:2n,isDirectory:()=>true};
+       }});
+   const source={main:{bytes:16n},wal:null,shm:null};
+@@ -124,6 +125,86 @@ test('real async Inspector waits for backup, closes DB, cleans Scratch and relea
+   assert.ok(h.events.indexOf('db-close')<h.events.indexOf('envelope'));
+   assert.ok(h.events.indexOf('scratch-clean')<h.events.indexOf('release'));
+ });
++for(const primary of [new Error('initial Scratch stat'),undefined,null,false,0,'']){
++  test('Inspector routes failed initial Scratch stat through registered cleanup '+String(primary),async()=>{
++    const h=inspector({'staging-identity':primary});
++    assert.equal(await rejection(h.run),primary);
++    assert.equal(h.events.filter(e=>e==='scratch-clean').length,1);
++    assert.equal(h.events.filter(e=>e==='release').length,1);
++    assert.ok(h.events.indexOf('scratch-clean')<h.events.indexOf('release'));
++    assert.equal(h.events.includes('db-open'),false);
++    assert.equal(h.events.includes('backup'),false);
++    assert.equal(h.events.includes('catalog'),false);
++    assert.equal(h.state.inspecting,false);
++  });
++}
++test('Inspector retains lease when initial Scratch stat and registered cleanup both fail',async()=>{
++  const primary=new Error('initial Scratch stat'),secondary=new Error('A30_SOURCE_NOT_INTACT');
++  const h=inspector({'staging-identity':primary,'scratch-clean':secondary});
++  pair(await rejection(h.run),primary,secondary);
++  assert.equal(h.events.filter(e=>e==='scratch-clean').length,1);
++  assert.equal(h.events.includes('release'),false);
++  assert.equal(h.events.includes('db-open'),false);
++  assert.equal(h.state.inspecting,true);
++});
++function stagingAcquisition(fault:'initial-stat'|'changed-directory',options:{
++  closed?:boolean; cleanupFailure?:unknown; remains?:boolean;
++}={}){
++  const primary=new Error('initial Scratch stat'),events:string[]=[];
++  let deleted=false,reads=0,used=0,cleaned=0;
++  const owned=bind<(closed:()=>boolean,use:(p:string)=>Promise<unknown>,done:()=>void,
++    native:{create():string;clean():void})=>Promise<unknown>>(
++    stagingText,'withOwnedStaging',{insist,join,storeName:'catalog.sqlite',lstatSync:()=>{
++      events.push('stat');
++      if(deleted)throw Object.assign(new Error('absent'),{code:'ENOENT'});
++      if(++reads===1&&fault==='initial-stat')throw primary;
++      return {mode:0o700n,dev:1n,ino:reads===1?2n:3n,isDirectory:()=>true};
++    }});
++  return {primary,events,get used(){return used;},get cleaned(){return cleaned;},
++    run:()=>owned(()=>{events.push('closed');return options.closed!==false;},
++      async()=>{used++;return 7;},()=>{events.push('cleaned');cleaned++;},{
++        create:()=>{events.push('create');return '/mock/stage';},
++        clean:()=>{
++          events.push('native-clean');
++          if(Object.hasOwn(options,'cleanupFailure'))throw options.cleanupFailure;
++          deleted=!options.remains;
++        },
++      })};
++}
++test('staging acquisition verifies deletion before signaling cleanup after initial stat failure',async()=>{
++  const h=stagingAcquisition('initial-stat');
++  assert.equal(await rejection(h.run),h.primary);
++  assert.equal(h.used,0);assert.equal(h.cleaned,1);
++  assert.deepEqual(h.events,['create','stat','closed','native-clean','stat','cleaned']);
++});
++test('staging acquisition refuses cleanup when handles are not proven closed',async()=>{
++  const h=stagingAcquisition('initial-stat',{closed:false});
++  const error=await rejection(h.run);assert.ok(error instanceof AggregateError);
++  assert.equal(error.errors[0],h.primary);assert.match(String(error.errors[1]),/V2_STAGING_CLOSE_UNCERTAIN/);
++  assert.equal(h.used,0);assert.equal(h.cleaned,0);
++  assert.equal(h.events.includes('native-clean'),false);
++});
++for(const secondary of [undefined,null,false,0,'',new Error('A30_PRE_UNLINK_IDENTITY')]){
++  test('staging acquisition preserves every Guardian cleanup refusal '+String(secondary),async()=>{
++    const h=stagingAcquisition('initial-stat',{cleanupFailure:secondary});
++    pair(await rejection(h.run),h.primary,secondary);
++    assert.equal(h.used,0);assert.equal(h.cleaned,0);
++    assert.equal(h.events.filter(e=>e==='native-clean').length,1);
++    assert.equal(h.events.filter(e=>e==='stat').length,1);
++  });
++}
++test('staging acquisition never treats a cleanup callback return as verified deletion',async()=>{
++  const h=stagingAcquisition('initial-stat',{remains:true});
++  const error=await rejection(h.run);assert.ok(error instanceof AggregateError);
++  assert.equal(error.errors[0],h.primary);assert.match(String(error.errors[1]),/V2_STAGING_CLEANUP_INCOMPLETE/);
++  assert.equal(h.used,0);assert.equal(h.cleaned,0);
++});
++test('staging acquisition preserves the normal-path directory identity refusal',async()=>{
++  const h=stagingAcquisition('changed-directory');
++  assert.match(String(await rejection(h.run)),/V2_STAGING_DIRECTORY_CHANGED/);
++  assert.equal(h.used,1);assert.equal(h.cleaned,0);
++  assert.equal(h.events.includes('native-clean'),false);
++});
+ for(const fault of ['PRAGMA trusted_schema=OFF','runtime','PRAGMA page_count','backup','backup-finished']){
+   test('real Inspector closes once and cleans Scratch after '+fault,async()=>{
+     const primary=new Error(fault),h=inspector({[fault]:primary});
+diff --git a/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts b/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts
+index b7fa762f635ef683514954794851d799644bbbe3..27490d43663ac1356cf4ddca79d2032605ce3824 100644
+--- a/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts
++++ b/artifacts/rahal/lib/rawEvidence/persistence/storeOwnership.node.ts
+@@ -425,9 +425,10 @@ async function withOwnedStaging<T>(closed: () => boolean, use: (path: string) =>
+   // supported Scratch lifecycle. There is deliberately no recursive fallback.
+   insist(nativeCleanup,'A30_NATIVE_SCRATCH_CLEANUP_REQUIRED');
+   const dir = nativeCleanup.create();
+-  const before = lstatSync(dir, { bigint: true });
++  let before: { mode: bigint; dev: bigint; ino: bigint } | undefined;
+   let result: T;
+   try {
++    before = lstatSync(dir, { bigint: true });
+     insist((before.mode & 0o777n) === 0o700n, 'V2_STAGING_PERMISSIONS');
+     result = await use(join(dir, storeName));
+   } catch (error) {
+@@ -440,8 +441,14 @@ async function withOwnedStaging<T>(closed: () => boolean, use: (path: string) =>
+ 
+   function cleanup() {
+     insist(closed(), 'V2_STAGING_CLOSE_UNCERTAIN');
+-    const after=lstatSync(dir,{bigint:true});
+-    insist(after.isDirectory() && after.dev === before.dev && after.ino === before.ino, 'V2_STAGING_DIRECTORY_CHANGED');
++    if (before !== undefined) {
++      const after=lstatSync(dir,{bigint:true});
++      insist(after.isDirectory() && after.dev === before.dev && after.ino === before.ino, 'V2_STAGING_DIRECTORY_CHANGED');
++    }
++    // A failed initial stat never entered use(). Creation has already
++    // registered the namespace with Guardian; only its no-argument cleanup
++    // capability may resolve that case. Its independent registry/source/
++    // descriptor/resource checks still apply; there is no pathname fallback.
+     nativeCleanup!.clean();
+     try {
+       lstatSync(dir);
