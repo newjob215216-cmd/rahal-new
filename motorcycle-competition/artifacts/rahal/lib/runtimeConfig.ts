@@ -120,9 +120,10 @@ export function resolveRuntimeConfig(environmentValues: RuntimeEnvironment): Run
   const environment = runtimeEnvironment(environmentValues);
   const configuredDomain = environmentValues.EXPO_PUBLIC_DOMAIN?.trim();
   const configuredApiUrl = environmentValues.EXPO_PUBLIC_API_URL?.trim();
-  // Metro in development intentionally injects the active shared Replit API
-  // origin. Standalone builds must always honor their explicit API origin.
-  const api = environment === "development" && configuredDomain
+  // An explicit backend wins over an inherited workspace/Metro domain when
+  // the Companion frontend and Development API run in separate workspaces.
+  // Keep the legacy domain fallback only for development without an API URL.
+  const api = environment === "development" && !configuredApiUrl && configuredDomain
     ? validateDomain(configuredDomain.includes(".expo.")
       ? configuredDomain.replace(".expo.", ".")
       : configuredDomain, environment)

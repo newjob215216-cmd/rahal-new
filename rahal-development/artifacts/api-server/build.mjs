@@ -11,9 +11,13 @@ globalThis.require = createRequire(import.meta.url);
 
 const artifactDir = path.dirname(fileURLToPath(import.meta.url));
 
-async function buildAll() {
+async function buildAll(developmentOutput = false) {
   const { default: esbuildPluginPino } = await import("esbuild-plugin-pino");
-  const distDir = path.resolve(artifactDir, "dist");
+  // The consolidated export retains dist/ as historical source evidence.
+  // Opt-in development builds must not overwrite those tracked export bytes.
+  const distDir = developmentOutput
+    ? path.resolve(artifactDir, "../../.development-output/api")
+    : path.resolve(artifactDir, "dist");
   await rm(distDir, { recursive: true, force: true });
 
   await esbuild({
@@ -215,6 +219,11 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
     });
   } else if (args.length === 0) {
     buildAll().catch((err) => {
+      console.error(err);
+      process.exit(1);
+    });
+  } else if (args.length === 1 && args[0] === "--development-output") {
+    buildAll(true).catch((err) => {
       console.error(err);
       process.exit(1);
     });

@@ -18,16 +18,36 @@ function configured(environment: "development" | "preview" | "production") {
   };
 }
 
-test("development keeps the Metro-injected shared dev origin and test tenant", () => {
+test("development honors the explicit backend instead of an inherited Metro domain", () => {
   const config = resolveRuntimeConfig({
     ...configured("development"),
     EXPO_PUBLIC_API_URL: "https://explicit-api.example.test",
     EXPO_PUBLIC_DOMAIN: "metro-session.replit.dev",
     EXPO_PUBLIC_CLERK_PROXY_URL: undefined,
   });
-  assert.equal(config.apiBaseUrl, "https://metro-session.replit.dev");
+  assert.equal(config.apiBaseUrl, "https://explicit-api.example.test");
   assert.equal(config.clerkPublishableKey, "pk_test_acceptance");
   assert.deepEqual(config.errors, []);
+});
+
+test("development retains the legacy domain fallback without an explicit API URL", () => {
+  const config = resolveRuntimeConfig({
+    ...configured("development"),
+    EXPO_PUBLIC_API_URL: undefined,
+    EXPO_PUBLIC_DOMAIN: "metro-session.expo.replit.dev",
+    EXPO_PUBLIC_CLERK_PROXY_URL: undefined,
+  });
+  assert.equal(config.apiBaseUrl, "https://metro-session.replit.dev");
+  assert.deepEqual(config.errors, []);
+});
+
+test("an invalid explicit backend cannot silently fall back to the old domain", () => {
+  const config = resolveRuntimeConfig({
+    ...configured("development"),
+    EXPO_PUBLIC_API_URL: "https://api.example.test/api",
+  });
+  assert.equal(config.apiBaseUrl, null);
+  assert.match(config.errors.join(" "), /without credentials or a path/);
 });
 
 test("preview uses its explicit API, preview Clerk tenant, and matching proxy", () => {
