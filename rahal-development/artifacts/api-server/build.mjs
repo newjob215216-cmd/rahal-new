@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build as esbuild } from "esbuild";
 import { createHash } from "node:crypto";
-import { cp, rm, mkdir, readFile, writeFile } from "node:fs/promises";
+import { cp, rm, mkdir, readFile, writeFile, symlink } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 
 // Plugins (e.g. 'esbuild-plugin-pino') may use `require` to resolve dependencies
@@ -137,6 +137,16 @@ globalThis.__dirname = __bannerPath.dirname(globalThis.__filename);
     path.join(distDir, "migrations"),
     { recursive: true },
   );
+  if (developmentOutput) {
+    // External ESM imports resolve from the relocated entry, not the launch cwd.
+    // Keep dependency ownership in the API package; this is local dev output,
+    // not a self-contained deployment artifact. Rebuilding recreates the link.
+    await symlink(
+      path.relative(distDir, path.join(artifactDir, "node_modules")),
+      path.join(distDir, "node_modules"),
+      "dir",
+    );
+  }
 }
 
 export const diagnosticProjectInputs = [

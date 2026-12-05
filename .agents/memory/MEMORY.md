@@ -1,1 +1,2 @@
 - [Compatibility smoke boundaries](compatibility-smoke-boundaries.md) — distinguish transport reachability from authenticated business success when request protection needs a database.
+- [Tool bootstrap filesystem boundary](tool-bootstrap-filesystem.md) — a verified download can fail when renamed across filesystems; use workspace-local ignored temporary storage.
