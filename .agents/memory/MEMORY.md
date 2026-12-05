@@ -1,0 +1,1 @@
+- [Compatibility smoke boundaries](compatibility-smoke-boundaries.md) — distinguish transport reachability from authenticated business success when request protection needs a database.
